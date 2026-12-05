@@ -82,36 +82,18 @@ pub const FrameTxState = struct {
         executing_address: Address,
         call_depth: u32,
     ) error{InvalidOpcode}!void {
-        if (call_depth != 0) return error.InvalidOpcode;
         const frame = self.currentFrame() orelse return error.InvalidOpcode;
-        if (frame.mode != .verify) return error.InvalidOpcode;
-        if (!executing_address.equals(frame.target)) return error.InvalidOpcode;
-
-        const scope: ApproveScope = switch (scope_u8) {
-            0 => .execution,
-            1 => .payment,
-            2 => .both,
-            else => return error.InvalidOpcode,
-        };
-
-        switch (scope) {
-            .execution => {
-                if (!frame.target.equals(self.sender)) return error.InvalidOpcode;
-                if (self.execution_approved) return error.InvalidOpcode;
-                self.execution_approved = true;
-            },
-            .payment => {
-                if (self.payment_approved) return error.InvalidOpcode;
-                self.payment_approved = true;
-                self.payer = frame.target;
-            },
-            .both => {
-                if (!frame.target.equals(self.sender)) return error.InvalidOpcode;
-                if (self.execution_approved or self.payment_approved) return error.InvalidOpcode;
-                self.execution_approved = true;
-                self.payment_approved = true;
-                self.payer = frame.target;
-            },
+        if (call_depth != 0 or frame.mode != .verify or scope_u8 > 2 or !executing_address.equals(frame.target)) {
+            return error.InvalidOpcode;
+        }
+        const want_exec = scope_u8 != 1;
+        const want_pay = scope_u8 != 0;
+        if (want_exec and (!frame.target.equals(self.sender) or self.execution_approved)) return error.InvalidOpcode;
+        if (want_pay and self.payment_approved) return error.InvalidOpcode;
+        if (want_exec) self.execution_approved = true;
+        if (want_pay) {
+            self.payment_approved = true;
+            self.payer = frame.target;
         }
         self.approved_in_current_frame = true;
     }
@@ -164,9 +146,7 @@ pub const FrameTxState = struct {
 };
 
 fn addressToU256(addr: Address) u256 {
-    var word = [_]u8{0} ** 32;
-    @memcpy(word[12..32], &addr.bytes);
-    return std.mem.readInt(u256, &word, .big);
+    return @as(u256, std.mem.readInt(u160, &addr.bytes, .big));
 }
 
 test "FrameTxState monotonic APPROVE, authority checks, and VERIFY data masking" {

@@ -190,13 +190,7 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
                 // 0xa0-0xa4: LOG operations
                 0xa0...0xa4 => try LogHandlers.log(frame, opcode),
                 // 0xaa, 0xb0-0xb5: EIP-8141 Frame Transaction operations (Bogotá / Hegotá)
-                0xaa => try FrameHandlers.approve(frame),
-                0xb0 => try FrameHandlers.txparamload(frame),
-                0xb1 => try FrameHandlers.txparamsize(frame),
-                0xb2 => try FrameHandlers.txparamcopy(frame),
-                0xb3 => try FrameHandlers.framedataload(frame),
-                0xb4 => try FrameHandlers.framedatacopy(frame),
-                0xb5 => try FrameHandlers.frameparam(frame),
+                0xaa, 0xb0...0xb5 => try FrameHandlers.exec(frame, opcode),
                 // Other 0xa5-0xe5: Invalid opcodes
 
                 // 0xe6-0xe8: EIP-8024 stack manipulation operations (Amsterdam+)
