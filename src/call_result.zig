@@ -84,7 +84,12 @@ pub fn CallResult(config: anytype) type {
         }
 
         /// Create a successful call result with output and logs
-        pub fn success_with_logs(allocator: std.mem.Allocator, gas_left: u64, output: []const u8, logs: []const Log) !Self {
+        pub fn success_with_logs(
+            allocator: std.mem.Allocator,
+            gas_left: u64,
+            output: []const u8,
+            logs: []const Log,
+        ) !Self {
             // Deep copy logs
             const logs_copy = try allocator.alloc(Log, logs.len);
             for (logs, 0..) |log, i| {
@@ -210,8 +215,14 @@ pub fn CallResult(config: anytype) type {
             for (self.logs, 0..) |log, i| {
                 logs_copy[i] = .{
                     .address = log.address,
-                    .topics = if (log.topics.len == 0) try allocator.alloc(u256, 0) else try allocator.dupe(u256, log.topics),
-                    .data = if (log.data.len == 0) try allocator.alloc(u8, 0) else try allocator.dupe(u8, log.data),
+                    .topics = if (log.topics.len == 0)
+                        try allocator.alloc(u256, 0)
+                    else
+                        try allocator.dupe(u256, log.topics),
+                    .data = if (log.data.len == 0)
+                        try allocator.alloc(u8, 0)
+                    else
+                        try allocator.dupe(u8, log.data),
                 };
             }
 
@@ -386,3 +397,58 @@ pub const ExecutionTrace = struct {
         };
     }
 };
+
+test "CallResult constructors, gasConsumed saturation, and toOwnedResult/deinit leak freedom" {
+    const testing = std.testing;
+    const Result = CallResult(.{});
+
+    const empty_ok = try Result.success_empty(testing.allocator, 800);
+    try testing.expect(empty_ok.isSuccess());
+    try testing.expect(!empty_ok.isFailure());
+    try testing.expect(!empty_ok.hasOutput());
+    try testing.expectEqual(@as(u64, 200), empty_ok.gasConsumed(1000));
+    // gas_left > original_gas must saturate to 0 rather than underflowing.
+    try testing.expectEqual(@as(u64, 0), empty_ok.gasConsumed(500));
+
+    var err_res = try Result.failure_with_error(testing.allocator, 0, "OutOfGas");
+    defer err_res.deinit(testing.allocator);
+    try testing.expect(err_res.isFailure());
+    try testing.expectEqualStrings("OutOfGas", err_res.error_info.?);
+
+    const topics = [_]u256{ 0x11, 0x22 };
+    const logs = [_]Log{.{ .address = Address.fromU256(0xbeef), .topics = &topics, .data = "payload" }};
+    var with_logs = try Result.success_with_logs(testing.allocator, 42, "ret", &logs);
+    defer with_logs.deinit(testing.allocator);
+    try testing.expect(with_logs.hasOutput());
+    try testing.expectEqual(@as(usize, 1), with_logs.logs.len);
+
+    // Deep-copy via toOwnedResult including error_info, logs, selfdestructs, accesses, and trace.
+    var stack_vals = [_]u256{ 1, 2 };
+    var step = [_]TraceStep{.{
+        .pc = 4,
+        .opcode = 0x01,
+        .opcode_name = "ADD",
+        .gas = 999,
+        .stack = &stack_vals,
+        .memory = "mem",
+        .storage_reads = &.{},
+        .storage_writes = &.{},
+    }};
+    const borrowed = Result{
+        .success = false,
+        .gas_left = 10,
+        .output = "revert-bytes",
+        .logs = &logs,
+        .selfdestructs = &.{.{ .contract = Address.fromU256(1), .beneficiary = Address.fromU256(2) }},
+        .accessed_addresses = &.{Address.fromU256(3)},
+        .accessed_storage = &.{.{ .address = Address.fromU256(3), .slot = 9 }},
+        .trace = .{ .steps = &step, .allocator = testing.allocator },
+        .error_info = "RevertExecution",
+    };
+    var owned = try borrowed.toOwnedResult(testing.allocator);
+    defer owned.deinit(testing.allocator);
+    try testing.expectEqualStrings("revert-bytes", owned.output);
+    try testing.expectEqualStrings("RevertExecution", owned.error_info.?);
+    try testing.expectEqual(@as(usize, 1), owned.trace.?.steps.len);
+    try testing.expectEqualStrings("ADD", owned.trace.?.steps[0].opcode_name);
+}

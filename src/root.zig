@@ -138,6 +138,7 @@ pub const handlers = struct {
 test {
     std.testing.refAllDecls(@This());
     _ = @import("frame_tx_state.zig");
+    _ = @import("instructions/handlers_frame.zig");
     _ = @import("pq_precompiles.zig");
     _ = @import("compiled_code.zig");
     _ = @import("evm_test.zig");

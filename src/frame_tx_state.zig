@@ -111,7 +111,8 @@ pub const FrameTxState = struct {
             0x06 => @as(u256, self.frames.len),
             0x07 => @as(u256, self.current_frame_index),
             0x08 => std.mem.readInt(u256, &self.signing_hash, .big),
-            0x09 => (@as(u256, @intFromBool(self.payment_approved)) << 1) | @as(u256, @intFromBool(self.execution_approved)),
+            0x09 => (@as(u256, @intFromBool(self.payment_approved)) << 1) |
+                @as(u256, @intFromBool(self.execution_approved)),
             0x0a => @as(u256, self.claims.len),
             else => 0,
         };

@@ -51,3 +51,19 @@ pub fn debug(comptime fmt: []const u8, args: anytype) void {
         std.log.debug(fmt, args);
     }
 }
+
+test "logger setLogLevel and getLogLevel preserve ordered levels and restore cleanly" {
+    const testing = std.testing;
+    const saved = getLogLevel();
+    defer setLogLevel(saved);
+
+    try testing.expect(@intFromEnum(LogLevel.none) < @intFromEnum(LogLevel.err));
+    try testing.expect(@intFromEnum(LogLevel.err) < @intFromEnum(LogLevel.warn));
+    try testing.expect(@intFromEnum(LogLevel.warn) < @intFromEnum(LogLevel.info));
+    try testing.expect(@intFromEnum(LogLevel.info) < @intFromEnum(LogLevel.debug));
+
+    for ([_]LogLevel{ .none, .err, .warn, .info, .debug }) |lvl| {
+        setLogLevel(lvl);
+        try testing.expectEqual(lvl, getLogLevel());
+    }
+}

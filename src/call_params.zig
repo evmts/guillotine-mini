@@ -245,3 +245,81 @@ pub fn CallParams(comptime config: EvmConfig) type {
         }
     };
 }
+
+test "CallParams hardfork validation, accessors, and clone/deinit lifecycle" {
+    const testing = std.testing;
+    const DefaultParams = CallParams(.{});
+    const caller = Address.fromU256(0x101);
+    const callee = Address.fromU256(0x202);
+
+    // EIP-3860 initcode size cap applies only from Shanghai onward.
+    const max_init = [_]u8{0x00} ** 49_152;
+    const over_init = [_]u8{0x00} ** 49_153;
+    const at_limit: DefaultParams = .{ .create = .{
+        .caller = caller,
+        .value = 0,
+        .init_code = &max_init,
+        .gas = 100_000,
+    } };
+    const over_limit: DefaultParams = .{ .create2 = .{
+        .caller = caller,
+        .value = 5,
+        .init_code = &over_init,
+        .salt = 99,
+        .gas = 100_000,
+    } };
+    try at_limit.validateForHardfork(.SHANGHAI);
+    try over_limit.validateForHardfork(.MERGE);
+    try testing.expectError(error.InvalidInitCodeSize, over_limit.validateForHardfork(.SHANGHAI));
+    try testing.expectError(error.InvalidInitCodeSize, over_limit.validateForHardfork(.OSAKA));
+
+    // Value / read-only / create / target classification across call kinds.
+    var call_p: DefaultParams = .{ .call = .{
+        .caller = caller,
+        .to = callee,
+        .value = 1,
+        .input = "abc",
+        .gas = 50_000,
+    } };
+    const del_p: DefaultParams = .{ .delegatecall = .{
+        .caller = caller,
+        .to = callee,
+        .value = 10,
+        .input = "def",
+        .gas = 40_000,
+    } };
+    const static_p: DefaultParams = .{ .staticcall = .{
+        .caller = caller,
+        .to = callee,
+        .input = "ghi",
+        .gas = 30_000,
+    } };
+    try testing.expect(call_p.hasValue());
+    try testing.expect(!del_p.hasValue());
+    try testing.expect(!static_p.hasValue());
+    try testing.expect(static_p.isReadOnly());
+    try testing.expect(!call_p.isReadOnly());
+    try testing.expect(over_limit.isCreate());
+    try testing.expectEqual(@as(?Address, null), over_limit.get_to());
+    try testing.expect(call_p.get_to().?.equals(callee));
+
+    call_p.setGas(12_345);
+    try testing.expectEqual(@as(u64, 12_345), call_p.getGas());
+
+    // Deep clone + deinit must leak zero bytes across every variant.
+    const variants = [_]DefaultParams{
+        call_p,
+        .{ .callcode = .{ .caller = caller, .to = callee, .value = 2, .input = "cc", .gas = 10 } },
+        del_p,
+        static_p,
+        .{ .create = .{ .caller = caller, .value = 0, .init_code = "ic", .gas = 20 } },
+        .{ .create2 = .{ .caller = caller, .value = 1, .init_code = "ic2", .salt = 7, .gas = 30 } },
+    };
+    for (variants) |v| {
+        const cloned = try v.clone(testing.allocator);
+        defer cloned.deinit(testing.allocator);
+        try testing.expectEqualSlices(u8, v.getInput(), cloned.getInput());
+        try testing.expectEqual(v.getGas(), cloned.getGas());
+        try testing.expect(v.getCaller().equals(cloned.getCaller()));
+    }
+}

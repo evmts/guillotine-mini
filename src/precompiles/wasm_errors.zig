@@ -42,3 +42,17 @@ pub fn decode(code: i32) Error {
     const index: usize = @intCast(-(code + 1));
     return if (index < errors.len) errors[index] else Error.Unknown;
 }
+
+test "wasm_errors encode/decode roundtrips all errors and guards out-of-range codes" {
+    const std = @import("std");
+    const testing = std.testing;
+    for (errors) |err| {
+        const code = encode(err);
+        try testing.expect(code < 0);
+        try testing.expectEqual(err, decode(code));
+    }
+    try testing.expectEqual(Error.Unknown, decode(0));
+    try testing.expectEqual(Error.Unknown, decode(1));
+    try testing.expectEqual(Error.Unknown, decode(-999));
+    try testing.expectEqual(Error.Unknown, decode(std.math.minInt(i32)));
+}

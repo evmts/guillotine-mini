@@ -91,3 +91,94 @@ pub const HostInterface = struct {
         self.setNonce(address, 0);
     }
 };
+
+test "HostInterface fallback existence/delete semantics and custom vtable overrides" {
+    const testing = std.testing;
+    const MockHost = struct {
+        balance: u256 = 0,
+        nonce: u64 = 0,
+        code: []const u8 = &.{},
+        slot0: u256 = 0,
+        custom_deleted: bool = false,
+
+        fn getBalance(ptr: *anyopaque, _: Address) u256 {
+            return @as(*@This(), @ptrCast(@alignCast(ptr))).balance;
+        }
+        fn setBalance(ptr: *anyopaque, _: Address, val: u256) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).balance = val;
+        }
+        fn getCode(ptr: *anyopaque, _: Address) []const u8 {
+            return @as(*@This(), @ptrCast(@alignCast(ptr))).code;
+        }
+        fn setCode(ptr: *anyopaque, _: Address, val: []const u8) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).code = val;
+        }
+        fn getStorage(ptr: *anyopaque, _: Address, _: u256) u256 {
+            return @as(*@This(), @ptrCast(@alignCast(ptr))).slot0;
+        }
+        fn setStorage(ptr: *anyopaque, _: Address, _: u256, val: u256) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).slot0 = val;
+        }
+        fn getNonce(ptr: *anyopaque, _: Address) u64 {
+            return @as(*@This(), @ptrCast(@alignCast(ptr))).nonce;
+        }
+        fn setNonce(ptr: *anyopaque, _: Address, val: u64) void {
+            @as(*@This(), @ptrCast(@alignCast(ptr))).nonce = val;
+        }
+        fn deleteCustom(ptr: *anyopaque, _: Address) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.balance = 0;
+            self.nonce = 0;
+            self.code = &.{};
+            self.slot0 = 0;
+            self.custom_deleted = true;
+        }
+    };
+
+    const addr = Address.fromU256(0x42);
+    var mock = MockHost{};
+    const fallback_vtable = HostInterface.VTable{
+        .getBalance = MockHost.getBalance,
+        .setBalance = MockHost.setBalance,
+        .getCode = MockHost.getCode,
+        .setCode = MockHost.setCode,
+        .getStorage = MockHost.getStorage,
+        .setStorage = MockHost.setStorage,
+        .getNonce = MockHost.getNonce,
+        .setNonce = MockHost.setNonce,
+    };
+    const host = HostInterface{ .ptr = &mock, .vtable = &fallback_vtable };
+
+    try testing.expect(!host.accountExists(addr));
+    try testing.expect(!host.accountHasStorage(addr));
+    host.setBalance(addr, 100);
+    host.setNonce(addr, 3);
+    host.setCode(addr, &.{0x60});
+    host.setStorage(addr, 0, 999);
+    try testing.expect(host.accountExists(addr));
+    try testing.expectEqual(@as(u256, 999), host.getStorage(addr, 0));
+
+    // Fallback deleteAccount zeroes balance/nonce/code.
+    host.deleteAccount(addr);
+    try testing.expect(!host.accountExists(addr));
+    try testing.expectEqual(@as(u256, 0), host.getBalance(addr));
+    try testing.expectEqual(@as(u64, 0), host.getNonce(addr));
+    try testing.expectEqual(@as(usize, 0), host.getCode(addr).len);
+
+    // Custom deleteAccount vtable hook also clears storage.
+    const custom_vtable = HostInterface.VTable{
+        .getBalance = MockHost.getBalance,
+        .setBalance = MockHost.setBalance,
+        .getCode = MockHost.getCode,
+        .setCode = MockHost.setCode,
+        .getStorage = MockHost.getStorage,
+        .setStorage = MockHost.setStorage,
+        .getNonce = MockHost.getNonce,
+        .setNonce = MockHost.setNonce,
+        .deleteAccount = MockHost.deleteCustom,
+    };
+    const custom_host = HostInterface{ .ptr = &mock, .vtable = &custom_vtable };
+    custom_host.deleteAccount(addr);
+    try testing.expect(mock.custom_deleted);
+    try testing.expectEqual(@as(u256, 0), custom_host.getStorage(addr, 0));
+}

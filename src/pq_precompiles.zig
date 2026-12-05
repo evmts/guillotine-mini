@@ -279,3 +279,55 @@ test "LeanSphincs precompile verifies canonical 128-bit V2 signature" {
     try testing.expectEqual(@as(usize, 32), res.output.len);
     try testing.expectEqual(@as(u8, 1), res.output[31]);
 }
+
+test "NTT precompile Falcon roundtrip and strict input/gas validation" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    // Input too short, unknown ring, invalid op, wrong length, coeff >= q, and OOG.
+    try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{0}, 10_000));
+    try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{ 2, 0 }, 10_000));
+    try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{ 0, 2 }, 10_000));
+    try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{ 0, 0, 0, 1 }, 10_000));
+
+    var falcon_in = [_]u8{0} ** (2 + FALCON.n * 2);
+    falcon_in[0] = 0; // Falcon ring
+    falcon_in[1] = 0; // forward NTT
+    std.mem.writeInt(u16, falcon_in[2..4], 1234, .big);
+    std.mem.writeInt(u16, falcon_in[4..6], 12288, .big); // q - 1 (valid max coeff)
+
+    // Exact gas boundary: NTT_BASE_GAS + 512 = 1112
+    try testing.expectError(error.OutOfGas, executeNtt(null, allocator, &falcon_in, 1111));
+    const fwd = try executeNtt(null, allocator, &falcon_in, 1112);
+    defer allocator.free(fwd.output);
+    try testing.expectEqual(@as(u64, 1112), fwd.gas_used);
+
+    // Inverse NTT recovers original polynomial verbatim.
+    var falcon_inv = [_]u8{0} ** (2 + FALCON.n * 2);
+    falcon_inv[0] = 0;
+    falcon_inv[1] = 1;
+    @memcpy(falcon_inv[2..], fwd.output);
+    const back = try executeNtt(null, allocator, &falcon_inv, 1112);
+    defer allocator.free(back.output);
+    try testing.expectEqualSlices(u8, falcon_in[2..], back.output);
+
+    // Coefficient equal to q (12289) must fail with InvalidInput.
+    std.mem.writeInt(u16, falcon_in[2..4], 12289, .big);
+    try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &falcon_in, 10_000));
+}
+
+test "LeanSphincs precompile OOG and invalid/truncated inputs return zero word" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    try testing.expectError(error.OutOfGas, executeLeanSphincs(null, allocator, &.{}, LEAN_SPHINCS_BASE_GAS - 1));
+
+    // Short / unknown-preset inputs succeed with 32-byte zero output (ok = false).
+    for ([_][]const u8{ &.{}, &.{0}, &.{ 99, 0, 1, 2 } }) |bad_in| {
+        const res = try executeLeanSphincs(null, allocator, bad_in, 500_000);
+        defer allocator.free(res.output);
+        try testing.expect(res.success);
+        try testing.expectEqual(@as(usize, 32), res.output.len);
+        try testing.expectEqual(@as(u8, 0), res.output[31]);
+    }
+}
