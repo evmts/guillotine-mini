@@ -10,6 +10,23 @@
  */
 import { Smithers as S } from "@smthrs/targets"
 
+// Pure data Trigger.Binding helpers matching @smthrs/triggers Trigger.Binding
+// schema verbatim without requiring root node_modules in a Zig repository.
+const bind = (
+  flow: string,
+  on:
+    | { readonly _tag: "Push"; readonly branches?: ReadonlyArray<string>; readonly tags?: ReadonlyArray<string> }
+    | { readonly _tag: "PullRequest"; readonly branches?: ReadonlyArray<string>; readonly actions?: ReadonlyArray<string> }
+    | { readonly _tag: "Manual" }
+    | {
+        readonly _tag: "Cron"
+        readonly cron: string
+        readonly timezone?: string
+        readonly overlap?: "skip" | "buffer-one" | "supersede"
+      },
+  title: string
+) => ({ _tag: "TriggerBinding" as const, flow, on, title })
+
 export const review = S.Flow({
   flow: "checks/review",
   featured: true,
@@ -108,14 +125,21 @@ export const factory = S.Factory({
       flow: ["wiki-refresh", "audit-report", "docs-publish"],
       description: "Refresh the wiki, Mythical History, Lighthouse audit report, and docs after landing",
     },
-    "github.push:main": {
-      flow: ["wiki-refresh", "audit-report"],
-      description: "Refresh wiki and Lighthouse audit report after pushes to main",
-    },
-    "schedule:0 3 * * *": {
-      flow: "audit-report",
-      description: "Run nightly Lighthouse backpressure audit on main",
-    },
+  },
+  triggers: {
+    "manual-uphill": bind("uphill", { _tag: "Manual" }, "Run Uphill audit"),
+    "ci-main": bind("ci", { _tag: "Push", branches: ["main"] }, "Guillotine Mini CI on main"),
+    "ci-pr": bind("ci", { _tag: "PullRequest" }, "Guillotine Mini CI on pull request"),
+    "uphill-main": bind("uphill", { _tag: "Push", branches: ["main"] }, "Lighthouse backpressure audit on main"),
+    "uphill-pr": bind("uphill", { _tag: "PullRequest" }, "Lighthouse backpressure audit on pull request"),
+    "wiki-main": bind("wiki-refresh", { _tag: "Push", branches: ["main"] }, "Verify Obsidian wiki and Mythical History"),
+    "docs-main": bind("docs-publish", { _tag: "Push", branches: ["main"] }, "Rebuild mini.tevm.sh docs and llms.txt"),
+    "release-tag": bind("release", { _tag: "Push", tags: ["v*"] }, "Verify release artifacts and checksums"),
+    "nightly-audit": bind(
+      "audit-report",
+      { _tag: "Cron", cron: "0 3 * * *", timezone: "UTC", overlap: "skip" },
+      "Nightly Lighthouse backpressure audit on main"
+    ),
   },
   github: S.Github.Policy({
     mirror: "push",

@@ -1,4 +1,5 @@
 {
+  "apiVersion": 1,
   "summary": "Spec-first Zig EVM with C/WASM ABI, Lean 4 oracle, shared Smithers Cloud cache, and Lighthouse backpressure.",
   "flows": [
     {
@@ -475,19 +476,6 @@
         "docs-publish"
       ],
       "description": "Refresh the wiki, Mythical History, Lighthouse audit report, and docs after landing"
-    },
-    {
-      "event": "github.push:main",
-      "flow": [
-        "wiki-refresh",
-        "audit-report"
-      ],
-      "description": "Refresh wiki and Lighthouse audit report after pushes to main"
-    },
-    {
-      "event": "schedule:0 3 * * *",
-      "flow": "audit-report",
-      "description": "Run nightly Lighthouse backpressure audit on main"
     }
   ],
   "github": {
@@ -619,5 +607,72 @@
       "to": "verified",
       "actor": "person"
     }
-  ]
+  ],
+  "contributes": {
+    "triggers": [
+      {
+        "on": "manual",
+        "flow": "uphill",
+        "title": "Run Uphill audit"
+      },
+      {
+        "on": "github.push",
+        "flow": "ci",
+        "title": "Guillotine Mini CI on main",
+        "branches": [
+          "main"
+        ]
+      },
+      {
+        "on": "github.pull_request",
+        "flow": "ci",
+        "title": "Guillotine Mini CI on pull request"
+      },
+      {
+        "on": "github.push",
+        "flow": "uphill",
+        "title": "Lighthouse backpressure audit on main",
+        "branches": [
+          "main"
+        ]
+      },
+      {
+        "on": "github.pull_request",
+        "flow": "uphill",
+        "title": "Lighthouse backpressure audit on pull request"
+      },
+      {
+        "on": "github.push",
+        "flow": "wiki-refresh",
+        "title": "Verify Obsidian wiki and Mythical History",
+        "branches": [
+          "main"
+        ]
+      },
+      {
+        "on": "github.push",
+        "flow": "docs-publish",
+        "title": "Rebuild mini.tevm.sh docs and llms.txt",
+        "branches": [
+          "main"
+        ]
+      },
+      {
+        "on": "github.push",
+        "flow": "release",
+        "title": "Verify release artifacts and checksums",
+        "tags": [
+          "v*"
+        ]
+      },
+      {
+        "on": "cron",
+        "flow": "audit-report",
+        "title": "Nightly Lighthouse backpressure audit on main",
+        "cron": "0 3 * * *",
+        "timezone": "UTC",
+        "overlap": "skip"
+      }
+    ]
+  }
 }

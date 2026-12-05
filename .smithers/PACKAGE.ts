@@ -51,7 +51,7 @@ const factoryScriptsTest = S.Shell.Test({
   args: ["test", "./.smithers/scripts/"],
   sandbox: "none",
   timeout: "2m",
-  data: [factoryScripts, S.file("HOME.ts"), S.file("home.json")],
+  data: [factoryScripts, S.file("HOME.ts"), S.file("home.json"), S.file("factory.json"), S.file("flows/uphill/flow.ts")],
 })
 
 const wikiSources = S.Filegroup({
