@@ -31,7 +31,8 @@ standard library (`Std.HashMap`, `Std.HashSet`); it has no Mathlib dependency.
 | `EvmSpec/Machine.lean` | Small-step interpreter for one standalone frame |
 | `EvmSpec/MultiFrame.lean` | Multi-frame call-tree state (`WorldState`), undo-journal `checkpoint`/`rollbackTo`, EIP-150 63/64 gas forwarding, `STATICCALL` immutability, depth-1024 limit, ETH conservation (68 theorems) |
 | `EvmSpec/AmsterdamGas.lean` | Glamsterdam formal specs: EIP-8037 two-dimensional gas & LIFO reservoir refill, EIP-7708 ETH transfer logs, EIP-8246 non-burning `SELFDESTRUCT`, EIP-8024 `DUPN`/`SWAPN`/`EXCHANGE` bijections (76 theorems) |
-| `EvmSpec/Theorems.lean` | 66 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame` and `AmsterdamGas`; 210 theorems total) |
+| `EvmSpec/FrameTx.lean` | Bogotá EIP-8141 Type `0x06` Frame Transaction formal spec: EIP-8250 2D keyed nonces, `APPROVE` authority/monotonicity/payer-soundness, `VERIFY` calldata privacy masking, `TXPARAM*`/`FRAMEPARAM` bounds (33 theorems) |
+| `EvmSpec/Theorems.lean` | 66 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame`, `AmsterdamGas`, and `FrameTx`; 243 theorems total) |
 | `EvmSpec/Main.lean` | TSV oracle loop |
 
 ## Oracle protocol
@@ -95,10 +96,11 @@ OK	RETURN	99976	0	00000000000000000000000000000000000000000000000000000000000000
 
 ## Theorems
 
-Across `EvmSpec/Theorems.lean` (66), `EvmSpec/MultiFrame.lean` (68), and
-`EvmSpec/AmsterdamGas.lean` (76), the specification contains **210 kernel-checked
-theorems** (zero admitted goals, zero custom axioms) relying only on Lean 4's
-standard axioms (`propext`, `Quot.sound`, `Classical.choice`). A selection:
+Across `EvmSpec/Theorems.lean` (66), `EvmSpec/MultiFrame.lean` (68),
+`EvmSpec/AmsterdamGas.lean` (76), and `EvmSpec/FrameTx.lean` (33), the
+specification contains **243 kernel-checked theorems** (zero admitted goals,
+zero custom axioms) relying only on Lean 4's standard axioms (`propext`,
+`Quot.sound`, `Classical.choice`). A selection:
 
 ### Single-frame & fork semantics (`EvmSpec/Theorems.lean`)
 
@@ -142,6 +144,17 @@ standard axioms (`propext`, `Quot.sound`, `Classical.choice`). A selection:
 | `ethTransferLog_none_iff`, `ethTransferLog_emitter_system` | EIP-7708 emits `none` iff `value = 0 ∨ from = to`; nonzero distinct transfers always emit from `SYSTEM_ADDRESS` (`0xff..fe`) |
 | `selfdestructAmsterdam_conserves_totalBalance`, `selfdestructLegacy_self_burns_supply` | EIP-8246 self-destruct-to-self preserves total ETH supply (zero burn) |
 | `decodeSingle_encodeSingle`, `encodeSingle_decodeSingle`, `decodePair_encodePair`, `encodePair_decodePair`, `eip8024_jumpdest_and_push_compat` | EIP-8024 `DUPN`/`SWAPN` (219 codes) and `EXCHANGE` (210 codes) are exact bijections onto valid stack indices and never collide with `0x5b..0x7f` |
+
+### Bogotá EIP-8141 Frame Transactions (`EvmSpec/FrameTx.lean`)
+
+| Theorem | Statement |
+|---|---|
+| `keyedNonce_mod`, `keyedNonce_div`, `keyedNonce_injective` | EIP-8250 2D keyed nonce `(nonceKey << 64) \| nonceSeq` uniquely encodes `(nonceKey, nonceSeq)` for `nonceSeq < 2^64` |
+| `approve_nested_call_fails`, `approve_non_verify_fails`, `approve_wrong_executor_fails`, `approve_exec_requires_sender` | `APPROVE` (`0xAA`) rejects nested calls (`depth ≠ 0`), non-`VERIFY` frames, spoofed executors, and non-sender execution scopes |
+| `approve_no_double_execution`, `approve_no_double_payment`, `approve_execution_monotone`, `approve_payment_monotone` | `executionApproved` and `paymentApproved` latch monotonically once and `payer` is immutable once payment is approved |
+| `sponsored_two_frame_flow`, `approve_preserves_payerInvariant` | Sponsored sender+paymaster verification sets `TXPARAMLOAD(0x09) = 3` and guarantees any recorded `payer` is the target of a `VERIFY` frame |
+| `readFrameData_masks_other_verify`, `readFrameData_self_visible` | EIP-8141 `VERIFY` calldata is visible to itself and strictly masked (empty) from all other frames |
+| `readTxParamSize_iff`, `approvalMask_eq_3_iff`, `readFrameParam_mode_lt_3` | `TXPARAM*` / `FRAMEPARAM` bounds, 32-byte scalar sizing (`0x00..0x0a`), and exact approval mask encoding |
 
 Check the axioms of any theorem:
 

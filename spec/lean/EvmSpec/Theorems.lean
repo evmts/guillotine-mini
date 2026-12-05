@@ -1,6 +1,7 @@
 import EvmSpec.Machine
 import EvmSpec.MultiFrame
 import EvmSpec.AmsterdamGas
+import EvmSpec.FrameTx
 
 /-!
 # Machine-checked properties of the specification
