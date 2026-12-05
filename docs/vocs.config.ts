@@ -81,6 +81,7 @@ export default defineConfig({
 			collapsed: false,
 			items: [
 				{ text: 'Calls, Delegatecall & Create', link: '/guides/calls-and-creates' },
+				{ text: 'Post-Quantum & EIP-8141', link: '/guides/post-quantum' },
 				{ text: 'Hardforks & EIPs', link: '/guides/hardforks' },
 				{ text: 'Configuring & Extending', link: '/guides/configuration' },
 				{ text: 'Tracing & Inspectors', link: '/guides/tracing' },

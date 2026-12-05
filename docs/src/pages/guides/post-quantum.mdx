@@ -1,0 +1,26 @@
+---
+title: Post-Quantum & EIP-8141 Frame Opcodes
+description: How Guillotine Mini implements Bogotá (Hegotá) EIP-8141 frame opcodes and post-quantum verification as the readable reference EVM.
+---
+
+# Post-Quantum & EIP-8141 Frame Opcodes
+
+Guillotine Mini tracks the same hardfork progression as Guillotine—**Frontier through Osaka, Amsterdam (Glamsterdam), and Bogotá (Hegotá)**—so differential testing and browser WASM playgrounds can inspect post-quantum account abstraction step by step.
+
+## Bogotá (`Hardfork.BOGOTA`)
+
+On `BOGOTA`, Guillotine Mini activates the EIP-8141 Frame Transaction opcodes inside its sequential reference interpreter:
+
+| Hex | Opcode | Purpose |
+| --- | --- | --- |
+| `0xAA` | `APPROVE` | Terminate a `VERIFY` frame and record transaction-scoped execution/payment approval |
+| `0xB0` | `TXPARAMLOAD` | Load 32-byte transaction parameter by index |
+| `0xB1` | `TXPARAMSIZE` | Return byte length of a transaction parameter |
+| `0xB2` | `TXPARAMCOPY` | Copy transaction parameter bytes into memory |
+| `0xB3` | `FRAMEDATALOAD` | Load 32 bytes of frame calldata |
+| `0xB4` | `FRAMEDATACOPY` | Copy frame calldata into memory |
+| `0xB5` | `FRAMEPARAM` | Inspect frame mode, target, gas limit, or status |
+
+## Opt-in PQ Precompiles
+
+Mainnet hardforks keep experimental PQ precompiles disabled by default. Embedders testing L2 or wallet post-quantum flows can attach `pq_precompiles.all_overrides` via `EvmConfig.precompile_overrides`, which ships native pure-Zig overrides for `0x0203` (experimental 2-op negacyclic `NTT` over Falcon $q=12289$ and ML-DSA $q=8380417$) and `0x0204` (`LEAN_SPHINCS_VERIFY` V2 128-bit Keccak-256). Addresses `0x0200`–`0x0202` (`MLDSA44/65/87`) are provided by Guillotine on Zig 0.17+ or custom `PrecompileOverride` hooks.

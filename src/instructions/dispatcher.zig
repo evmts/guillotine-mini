@@ -29,6 +29,7 @@ const handlers_memory = @import("handlers_memory.zig");
 const handlers_storage = @import("handlers_storage.zig");
 const handlers_control_flow = @import("handlers_control_flow.zig");
 const handlers_log = @import("handlers_log.zig");
+const handlers_frame = @import("handlers_frame.zig");
 const handlers_system = @import("handlers_system.zig");
 
 /// Creates a type-safe opcode dispatcher for a given Frame type
@@ -64,6 +65,7 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
         const StorageHandlers = handlers_storage.HandlersWithConfig(FrameType, config);
         const ControlFlowHandlers = handlers_control_flow.HandlersWithConfig(FrameType, config);
         const LogHandlers = handlers_log.HandlersWithConfig(FrameType, config);
+        const FrameHandlers = handlers_frame.HandlersWithConfig(FrameType, config);
         const SystemHandlers = handlers_system.HandlersWithConfig(FrameType, config);
 
         /// Execute an opcode by dispatching to the appropriate handler
@@ -187,7 +189,15 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
 
                 // 0xa0-0xa4: LOG operations
                 0xa0...0xa4 => try LogHandlers.log(frame, opcode),
-                // 0xa5-0xe5: Invalid opcodes
+                // 0xaa, 0xb0-0xb5: EIP-8141 Frame Transaction operations (Bogotá / Hegotá)
+                0xaa => try FrameHandlers.approve(frame),
+                0xb0 => try FrameHandlers.txparamload(frame),
+                0xb1 => try FrameHandlers.txparamsize(frame),
+                0xb2 => try FrameHandlers.txparamcopy(frame),
+                0xb3 => try FrameHandlers.framedataload(frame),
+                0xb4 => try FrameHandlers.framedatacopy(frame),
+                0xb5 => try FrameHandlers.frameparam(frame),
+                // Other 0xa5-0xe5: Invalid opcodes
 
                 // 0xe6-0xe8: EIP-8024 stack manipulation operations (Amsterdam+)
                 0xe6 => try StackHandlers.dupn(frame),
@@ -231,6 +241,7 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
                 0x54...0x55, 0x5c...0x5d => "storage",
                 0x00, 0x56...0x58, 0x5b, 0xf3, 0xfd => "control_flow",
                 0xa0...0xa4 => "log",
+                0xaa, 0xb0...0xb5 => "frame",
                 0xf0...0xf2, 0xf4...0xf5, 0xfa, 0xff => "system",
                 else => null,
             };

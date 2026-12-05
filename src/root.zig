@@ -102,6 +102,14 @@ pub const getOpName = opcode.getOpName;
 // Export Glamsterdam/Osaka hardfork readiness hooks
 pub const hardfork_hooks = @import("hardfork_hooks.zig");
 
+// Export EIP-8141 Frame Transaction state & opt-in post-quantum precompile overrides
+pub const frame_tx_state = @import("frame_tx_state.zig");
+pub const FrameTxState = frame_tx_state.FrameTxState;
+pub const TxFrame = frame_tx_state.TxFrame;
+pub const FrameMode = frame_tx_state.FrameMode;
+pub const Eip8288Claim = frame_tx_state.Eip8288Claim;
+pub const pq_precompiles = @import("pq_precompiles.zig");
+
 // Export instruction dispatcher
 pub const dispatcher = @import("instructions/dispatcher.zig");
 pub const Dispatcher = dispatcher.Dispatcher;
@@ -123,11 +131,14 @@ pub const handlers = struct {
     pub const storage = @import("instructions/handlers_storage.zig");
     pub const control_flow = @import("instructions/handlers_control_flow.zig");
     pub const log = @import("instructions/handlers_log.zig");
+    pub const frame = @import("instructions/handlers_frame.zig");
     pub const system = @import("instructions/handlers_system.zig");
 };
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("frame_tx_state.zig");
+    _ = @import("pq_precompiles.zig");
     _ = @import("compiled_code.zig");
     _ = @import("evm_test.zig");
     _ = @import("inspector.zig");

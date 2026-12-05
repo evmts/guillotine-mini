@@ -317,6 +317,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         pending_bytecode: []const u8 = &[_]u8{},
         pending_access_list: ?primitives.AccessList.AccessList = null,
         pending_storage_injector: ?*storage_injector.StorageInjector = null,
+        /// Optional EIP-8141 Frame Transaction state active during Type 0x06 execution.
+        frame_tx: ?*@import("frame_tx_state.zig").FrameTxState = null,
 
         // Config-provided overrides (comptime known)
         opcode_overrides: []const evm_config.OpcodeOverride,
@@ -545,6 +547,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.origin = origin;
             self.gas_price = gas_price;
             self.precompile_overrides = precompile_overrides;
+            self.frame_tx = null;
             self.result_allocator = self.tx_arena.allocator();
         }
 
@@ -586,6 +589,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             self.freePendingStateChanges();
             self.pending_precompile_result = null;
+            self.frame_tx = null;
 
             // Fork schedule: frames, gas rules and precompile dispatch all read `hardfork`.
             self.hardfork = self.getActiveFork();
