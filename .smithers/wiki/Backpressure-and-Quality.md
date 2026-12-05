@@ -16,7 +16,7 @@ Measured continuously by Uphill (`.agents/uphill/uphill.yaml`) and rendered by `
 | **Safety & TigerStyle** | `.agents/uphill/metrics/safety.ts` | Zero `@panic`/`unreachable`, zero `std.debug.print`, zero swallowed `catch {}`, assertion density, zero TypeScript `any` or `@ts-ignore` |
 | **Style & Limits** | `.agents/uphill/metrics/style.ts` | `zig fmt --check`, TigerStyle 70-line function limit, 120-column line limit, zero `TODO`/`FIXME`/`HACK` markers |
 | **Footprint & Minimalism** | `.agents/uphill/metrics/footprint.ts` | Concise Zig modules (`<= 400` lines), compact WASM surface protecting the `240,000 B` core / `605,000 B` full budgets, concise TypeScript modules (`<= 300` lines) |
-| **Verification & Tests** | `.agents/uphill/metrics/verification.ts` | Lean 4 zero-`sorry` invariant, **210** Lean 4 theorems, Zig inline test coverage, TypeScript SDK test ratio |
+| **Verification & Tests** | `.agents/uphill/metrics/verification.ts` | Lean 4 zero-`sorry` invariant, **243** Lean 4 theorems, Zig inline test coverage, TypeScript SDK test ratio |
 | **Documentation** | `.agents/uphill/metrics/documentation.ts` | Zero broken local links across root & `docs/`, **100%** companion `*.zig.md` design doc coverage |
 | **Factory & Trust** | `.agents/uphill/metrics/factory.ts` | `.smithers/factory.json` & `home.json` projection parity, cache-write isolation & person-only merge guard, zero broken Obsidian `[[wikilinks]]`, MCP & one-time auth readiness |
 

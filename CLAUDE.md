@@ -25,7 +25,7 @@ bun scripts/test-subset.ts "pattern"     # Filter test categories
 
 - Zig 0.15.2
 - Cargo (required for BN254/ARK cryptographic dependencies)
-- A `../voltaire` checkout at the revision pinned in `native-dependencies.json`
+- Voltaire is fetched automatically by URL and content hash via `build.zig.zon` (matching `native-dependencies.json`); no sibling `../voltaire` checkout is required
 - Python 3 (spec test generation and reference implementation)
 - uv (Python package manager for spec fixture generation; execution-specs needs Python 3.11+): `brew install uv`
 - Bun (TS helpers/agents): `brew install bun`
@@ -54,7 +54,7 @@ src/
 ├── evmc_adapter.zig      # EVMC ABI 12 types and EvmcHostBridge
 └── errors.zig            # Error types
 
-External Dependencies (Voltaire, path dependency on ../voltaire in build.zig.zon):
+External Dependencies (Voltaire, URL+hash pinned in build.zig.zon):
 ├── voltaire (primitives) # Ethereum types (Address, u256, Hardfork, gas constants, RLP, ABI, etc.)
 ├── crypto                # Cryptographic primitives (keccak256, secp256k1, BLS12-381)
 └── precompiles           # Ethereum precompiled contracts

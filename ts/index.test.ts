@@ -8,10 +8,14 @@ function findWasmDir(): string | null {
   const candidates = [
     process.env.GUILLOTINE_WASM_DIR,
     resolve(import.meta.dir, "../zig-out/bin"),
-    "/home/lane/gm-v02/zig-out/bin",
   ].filter((x): x is string => typeof x === "string" && x.length > 0);
   for (const dir of candidates) {
-    if (existsSync(resolve(dir, "guillotine_mini_core.wasm"))) return dir;
+    if (
+      existsSync(resolve(dir, "guillotine_mini_core.wasm")) &&
+      existsSync(resolve(dir, "precompile-04.wasm"))
+    ) {
+      return dir;
+    }
   }
   return null;
 }

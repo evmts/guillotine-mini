@@ -5,7 +5,7 @@ tags: [hardforks, specs, osaka, glamsterdam, lean4, testing]
 
 # Hardforks, Specs, and Lean 4 Oracle
 
-In Guillotine Mini, **Python `execution-specs` and official EEST `tests@v21.0.3` fixtures are authoritative**, and **`spec/lean/` provides a machine-checked executable oracle with 210 theorems**. Every gas schedule, hardfork guard, and error mapping must match consensus exactly. See [[Architecture]] and [[Backpressure-and-Quality]].
+In Guillotine Mini, **Python `execution-specs` and official EEST `tests@v21.0.3` fixtures are authoritative**, and **`spec/lean/` provides a machine-checked executable oracle with 243 theorems**. Every gas schedule, hardfork guard, and error mapping must match consensus exactly. See [[Architecture]] and [[Backpressure-and-Quality]].
 
 ## Supported Hardforks & EEST Conformance
 
@@ -20,6 +20,7 @@ Verified on every push in CI (`zig build eest-runner -Doptimize=ReleaseFast`) ag
 | Cancun - Prague | Cancun, Prague | EIP-1153 `TLOAD`/`TSTORE`, EIP-5656 `MCOPY`, EIP-6780 `SELFDESTRUCT`, EIP-4844 blobs, EIP-7702 | 25,497 / 25,497 |
 | Osaka | **Osaka (DEFAULT)** | EIP-7939 `CLZ`, EIP-7951 `P256VERIFY`, EIP-7825 tx gas cap, EIP-7623 floor gas | 14,664 / 14,664 |
 | Glamsterdam | **Amsterdam** | EIP-7708 (ETH transfer logs), EIP-7843 (`SLOTNUM`), EIP-7928 (BAL), EIP-7954 (64/128 KiB), EIP-8024 (`DUPN`/`SWAPN`/`EXCHANGE`), EIP-8037 (2D state gas), EIP-8038 (repricing), EIP-8246 (no-burn self-destruct) | EVM unit-verified |
+| Bogotá (Experimental) | **Bogota** | EIP-8141 Frame Transactions (`APPROVE`, `TXPARAMLOAD`/`SIZE`/`COPY`, `FRAMEPARAM`, EIP-8250 keyed nonces), opt-in post-quantum precompiles (`SPHINCS+` / `LeanSig` / `LeanMultisig`) | EVM unit-verified + Lean 4 |
 
 ## Consensus Invariants Enforced on Every Review
 
@@ -43,8 +44,8 @@ The `.smithers/flows/spec-fix/flow.mdx` flow enforces seven evidence-backed chec
 
 ## Lean 4 Formal Verification Oracle (`spec/lean/`)
 
-- Located in `spec/lean/EvmSpec/` (`Word.lean`, `Bytecode.lean`, `Gas.lean`, `Machine.lean`, `Theorems.lean`, `MultiFrame.lean`, `AmsterdamGas.lean`, `Main.lean`).
-- **210 machine-checked theorems** (66 core + 68 multi-frame rollback/isolation + 76 Glamsterdam EIP-8037 2D gas & EIP-8024 proofs) with **0 `sorry`** and **0 custom axioms**.
+- Located in `spec/lean/EvmSpec/` (`Word.lean`, `Bytecode.lean`, `Gas.lean`, `Machine.lean`, `Theorems.lean`, `MultiFrame.lean`, `AmsterdamGas.lean`, `FrameTx.lean`, `Main.lean`).
+- **243 machine-checked theorems** (66 core + 68 multi-frame rollback/isolation + 76 Glamsterdam EIP-8037 2D gas & EIP-8024 proofs + 33 Bogotá EIP-8141 frame-transaction proofs) with **0 `sorry`** and **0 custom axioms**.
 - Differential fuzzer (`LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast`) compares **14,784 execution vectors** between Zig and Lean 4 in CI with **0 mismatches**.
 
 ## Related Pages

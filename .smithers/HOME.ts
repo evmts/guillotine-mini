@@ -141,7 +141,7 @@ export const homeDocument = {
           type: "hero",
           title: "Guillotine Mini",
           tagline: "Minimal, formally verified, universal EVM in Zig, C, EVMC, and WebAssembly.",
-          text: "100% Frontier through Osaka EEST conformance (66,652 tests), Glamsterdam EIPs, 210 Lean 4 theorems with zero sorrys, 51 C and WASM exports, EVMC ABI 12 shared library, and a 92.8 KiB gzipped modular WASM core.",
+          text: "100% Frontier through Osaka EEST conformance (66,652 tests), Glamsterdam + Bogotá EIP-8141 EIPs, 243 Lean 4 theorems with zero sorrys, 51 C and WASM exports, EVMC ABI 12 shared library, and a 92.8 KiB gzipped modular WASM core.",
           install: "npm install @tevm/guillotine-mini",
           announcement: {
             label: "v0.2.0 live with 66,652 EEST pass, 210 Lean 4 proofs, Glamsterdam EIPs, and browser debugger",
@@ -176,7 +176,7 @@ export const homeDocument = {
           type: "stats",
           stats: [
             { value: "66,652 / 66,652", label: "Official Frontier to Osaka EEST pass" },
-            { value: "210 theorems", label: "Lean 4 formal proofs with zero sorrys" },
+            { value: "243 theorems", label: "Lean 4 formal proofs with zero sorrys" },
             { value: "92.8 KiB gzip", label: "Modular WASM core with 51 C exports" },
             { value: "8 Glamsterdam EIPs", label: "EIP-7708, 7843, 7928, 7954, 8024, 8037, 8038, 8246" },
           ],
@@ -190,8 +190,8 @@ export const homeDocument = {
               text: "Every single Frontier through Osaka state test in official execution-spec-tests v21.0.3 passes in 18.5 seconds in CI.",
             },
             {
-              title: "210 Lean 4 theorems",
-              text: "Executable Lean 4 EVM specification with multi-frame rollback and Glamsterdam EIP-8037 proofs, zero sorrys, and 14,784 diff vectors.",
+              title: "243 Lean 4 theorems",
+              text: "Executable Lean 4 EVM specification with multi-frame rollback, Glamsterdam EIP-8037, and Bogotá EIP-8141 proofs, zero sorrys, and 14,784 diff vectors.",
             },
             {
               title: "Run anywhere in 92.8 KiB",

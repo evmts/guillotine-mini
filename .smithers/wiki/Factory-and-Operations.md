@@ -66,7 +66,7 @@ sequenceDiagram
 ## Dogfooding Pipeline for ZEVM & Tevm
 
 1. `guillotine-mini` pins `evmts/voltaire` in `native-dependencies.json`.
-2. Every landing on `main` verifies the Zig module (`@import("guillotine_mini")`), 42-symbol C static library (`libguillotine_mini.a`), and WASI WASM artifacts (`guillotine_mini.wasm` + modular precompiles).
+2. Every landing on `main` verifies the Zig module (`@import("guillotine_mini")`), 51-symbol C static library (`libguillotine_mini.a`), and WASI WASM artifacts (`guillotine_mini.wasm` + modular precompiles).
 3. Downstream `zevm` consumes `guillotine-mini` directly as a Zig dependency, querying `guillotine-mini`'s docs, flows, and issues over Smithers Cloud MCP and reusing cached build results from `build.smithers.sh`.
 
 ## Related Pages

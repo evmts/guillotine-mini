@@ -257,7 +257,7 @@ pub fn getOpName(opcode: u8) []const u8 {
 ```zig
 getOpName(0x0c) // => "UNKNOWN" (gap in opcode space)
 getOpName(0xff) // => "SELFDESTRUCT"
-getOpName(0xaa) // => "UNKNOWN" (undefined opcode)
+getOpName(0xef) // => "UNKNOWN" (reserved/undefined opcode)
 ```
 
 **Problem:** Caller cannot distinguish between legitimate unknowns and invalid bytes.
@@ -488,7 +488,7 @@ test "getOpName - undefined opcodes return UNKNOWN" {
     try testing.expectEqualStrings("UNKNOWN", getOpName(0x1e));
     try testing.expectEqualStrings("UNKNOWN", getOpName(0x1f));
     try testing.expectEqualStrings("UNKNOWN", getOpName(0x21));
-    try testing.expectEqualStrings("UNKNOWN", getOpName(0xaa));
+    try testing.expectEqualStrings("UNKNOWN", getOpName(0xef));
     try testing.expectEqualStrings("UNKNOWN", getOpName(0xbb));
 }
 
@@ -642,7 +642,7 @@ pub fn getOpName(opcode: u8) []const u8 { ... }
 /// Example:
 /// ```zig
 /// const name = getOpName(0x01); // Returns "ADD"
-/// const invalid = getOpName(0xaa); // Returns "UNKNOWN"
+/// const invalid = getOpName(0xef); // Returns "UNKNOWN"
 /// ```
 ///
 /// Parameters:
@@ -754,7 +754,7 @@ test "benchmark getOpName performance" {
 
 **Scenario:**
 ```zig
-const opcode = fetch_next_byte(); // Returns 0xaa (invalid)
+const opcode = fetch_next_byte(); // Returns 0xef (invalid)
 const name = getOpName(opcode);   // "UNKNOWN"
 std.debug.print("Executing {s}\n", .{name}); // Prints "Executing UNKNOWN"
 // No error thrown, execution continues with invalid state

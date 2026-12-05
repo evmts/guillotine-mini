@@ -9,7 +9,6 @@ function findWasmDir(): string | null {
   const candidates = [
     process.env.GUILLOTINE_WASM_DIR,
     resolve(import.meta.dir, "../zig-out/bin"),
-    "/home/lane/gm-v02/zig-out/bin",
   ].filter((x): x is string => typeof x === "string" && x.length > 0);
   for (const dir of candidates) {
     if (existsSync(resolve(dir, "guillotine_mini.wasm"))) return dir;
@@ -177,7 +176,8 @@ describe("GuillotineEvm SDK", () => {
 
   test("executes real modular guillotine_mini_core.wasm + modular precompiles via universal wasi-shim", async () => {
     const dir = findWasmDir();
-    if (!dir || !existsSync(resolve(dir, "guillotine_mini_core.wasm"))) return;
+    const requiredModular = ["guillotine_mini_core.wasm", "precompile-02.wasm", "precompile-04.wasm", "precompile-100.wasm"];
+    if (!dir || !requiredModular.every((name) => existsSync(resolve(dir, name)))) return;
 
     const coreBytes = new Uint8Array(readFileSync(resolve(dir, "guillotine_mini_core.wasm")));
     const precompileBytes = ["precompile-02.wasm", "precompile-04.wasm", "precompile-100.wasm"].map(
