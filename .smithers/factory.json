@@ -320,6 +320,52 @@
       "flows": []
     },
     {
+      "id": "deps-rebuild",
+      "description": "Daily evmts/voltaire pin drift audit, WASM size budget (<= 240,000 B), Lean 4 0-sorry verification, and *.zig.md companion doc parity.",
+      "summary": "Daily upstream voltaire pin drift check, WASM size budget (<= 240,000 B), Lean 0-sorry, and *.zig.md companion doc parity.",
+      "featured": true,
+      "kind": "ts",
+      "path": ".smithers/workflows/deps-rebuild.ts",
+      "capabilities": [
+        "sandbox:job"
+      ],
+      "model": null,
+      "modelInvocable": true,
+      "inputSchema": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "run": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "repo",
+            "sha",
+            "ref",
+            "event"
+          ],
+          "additionalProperties": true
+        },
+        "definitions": {}
+      },
+      "flows": []
+    },
+    {
       "id": "wiki-refresh",
       "description": "Validate Obsidian wikilinks, refresh Mythical History metadata, and build the Smithers Cloud wiki feed bundle.",
       "summary": "Validate Obsidian wikilinks, refresh Mythical History, and emit the Smithers Cloud wiki feed.",
@@ -415,6 +461,52 @@
       "kind": "ts",
       "path": ".smithers/flows/release/flow.ts",
       "capabilities": [],
+      "model": null,
+      "modelInvocable": true,
+      "inputSchema": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "run": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "repo",
+            "sha",
+            "ref",
+            "event"
+          ],
+          "additionalProperties": true
+        },
+        "definitions": {}
+      },
+      "flows": []
+    },
+    {
+      "id": "gardening",
+      "description": "Daily repository gardening for evmts/guillotine-mini: prompt integrity, Lean 0-sorry, home/wiki/factory tests, *.zig.md companion docs, and Zig fmt/unit tests.",
+      "summary": "Daily repository gardening across companion docs, wiki/home parity, Lean 0-sorry, TS SDK, and Uphill checks.",
+      "featured": false,
+      "kind": "ts",
+      "path": ".smithers/workflows/gardening.ts",
+      "capabilities": [
+        "sandbox:job"
+      ],
       "model": null,
       "modelInvocable": true,
       "inputSchema": {
@@ -672,6 +764,34 @@
         "cron": "0 3 * * *",
         "timezone": "UTC",
         "overlap": "skip"
+      },
+      {
+        "on": "cron",
+        "flow": "gardening",
+        "title": "Daily repository gardening",
+        "cron": "20 6 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none"
+      },
+      {
+        "on": "manual",
+        "flow": "gardening",
+        "title": "Run Daily repository gardening"
+      },
+      {
+        "on": "cron",
+        "flow": "deps-rebuild",
+        "title": "Daily voltaire pin, WASM budget, and Lean check",
+        "cron": "30 4 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none"
+      },
+      {
+        "on": "manual",
+        "flow": "deps-rebuild",
+        "title": "Run Daily voltaire pin, WASM budget, and Lean check"
       }
     ]
   }

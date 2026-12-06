@@ -23,6 +23,7 @@ const bind = (
         readonly cron: string
         readonly timezone?: string
         readonly overlap?: "skip" | "buffer-one" | "supersede"
+        readonly catchUp?: "none" | "one" | "all"
       },
   title: string
 ) => ({ _tag: "TriggerBinding" as const, flow, on, title })
@@ -93,6 +94,18 @@ export const releaseFlow = S.Flow({
   summary: "Verify release readiness, checksums, and reproducible native and WASM artifacts before publishing.",
 })
 
+export const gardeningFlow = S.Flow({
+  flow: "gardening",
+  featured: false,
+  summary: "Daily repository gardening across companion docs, wiki/home parity, Lean 0-sorry, TS SDK, and Uphill checks.",
+})
+
+export const depsRebuildFlow = S.Flow({
+  flow: "deps-rebuild",
+  featured: true,
+  summary: "Daily upstream voltaire pin drift check, WASM size budget (<= 240,000 B), Lean 0-sorry, and *.zig.md companion doc parity.",
+})
+
 export const factory = S.Factory({
   summary: "Spec-first Zig EVM with C/WASM ABI, Lean 4 oracle, shared Smithers Cloud cache, and Lighthouse backpressure.",
   flows: [
@@ -107,6 +120,8 @@ export const factory = S.Factory({
     wikiRefreshFlow,
     docsPublishFlow,
     releaseFlow,
+    gardeningFlow,
+    depsRebuildFlow,
   ],
   on: {
     "issue.labeled:todo": {
@@ -139,6 +154,22 @@ export const factory = S.Factory({
       "audit-report",
       { _tag: "Cron", cron: "0 3 * * *", timezone: "UTC", overlap: "skip" },
       "Nightly Lighthouse backpressure audit on main"
+    ),
+    "gardening-daily": bind(
+      "gardening",
+      { _tag: "Cron", cron: "20 6 * * *", timezone: "America/Los_Angeles", overlap: "skip", catchUp: "none" },
+      "Daily repository gardening"
+    ),
+    "gardening-manual": bind("gardening", { _tag: "Manual" }, "Run Daily repository gardening"),
+    "deps-rebuild-daily": bind(
+      "deps-rebuild",
+      { _tag: "Cron", cron: "30 4 * * *", timezone: "America/Los_Angeles", overlap: "skip", catchUp: "none" },
+      "Daily voltaire pin, WASM budget, and Lean check"
+    ),
+    "deps-rebuild-manual": bind(
+      "deps-rebuild",
+      { _tag: "Manual" },
+      "Run Daily voltaire pin, WASM budget, and Lean check"
     ),
   },
   github: S.Github.Policy({
