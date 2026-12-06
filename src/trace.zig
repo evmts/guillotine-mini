@@ -1,5 +1,6 @@
 const std = @import("std");
 const primitives = @import("voltaire");
+const tracers = @import("tracers.zig");
 const TraceConfig = primitives.TraceConfig;
 
 pub const StorageEntry = struct { slot: u256, value: u256 };
@@ -350,27 +351,137 @@ pub const Tracer = struct {
         try writer.flush();
     }
 
-    /// Writes one JSON object per line. Memory uses the EIP example's hex string.
+    fn writeHexQuotedInt(writer: *std.Io.Writer, value: u256) !void {
+        const alphabet = "0123456789abcdef";
+        var buf: [68]u8 = undefined;
+        buf[0] = '"';
+        buf[1] = '0';
+        buf[2] = 'x';
+        if (value == 0) {
+            buf[3] = '0';
+            buf[4] = '"';
+            try writer.writeAll(buf[0..5]);
+            return;
+        }
+        var digits: [64]u8 = undefined;
+        var count: usize = 0;
+        var v = value;
+        while (v != 0) : (v >>= 4) {
+            digits[count] = alphabet[@as(usize, @intCast(v & 0xf))];
+            count += 1;
+        }
+        var idx: usize = 3;
+        while (count > 0) {
+            count -= 1;
+            buf[idx] = digits[count];
+            idx += 1;
+        }
+        buf[idx] = '"';
+        try writer.writeAll(buf[0 .. idx + 1]);
+    }
+
+    fn writeHexQuotedBytes(writer: *std.Io.Writer, bytes: []const u8) !void {
+        const alphabet = "0123456789abcdef";
+        try writer.writeAll("\"0x");
+        for (bytes) |byte| {
+            try writer.writeAll(&.{ alphabet[byte >> 4], alphabet[byte & 0x0f] });
+        }
+        try writer.writeByte('"');
+    }
+
+    fn writeDecU64(writer: *std.Io.Writer, value: u64) !void {
+        var digits: [20]u8 = undefined;
+        var count: usize = 0;
+        var v = value;
+        while (true) {
+            digits[count] = '0' + @as(u8, @intCast(v % 10));
+            count += 1;
+            v /= 10;
+            if (v == 0) break;
+        }
+        while (count > 0) {
+            count -= 1;
+            try writer.writeByte(digits[count]);
+        }
+    }
+
+    fn writeDecI64(writer: *std.Io.Writer, value: i64) !void {
+        if (value < 0) try writer.writeByte('-');
+        try writeDecU64(writer, @abs(value));
+    }
+
+    fn writeEntryJsonl(entry: TraceEntry, writer: *std.Io.Writer) !void {
+        try writer.writeAll("{\"pc\":");
+        try writeDecU64(writer, entry.pc);
+        try writer.writeAll(",\"op\":");
+        try writeDecU64(writer, entry.op);
+        try writer.writeAll(",\"gas\":");
+        try writeHexQuotedInt(writer, entry.gas);
+        try writer.writeAll(",\"gasCost\":");
+        try writeHexQuotedInt(writer, entry.gasCost);
+        try writer.writeAll(",\"memSize\":");
+        try writeDecU64(writer, entry.memSize);
+        try writer.writeAll(",\"stack\":[");
+        for (entry.stack, 0..) |value, idx| {
+            if (idx > 0) try writer.writeByte(',');
+            try writeHexQuotedInt(writer, value);
+        }
+        try writer.writeAll("],\"depth\":");
+        try writeDecU64(writer, entry.depth);
+        try writer.writeAll(",\"returnData\":");
+        try writeHexQuotedBytes(writer, entry.returnData orelse &.{});
+        try writer.writeAll(",\"refund\":");
+        try writeDecI64(writer, entry.refund);
+        try writer.writeAll(",\"opName\":");
+        try tracers.writeJsonString(writer, entry.opName);
+        if (entry.error_msg) |msg| {
+            try writer.writeAll(",\"error\":");
+            try tracers.writeJsonString(writer, msg);
+        }
+        if (entry.memory) |memory| {
+            try writer.writeAll(",\"memory\":");
+            try writeHexQuotedBytes(writer, memory);
+        }
+        if (entry.storage) |slots| {
+            try writer.writeAll(",\"storage\":{");
+            for (slots, 0..) |slot, idx| {
+                if (idx > 0) try writer.writeByte(',');
+                try writeHexQuotedInt(writer, slot.slot);
+                try writer.writeByte(':');
+                try writeHexQuotedInt(writer, slot.value);
+            }
+            try writer.writeByte('}');
+        }
+        try writer.writeAll("}\n");
+    }
+
+    fn writeSummaryJsonl(value: TraceSummary, writer: *std.Io.Writer) !void {
+        try writer.writeByte('{');
+        if (value.state_root) |root| {
+            try writer.writeAll("\"stateRoot\":");
+            try writeHexQuotedBytes(writer, &root);
+            try writer.writeByte(',');
+        }
+        try writer.writeAll("\"output\":");
+        try writeHexQuotedBytes(writer, value.output);
+        try writer.writeAll(",\"gasUsed\":");
+        try writeHexQuotedInt(writer, value.gas_used);
+        try writer.writeAll(",\"pass\":");
+        try writer.writeAll(if (value.pass) "true" else "false");
+        if (value.error_msg) |msg| {
+            try writer.writeAll(",\"error\":");
+            try tracers.writeJsonString(writer, msg);
+        }
+        try writer.writeAll("}\n");
+    }
+
+    /// Writes one JSON object per line without pulling in `std.json.Stringify`.
     pub fn writeEip3155Jsonl(self: *const Tracer, writer: *std.Io.Writer, summary: ?TraceSummary) !void {
         for (self.entries.items) |entry| {
-            var json: std.json.Stringify = .{ .writer = writer };
-            try entry.writeJson(&json, true);
-            try writer.writeByte('\n');
+            try writeEntryJsonl(entry, writer);
         }
         if (summary) |value| {
-            var json: std.json.Stringify = .{ .writer = writer };
-            try json.beginObject();
-            if (value.state_root) |root| try writeBytes(&json, "stateRoot", &root);
-            try writeBytes(&json, "output", value.output);
-            try writeQuantity(&json, "gasUsed", value.gas_used);
-            try json.objectField("pass");
-            try json.write(value.pass);
-            if (value.error_msg) |msg| {
-                try json.objectField("error");
-                try json.write(msg);
-            }
-            try json.endObject();
-            try writer.writeByte('\n');
+            try writeSummaryJsonl(value, writer);
         }
     }
 };

@@ -787,6 +787,9 @@ fn addWasmEvm(
         .root_source_file = b.path("src/root_c.zig"),
         .target = wasm_target,
         .optimize = .ReleaseSmall,
+        .strip = true,
+        .error_tracing = false,
+        .single_threaded = true,
         .imports = &.{
             .{ .name = "build_options", .module = evm_options_mod },
             .{ .name = "voltaire", .module = wasm_primitives_mod },
