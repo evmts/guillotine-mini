@@ -673,8 +673,9 @@ pub fn Frame(comptime config: EvmConfig) type {
             }
 
             // Standard opcodes: execute fast ops through the shared register loop (zero duplication),
-            // and delegate stateful/dynamic ops to `Dispatcher.executeSlow`.
-            return self.executeFast(null, opcode);
+            // and delegate stateful/dynamic ops directly to `Dispatcher.executeSlow` without pushing
+            // `executeFastChunk`'s stack frame during recursive CALL/CREATE.
+            return self.executeSingleOp(opcode);
         }
 
         /// Get memory contents as a slice (for tracing)
@@ -955,13 +956,61 @@ pub fn Frame(comptime config: EvmConfig) type {
             return u256_math.readBe(&buf);
         }
 
+        inline fn isFastSupported(self: *const Self, opcode: u8) bool {
+            const m = fast_meta_table[opcode];
+            if (!m.is_fast) return false;
+            const hf_mask: u3 =
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.BYZANTIUM)))) |
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.CONSTANTINOPLE))) << 1) |
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.SHANGHAI))) << 2);
+            return (m.req_hf & hf_mask) == m.req_hf;
+        }
+
+        fn executeSingleOp(self: *Self, opcode: u8) EvmError!void {
+            if (self.isFastSupported(opcode)) {
+                _ = try self.executeFastChunk(null, opcode);
+                return;
+            }
+            return Dispatcher.executeSlow(self, opcode);
+        }
+
+        const FastBreak = union(enum) {
+            done,
+            call_op: u8,
+            osr: if (config.enable_compiled_interpreter) struct {
+                compiled: *const compiled_code.CompiledCode,
+                ip: usize,
+            } else void,
+        };
+
+        /// Thin trampoline around `executeFastChunk` so recursive CALL/CREATE and OSR
+        /// pop `executeFastChunk`'s stack frame before recursing (keeps depth-1024
+        /// recursion well within macOS's 8 MiB Debug stack).
+        fn executeFast(self: *Self, osr_hash: ?u64) EvmError!void {
+            while (true) {
+                switch (try self.executeFastChunk(osr_hash, null)) {
+                    .done => return,
+                    .call_op => |op| {
+                        try Dispatcher.executeSlow(self, op);
+                        if (self.stopped or self.reverted) return;
+                    },
+                    .osr => |target| {
+                        if (comptime config.enable_compiled_interpreter) {
+                            return self.executeCompiledAt(target.compiled, target.ip);
+                        }
+                        unreachable;
+                    },
+                }
+            }
+        }
+
         /// Compact, table-driven register-pinned interpreter loop.
         /// Used for both full-frame fast execution (`single_op == null`) and single-step
-        /// `executeOpcode` dispatch (`single_op != null`) so fast opcodes are never duplicated.
-        noinline fn executeFast(self: *Self, osr_hash: ?u64, single_op: ?u8) EvmError!void {
+        /// `executeSingleOp` dispatch (`single_op != null`) so fast opcodes are never duplicated.
+        noinline fn executeFastChunk(self: *Self, osr_hash: ?u64, single_op: ?u8) EvmError!FastBreak {
             const code = self.bytecode.code;
             const code_len = code.len;
-            if (single_op == null and (self.stopped or self.reverted or self.pc >= code_len)) return;
+            if (single_op == null and (self.stopped or self.reverted or self.pc >= code_len)) return .done;
 
             var pc: usize = self.pc;
             var gas: i64 = self.gas_remaining;
@@ -998,7 +1047,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                             self.pc = @intCast(pc);
                             self.gas_remaining = gas;
                             self.stack.items.len = sp;
-                            return;
+                            return .done;
                         },
                         0x01 => {
                             sp -= 1;
@@ -1203,7 +1252,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                                                 self.stack.items.len = sp;
                                                 const compiled = try evm.code_cache.compileAndInsert(evm.allocator, code, self.hardfork, h);
                                                 if (compiled.resolveJumpDest(dest_pc)) |target_ip| {
-                                                    return self.executeCompiledAt(compiled, target_ip);
+                                                    return .{ .osr = .{ .compiled = compiled, .ip = target_ip } };
                                                 }
                                             }
                                         }
@@ -1260,7 +1309,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                             pc += 1;
                         },
                         else => {
-                            if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return;
+                            if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return .done;
                             pc = self.pc;
                         },
                     }
@@ -1297,7 +1346,16 @@ pub fn Frame(comptime config: EvmConfig) type {
                     }
                 }
 
-                if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return;
+                if (single_op == null) switch (op) {
+                    0xf0, 0xf1, 0xf2, 0xf4, 0xf5, 0xfa => {
+                        self.pc = @intCast(pc);
+                        self.gas_remaining = gas;
+                        self.stack.items.len = sp;
+                        return .{ .call_op = op };
+                    },
+                    else => {},
+                };
+                if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return .done;
                 pc = self.pc;
                 if (single_op != null) break;
             }
@@ -1305,6 +1363,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             self.pc = @intCast(pc);
             self.gas_remaining = gas;
             self.stack.items.len = sp;
+            return .done;
         }
 
         fn ensureStackCapCold(self: *Self, raw_pc: u32, gas: i64, sp: usize, needed: usize) EvmError!void {
@@ -1341,10 +1400,10 @@ pub fn Frame(comptime config: EvmConfig) type {
                 switch (try self.executeCompiledChunk(&snapshot, &ip)) {
                     .done => return,
                     .fallback => |raw_pc| {
-                        try self.executeFast(null, code[raw_pc]);
+                        try self.executeSingleOp(code[raw_pc]);
                         if (self.stopped or self.reverted) return;
                     },
-                    .deopt => return self.executeFast(null, null),
+                    .deopt => return self.executeFast(null),
                 }
             }
         }
@@ -2400,12 +2459,12 @@ pub fn Frame(comptime config: EvmConfig) type {
                             const compiled = try evm.code_cache.compileAndInsert(evm.allocator, self.bytecode.code, self.hardfork, h);
                             return self.executeCompiled(compiled);
                         },
-                        .cold_skip => |h| return self.executeFast(h, null),
+                        .cold_skip => |h| return self.executeFast(h),
                     }
                 }
-                return self.executeFast(null, null);
+                return self.executeFast(null);
             }
-            return self.executeFast(null, null);
+            return self.executeFast(null);
         }
     };
 }
