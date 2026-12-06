@@ -191,3 +191,14 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "SDIV preserves the minimum signed word on overflow" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x05});
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.pushStack(@as(u256, 1) << 255);
+    try helper.frame.executeOpcode(0x05);
+    try helper.assertStackTop(@as(u256, 1) << 255);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

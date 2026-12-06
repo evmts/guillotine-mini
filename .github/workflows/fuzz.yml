@@ -1,0 +1,32 @@
+name: Allocation-failure and havoc fuzzing
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * *"
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: "1.99.0"
+jobs:
+  jumpdest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
+        with:
+          version: 0.15.2
+      - run: zig test src/bytecode.zig --test-filter 'parallel jumpdest'
+  havoc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
+        with:
+          version: 0.15.2
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Interpreter allocation-failure sweep and threaded parity at 4x scale
+        run: HAVOC_FUZZ_SCALE=4 zig build unit

@@ -430,6 +430,11 @@ See `src/root_c.zig` for full API.
 | `zig build wasm` | WASI reactor library |
 | `zig build test-wasm` | WASM execution and crypto regression tests (Node 22+) |
 | `zig build test-trace` | Trace capture tests |
+| `zig build check-memory-audit` | Check `MEMORY.md` against every production allocation, free and ABI scope |
+| `python3 verify/smt/run_smt_suite.py --check` | Prove the pinned Z3 models (needs `z3`); `--self-test` proves the gate fails closed |
+| `HAVOC_FUZZ_SCALE=8 zig build unit` | Unit tests with the allocation-failure and threaded havoc campaigns at 8x |
+
+An edit inside a span pinned in `verify/smt/model_pins.json` fails the SMT suite. Review the matching `.smt2` model, then run `python3 verify/smt/run_smt_suite.py --update-pins`. A new allocation, free or exported function fails the memory audit until `MEMORY.md` lists it (`python3 scripts/check-memory-audit.py --inventory` prints the expected table).
 
 Smithers discovers incremental CI and benchmark targets in `PACKAGE.ts`.
 See the [workspace guide](.smithers/README.md) for setup and commands.

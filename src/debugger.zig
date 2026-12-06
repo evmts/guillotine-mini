@@ -681,3 +681,12 @@ pub const DebugSession = struct {
         }
     }
 };
+
+test "jump beyond an empty recording leaves cursor unset" {
+    var recorder = ExecutionRecorder.init(std.testing.allocator, .{});
+    defer recorder.deinit();
+    var session = recorder.session(std.testing.allocator);
+    defer session.deinit();
+    try std.testing.expect(session.jumpToStep(std.math.maxInt(usize)) == null);
+    try std.testing.expect(session.currentIndex() == null);
+}

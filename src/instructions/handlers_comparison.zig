@@ -78,3 +78,14 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "SLT treats the high bit as a sign" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x12});
+    try helper.frame.pushStack(0);
+    try helper.frame.pushStack(@as(u256, 1) << 255);
+    try helper.frame.executeOpcode(0x12);
+    try helper.assertStackTop(1);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

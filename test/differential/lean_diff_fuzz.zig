@@ -1180,6 +1180,9 @@ fn execGas(r: std.Random) u64 {
 }
 
 pub fn runExec(h: *Harness) !void {
+    // EELS POP removes the stack operand before charging its base gas.
+    _ = try execVector(h, .SHANGHAI, 0, &.{0x50}, &.{});
+
     var prng = suitePrng(h.opts.seed, .exec);
     const r = prng.random();
     var a: Asm = .{ .gpa = h.gpa };

@@ -1618,3 +1618,9 @@ pub const CoverageInspector = struct {
         try json.endObject();
     }
 };
+
+test "P256 trace classification changes at Osaka" {
+    const address = Address.fromU256(0x100);
+    try std.testing.expect(!isPrecompile(address, .PRAGUE));
+    try std.testing.expect(isPrecompile(address, .OSAKA));
+}

@@ -216,3 +216,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "BLOBHASH rejects indices above native pointer width" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x49});
+    try helper.frame.pushStack(@as(u256, 1) << 128);
+    try helper.frame.executeOpcode(0x49);
+    try helper.assertStackTop(0);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

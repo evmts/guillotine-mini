@@ -155,6 +155,8 @@ test {
     _ = @import("evmc_adapter.zig");
     _ = @import("devtools_test.zig");
     _ = @import("oom_safety_test.zig");
+    _ = @import("havoc_fuzz_test.zig");
+    _ = @import("oom_latch.zig");
     _ = @import("instructions/handlers_stack_test.zig");
     _ = @import("instructions/frame_interface.zig");
     _ = @import("instructions/handlers_arithmetic_test.zig");

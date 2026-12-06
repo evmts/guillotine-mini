@@ -24,6 +24,7 @@ const access_list_manager_mod = @import("access_list_manager.zig");
 const AccessListManager = access_list_manager_mod.AccessListManager;
 const AccessListSnapshot = access_list_manager_mod.AccessListSnapshot;
 const hardfork_hooks = @import("hardfork_hooks.zig");
+const OomLatch = @import("oom_latch.zig").OomLatch;
 
 pub const BalRecorder = hardfork_hooks.block_access_list.BalRecorder;
 pub const BlockAccessIndex = hardfork_hooks.block_access_list.BlockAccessIndex;
@@ -307,6 +308,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Owned copy (backed by `allocator`) of the current transaction's blob hashes.
         blob_hashes_owned: std.ArrayList([32]u8),
         allocator: std.mem.Allocator,
+        /// Records a failed allocation so no commit point turns it into a successful result.
+        oom_latch: OomLatch,
         tracer: ?*trace.Tracer = null,
         inspector: ?inspector_mod.Inspector = null,
         next_frame_id: u64 = 0,
@@ -429,6 +432,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .touched_journal = .empty,
                 .blob_hashes_owned = .empty,
                 .allocator = allocator,
+                .oom_latch = .{ .child = allocator },
                 .tracer = null,
                 .blob_versioned_hashes = &[_][32]u8{},
                 .pending_bytecode = &[_]u8{},
@@ -449,6 +453,11 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // World state lives in the long-lived arena so it survives across transactions;
             // per-transaction sets are bound to the scratch arena.
+            // Every allocator the EVM holds sits on the latch, which now has its final address.
+            const guarded = self.oom_latch.allocator();
+            self.allocator = guarded;
+            self.arena = std.heap.ArenaAllocator.init(guarded);
+            self.tx_arena = std.heap.ArenaAllocator.init(guarded);
             const arena_alloc = self.arena.allocator();
             const tx_alloc = self.tx_arena.allocator();
             self.storage = Storage.init(arena_alloc, h, null);
@@ -1731,6 +1740,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             const target = params.get_to();
             const initial_reservoir = self.pending_state_gas_reservoir;
             self.pending_state_gas_reservoir = 0;
+            self.oom_latch.tripped = false;
 
             // Validate parameters
             validateCallParamsForHardfork(params, self.getActiveFork()) catch |err| return self.failed(0, err);
@@ -1772,6 +1782,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 const created = self.createFrom(caller, create_value, calldata, gas, salt, true) catch |err| {
                     return self.failAndRevertWithError(&create_cp, err);
                 };
+                if (self.oom_latch.tripped) return self.failAndRevertWithError(&create_cp, error.OutOfMemory);
                 if (!created.success) {
                     if (created.err) |err| return self.failed(created.gas_left, err);
                     return CallResult.revert_with_data(result_alloc, created.gas_left, created.output) catch |err| return self.failed(created.gas_left, err);
@@ -1864,6 +1875,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 if (transfers_value) {
                     self.touchCallTarget(address) catch |err| return self.failAndRevertWithError(&cp, err);
                 }
+                if (self.oom_latch.tripped) return self.failAndRevertWithError(&cp, error.OutOfMemory);
                 if (self.logs.items.len > 0) {
                     var result = CallResult.success_with_logs(
                         result_alloc,
@@ -1909,6 +1921,13 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.applyChildStateGas(null, initial_reservoir, 0, 0, 0, true);
                 return self.failAndRevertWithError(&cp, err);
             };
+
+            // A nested frame reports a failed allocation as an ordinary child failure. Letting
+            // the parent's result stand would make the outcome depend on host memory.
+            if (self.oom_latch.tripped) {
+                self.applyChildStateGas(null, initial_reservoir, 0, 0, 0, true);
+                return self.failAndRevertWithError(&cp, error.OutOfMemory);
+            }
 
             const frame = &self.frames.items[0];
             const raw_gas_left = @as(u64, @intCast(@max(frame.gas_remaining, 0)));

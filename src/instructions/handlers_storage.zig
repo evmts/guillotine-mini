@@ -310,3 +310,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "unwritten SLOAD key at the word maximum returns zero" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x54});
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.executeOpcode(0x54);
+    try helper.assertStackTop(0);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

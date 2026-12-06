@@ -24,7 +24,7 @@
 
 - **100.00% official EEST conformance (`Frontier` → `Osaka`)**: **66,652 / 66,652** official `ethereum/execution-spec-tests` (`tests@v21.0.3`) state tests passing in ~18.5 s (`zig build eest-runner`), gated on every push in CI.
 - **Glamsterdam (Amsterdam) & Hegotá (Bogotá) ready**: Implements Glamsterdam EIPs (`EIP-7708`, `EIP-7843`, `EIP-7928`, `EIP-7954`, `EIP-8024`, `EIP-8037`, `EIP-8038`, `EIP-8246`) plus **Bogotá EIP-8141 Frame Transaction opcodes (`0xAA`, `0xB0`–`0xB5`)** and opt-in PQ precompiles (`0x0203` negacyclic `NTT`, `0x0204` `LeanSphincs` V2 128-bit) — see [docs/src/pages/guides/post-quantum.mdx](docs/src/pages/guides/post-quantum.mdx).
-- **243 machine-checked Lean 4 theorems, 0 `sorry`**: Executable Lean 4 EVM specification (`spec/lean/`) covering word arithmetic, JUMPDEST validity, multi-frame checkpoint/rollback isolation, Glamsterdam EIP-8037 2D gas, and Bogotá EIP-8141 Frame Transactions, verified against the Zig EVM across **14,784 differential vectors** (`0 mismatches`).
+- **273 machine-checked Lean 4 theorems, 0 `sorry`**: Executable Lean 4 EVM specification (`spec/lean/`) covering word arithmetic, JUMPDEST validity, multi-frame checkpoint/rollback isolation, Glamsterdam EIP-8037 2D gas, and Bogotá EIP-8141 Frame Transactions, verified against the Zig EVM across **114,897 differential vectors** (`0 mismatches`).
 - **92.8 KiB gzipped modular WASM core**: Pure-JS ~1 KB WASI Preview 1 shim (works identically in browsers, Cloudflare Workers, Deno, Bun, and Node 22+), **51 C/WASM ABI exports** including live SVG/folded gas flamegraphs and ABI revert decoding.
 - **Zero-friction install**: Standalone `zig fetch --save` (URL+hash pinned Voltaire — no sibling `../voltaire` checkout needed), zero-dep `@tevm/guillotine-mini` TypeScript SDK, single-header C99 API (`include/guillotine_mini.h`), and drop-in EVMC ABI 12 shared library (`zig build evmc`).
 - **Live Browser Debugger**: Try the real WASM EVM with time-travel EIP-3155 stepping, SVG gas flamegraphs, and mainnet RPC replay at **[mini.tevm.sh/play](https://mini.tevm.sh/play)**.
@@ -144,22 +144,64 @@ TEST_FILTER="(push0|mcopy)" zig build specs
 
 ### Lean 4 Formal Specification & Differential Oracle (`spec/lean/`)
 
-The [Lean 4 reference specification](spec/lean/README.md) contains **243 machine-checked theorems** with **0 `sorry`** and **0 custom axioms**, covering:
+The [Lean 4 reference specification](spec/lean/README.md) contains **273 machine-checked theorems** with **0 `sorry`** and **0 custom axioms**, covering:
 
-- `EvmSpec/Theorems.lean` (66 theorems): 256-bit arithmetic, signed division, memory expansion, JUMPDEST bitmap soundness, EIP-2200/3529 SSTORE gas & refund bounds.
+- `EvmSpec/Theorems.lean` (67 theorems): 256-bit arithmetic, signed division, memory expansion, JUMPDEST bitmap soundness, EIP-2200/3529 SSTORE gas & refund bounds.
 - `EvmSpec/MultiFrame.lean` (68 theorems): multi-frame call-tree checkpoints, revert rollback isolation, EIP-1153 transient storage, EIP-2929 warm-set rollback, EIP-161 RIPEMD-160 exception, EIP-6780 same-tx creation.
 - `EvmSpec/AmsterdamGas.lean` (76 theorems): Glamsterdam EIP-8037 3-register LIFO state gas reservoir conservation, child spill/refund accounting, EIP-7825 execution cap, EIP-7954 64 KiB/128 KiB limits, EIP-8024 immediate encoding.
+- `EvmSpec/Refinement.lean` (29 theorems): width-independent arithmetic the Zig code relies on (word alignment, memory expansion, EIP-150 cap, reduced `ADDMOD`, limb multiplication, `EXP` gas, EIP-3529 clear-refund telescoping), each with a hypothesis witness and pinned axiom audits.
 - `EvmSpec/FrameTx.lean` (33 theorems): Bogotá EIP-8141 Frame Transaction `APPROVE` authority/monotonicity/payer soundness, EIP-8250 2D keyed nonce injectivity, `VERIFY` calldata privacy masking, and `TXPARAM*`/`FRAMEPARAM` bounds.
 
-With Elan installed, verify 14,784 differential vectors against the Zig EVM:
+With Elan installed, verify 114,897 differential vectors against the Zig EVM:
 
 ```bash
-LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
+LEAN_DIFF_SCALE=16 LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
 ```
+
+### Verification and safety gates
+
+Every number below comes from Cloudflare container runs on 2026-12-06 (jobs `31dc994c2cb209084cd61165` and `51534abaf4693ed303ee4203`).
+
+| Gate | Reproduce | Cloudflare result |
+|---|---|---|
+| Official state tests through Osaka | EEST command above | 66,652 passed, 0 failed, 0 skipped |
+| Zig unit, trace, native and Lean-harness suites | `zig build unit test-trace test lean-diff-unit` | 1,420 passed, 1 intentional skip-reporting fixture |
+| Lean specification | `cd spec/lean && lake build` | 273 theorems across 10 modules, 0 `sorry`, axiom sets of 12 theorems pinned with `#guard_msgs` |
+| Zig and Lean differential execution | `LEAN_DIFF_SCALE=16 LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast` | 114,897 vectors, 0 mismatches |
+| Pinned Z3 models | `python3 verify/smt/run_smt_suite.py --check` | 22 proofs over 23 pinned production spans: each has a satisfiable domain and no counterexample |
+| SMT gate fails closed | `python3 verify/smt/run_smt_suite.py --self-test` | 29 mutations rejected (a changed byte in every pinned span, inventory drift, a false claim, vacuous hypotheses, a dropped query, a dropped claim) |
+| [Memory ownership audit](MEMORY.md) | `zig build check-memory-audit` | 356 inventoried scopes match the registry. An added export failed the check. |
+| Allocation-failure havoc fuzzing | `HAVOC_FUZZ_SCALE=8 zig build unit` | 768 programs, 14,694 injected allocation failures (sweep and one-shot), all failed closed with no leak |
+| Threaded havoc parity | same command | 4 threads, 16,384 programs, 0 mismatches against the sequential oracle |
+| Jump-destination analysis under allocation failure | `zig test src/bytecode.zig` | All 7 tests passed |
+| Native benchmarks | `zig build bench-evm-core -Doptimize=ReleaseFast` | 10 workloads. Each run checks success, output and gas against the warm-up result and aborts on a mismatch. |
+| WASM benchmarks | `node bench/wasm-compare.mjs` after `zig build wasm wasm-modular` | 9 timing series, each call checked against the expected output word |
+
+The SMT proofs cover `SIGNEXTEND`, `BYTE`, `SHL`/`SHR`/`SAR`, `CLZ`, `EXP` byte length, reduced `ADDMOD`, limb multiplication and limb round-trips, stack push/pop/peek indices, memory word rounding, `memoryRange` casts, memory expansion monotonicity, the EIP-150 forwarding cap, EIP-2929 slot warmth, EIP-3529 refunds and refund-counter saturation, the EIP-4844 blob index, the EIP-7702 delegation designator, and the opcode mask. `verify/smt/model_pins.json` stores a SHA-256 of each modeled Zig span, so an edit to modeled code fails CI until the model is reviewed.
+
+The havoc fuzzer found one defect, now fixed: a failed allocation inside a nested `CREATE` was reported as a failed child frame, so the transaction succeeded with 430 gas left instead of 27,942. [`src/oom_latch.zig`](src/oom_latch.zig) now rolls the transaction back with `OutOfMemory`.
+
+Measured interleaved cold and warm timings from the same run (4-vCPU container, `ReleaseFast`):
+
+| Native workload | Cold median / p95 / p99 / IQR (ns) | Warm median / p95 / p99 / IQR (ns) |
+|---|---|---|
+| Tight arithmetic loop (2K iterations), 50 pairs | 36,320 / 47,320 / 50,571 / 5,361 | 25,111 / 26,731 / 38,150 / 1,499 |
+| `MSTORE` + `KECCAK256` loop, 30 pairs | 428,330 / 520,161 / 523,920 / 109,911 | 392,780 / 549,951 / 563,991 / 98,070 |
+| `SLOAD` + `SSTORE` + `LOG0` loop, 30 pairs | 272,421 / 306,430 / 318,431 / 27,611 | 178,160 / 209,850 / 214,691 / 30,420 |
+| Nested `CALL` loop, 30 pairs | 116,440 / 148,190 / 158,320 / 32,930 | 106,900 / 128,440 / 129,400 / 24,410 |
+
+| WASM series (Node v26.5.0) | Runs | Median / p95 / p99 / IQR (ns) |
+|---|---|---|
+| First arithmetic call after instantiate | 25 | 66,700 / 241,410 / 3,668,263 / 30,260 |
+| Repeated arithmetic call | 25 | 8,140 / 31,860 / 37,800 / 2,719 |
+| Warm simple call | 2,000 | 3,950 / 6,180 / 14,950 / 2,360 |
+| Warm 500-iteration loop | 200 | 83,020 / 98,300 / 127,600 / 11,620 |
+
+Uphill scored Verification & Tests 95/100 in the same run.
 
 ## WebAssembly Footprint & Benchmarks
 
-Measured via `node bench/wasm-compare.mjs` (Node v26.5.0, `ReleaseSmall` + `wasm-opt -Oz`):
+Earlier release measurements from `node bench/wasm-compare.mjs` (Node v26.5.0, `ReleaseSmall` + `wasm-opt -Oz`):
 
 | Artifact / Workload | Metric |
 | --- | --- |

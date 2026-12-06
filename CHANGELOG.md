@@ -2,6 +2,20 @@
 
 All notable changes to `evmts/guillotine-mini` are documented in this file.
 
+## Unreleased
+
+### Added
+- **Pinned SMT suite (`verify/smt/`)**: 22 Z3 proofs over 23 SHA-256-pinned Zig source spans, with `--self-test` requiring 29 mutations to fail.
+- **`EvmSpec/Refinement.lean`**: 29 theorems (273 total) for the arithmetic the Zig code relies on, with hypothesis witnesses and pinned axiom audits.
+- **`MEMORY.md` and `zig build check-memory-audit`**: ownership registry for 356 production scopes with a drift check.
+- **Havoc fuzzing (`src/havoc_fuzz_test.zig`)**: allocation-failure sweep and one-shot injection over generated programs, plus threaded parity against a sequential oracle.
+- **Benchmark parity gates**: native and WASM benchmarks check every result and report median, p95, p99 and IQR for interleaved cold and warm rounds.
+
+### Fixed
+- **Allocation failure inside nested `CALL`/`CREATE`**: a refused allocation in a child frame was reported as a failed child, so the parent continued and the transaction could succeed with a different result. `src/oom_latch.zig` records the failure and every commit point now rolls back with `OutOfMemory`.
+- **`POP` exception order**: stack underflow is checked before the base gas charge, as in EELS.
+- **Partial-transfer leaks on allocation failure** in `compiled_code.zig` and `call_result.zig`.
+
 ## 0.2.0 - 2026-11-27
 
 ### Added

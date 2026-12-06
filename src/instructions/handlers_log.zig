@@ -81,3 +81,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "LOG4 rejects static execution before modifying state" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0xa4});
+    helper.withStaticCall(true);
+    try helper.frame.pushStack(17);
+    try std.testing.expectError(error.StaticCallViolation, helper.frame.executeOpcode(0xa4));
+    try helper.assertStackTop(17);
+}

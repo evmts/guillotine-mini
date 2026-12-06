@@ -108,3 +108,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "MLOAD spanning the first word boundary reads zero-initialized bytes" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x51});
+    try helper.frame.pushStack(31);
+    try helper.frame.executeOpcode(0x51);
+    try helper.assertStackTop(0);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

@@ -34,7 +34,7 @@ Verified directly against `build.zig` and `test/differential/build_steps.zig`. R
 | Command | Action |
 | --- | --- |
 | `zig build eest-runner` | Runs official pre-filled EEST JSON state tests (`tests@v21.0.3`, 66,652 cases Frontier–Osaka) in parallel |
-| `zig build lean-diff` | Builds `spec/lean` (`lake build`) and compares 14,784 differential vectors against the Zig EVM |
+| `zig build lean-diff` | Builds `spec/lean` (`lake build`) and at `LEAN_DIFF_SCALE=16` compares 114,897 differential vectors against the Zig EVM |
 | `zig build lean-diff-unit` | Runs Lean differential harness unit tests without Lean installed |
 | `zig build specs` | Runs `execution-specs` GeneralStateTests |
 | `zig build specs-blockchain` | Runs `execution-specs` BlockchainTests |

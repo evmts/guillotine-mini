@@ -158,42 +158,60 @@ fn runContract(allocator: std.mem.Allocator, code: []const u8, extra_target: ?st
     };
     const host_iface = host_impl.interface();
 
-    // Warmup
-    {
+    const expected_gas_left = warmup: {
         var evm: EvmType = undefined;
         try evm.init(allocator, host_iface, .OSAKA, null, caller, 0, .none);
         defer evm.deinit();
         const res = evm.call(.{ .call = .{ .caller = caller, .to = contract, .value = 0, .input = &.{}, .gas = 30_000_000 } });
-        std.debug.assert(res.success);
-        std.mem.doNotOptimizeAway(res.gas_left);
-    }
+        if (!res.success or res.output.len != 0) return error.BenchmarkExecutionFailed;
+        break :warmup res.gas_left;
+    };
 
     var total_ns: u64 = 0;
-    for (0..runs) |_| {
+    const cold = try allocator.alloc(u64, runs);
+    defer allocator.free(cold);
+    const warm = try allocator.alloc(u64, runs);
+    defer allocator.free(warm);
+    for (cold, warm) |*first, *second| {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
         const a = arena.allocator();
-
         var evm: EvmType = undefined;
         try evm.init(a, host_iface, .OSAKA, null, caller, 0, .none);
+        defer evm.deinit();
 
-        var tracer = Tracer.init(a);
-        if (with_tracer) {
-            tracer.enabled = true;
-            evm.setTracer(&tracer);
+        for ([_]*u64{ first, second }) |sample| {
+            var tracer = Tracer.init(a);
+            defer tracer.deinit();
+            if (with_tracer) {
+                tracer.enabled = true;
+                evm.setTracer(&tracer);
+            }
+            defer evm.tracer = null;
+            var timer = try std.time.Timer.start();
+            const res = evm.call(.{ .call = .{
+                .caller = caller,
+                .to = contract,
+                .value = 0,
+                .input = &.{},
+                .gas = 30_000_000,
+            } });
+            sample.* = timer.read();
+            if (!res.success or res.output.len != 0 or res.gas_left != expected_gas_left)
+                return error.BenchmarkParityMismatch;
         }
-
-        var timer = try std.time.Timer.start();
-        const res = evm.call(.{ .call = .{
-            .caller = caller,
-            .to = contract,
-            .value = 0,
-            .input = &.{},
-            .gas = 30_000_000,
-        } });
-        total_ns += timer.read();
-        std.mem.doNotOptimizeAway(res.success);
-        std.mem.doNotOptimizeAway(res.gas_left);
+        total_ns += first.*;
+    }
+    for ([_][]u64{ cold, warm }, [_][]const u8{ "cold", "warm" }) |samples, label| {
+        std.mem.sort(u64, samples, {}, std.sort.asc(u64));
+        std.debug.print("{s} samples={d} median={d}ns p95={d}ns p99={d}ns IQR={d}ns\n", .{
+            label,
+            runs,
+            samples[runs / 2],
+            samples[runs * 95 / 100],
+            samples[runs * 99 / 100],
+            samples[runs * 3 / 4] - samples[runs / 4],
+        });
     }
     return total_ns;
 }
@@ -240,7 +258,7 @@ pub fn main() !void {
                 sink +%= d.reason.len;
             }
         }
-        std.mem.doNotOptimizeAway(sink);
+        if (sink != 12 * iters) return error.BenchmarkParityMismatch;
         try suite.record(bench.make_result("RevertDecoder.decode Error(string)", iters, timer.read()));
     }
 
@@ -262,6 +280,7 @@ pub fn main() !void {
             var sink: usize = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = precompile_id, .input = &payload, .gas = 1_000_000 } });
+                if (!res.success or !std.mem.eql(u8, res.output, &payload)) return error.BenchmarkParityMismatch;
                 sink +%= res.output.len;
             }
             std.mem.doNotOptimizeAway(sink);
@@ -274,11 +293,14 @@ pub fn main() !void {
             try evm.init(allocator, null, .OSAKA, null, caller, 0, .none);
             defer evm.deinit();
             const precompile_sha = makeAddr(0x02);
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(&payload, &digest, .{});
             const iters: usize = 10_000;
             var timer = try std.time.Timer.start();
             var sink: usize = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = precompile_sha, .input = &payload, .gas = 1_000_000 } });
+                if (!res.success or !std.mem.eql(u8, res.output, &digest)) return error.BenchmarkParityMismatch;
                 sink +%= res.output.len;
             }
             std.mem.doNotOptimizeAway(sink);
@@ -299,6 +321,8 @@ pub fn main() !void {
             var sink: u64 = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = p256_addr, .input = &p256_input, .gas = 1_000_000 } });
+                if (!res.success or res.output.len != 0 or res.gas_left != 1_000_000 - 6900)
+                    return error.BenchmarkParityMismatch;
                 sink +%= res.gas_left;
             }
             std.mem.doNotOptimizeAway(sink);

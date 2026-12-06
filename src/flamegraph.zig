@@ -625,3 +625,10 @@ pub fn writeXmlEscaped(writer: *std.Io.Writer, text: []const u8) !void {
         }
     }
 }
+
+test "XML escaping preserves literal entity text" {
+    var buffer: [64]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try writeXmlEscaped(&writer, "&lt;<");
+    try std.testing.expectEqualStrings("&amp;lt;&lt;", writer.buffered());
+}

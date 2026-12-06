@@ -792,3 +792,12 @@ pub const EvmcHostBridge = struct {
         }
     }
 };
+
+test "single-bit EVMC words preserve their big-endian position" {
+    for (0..256) |bit| {
+        const value = @as(u256, 1) << @intCast(bit);
+        const encoded = EvmcBytes32.fromU256(value);
+        try std.testing.expectEqual(@as(u8, 1) << @intCast(bit % 8), encoded.bytes[31 - bit / 8]);
+        try std.testing.expectEqual(value, encoded.toU256());
+    }
+}

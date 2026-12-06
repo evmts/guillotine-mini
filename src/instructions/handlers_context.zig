@@ -315,3 +315,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "CALLDATALOAD zero pads an offset beyond host address space" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x35});
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.executeOpcode(0x35);
+    try helper.assertStackTop(0);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

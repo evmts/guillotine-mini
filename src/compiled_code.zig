@@ -573,10 +573,14 @@ pub fn compile(allocator: std.mem.Allocator, code: []const u8, hardfork: Hardfor
 
     var compiled = CompiledCode{
         .ops = try ops.toOwnedSlice(allocator),
-        .const_pool = try const_pool.toOwnedSlice(allocator),
-        .jumpdests = try jumpdests.toOwnedSlice(allocator),
+        .const_pool = &.{},
+        .jumpdests = &.{},
         .flags = flags.asU8(),
     };
+
+    errdefer compiled.deinit(allocator);
+    compiled.const_pool = try const_pool.toOwnedSlice(allocator);
+    compiled.jumpdests = try jumpdests.toOwnedSlice(allocator);
 
     // Patch pre-validated static jump targets
     for (pending_jumps.items) |pj| {
@@ -721,4 +725,18 @@ test "CodeCache parks evicted entries until reclaimEvicted and frees cleanly on 
     // Reclaim evicted entries after frame completion.
     cache.reclaimEvicted(alloc);
     try std.testing.expectEqual(@as(usize, 0), cache.evicted.items.len);
+}
+
+test "compiled code releases partially transferred output on allocation failure" {
+    const Scenario = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            // Include a destination and a wide immediate so every output slice is nonempty.
+            const code = [_]u8{ 0x5b, 0x7f } ++ ([_]u8{0xab} ** 32) ++ [_]u8{0};
+            var compiled = try compile(allocator, &code, .OSAKA);
+            defer compiled.deinit(allocator);
+            try std.testing.expectEqual(@as(usize, 1), compiled.const_pool.len);
+            try std.testing.expect(compiled.resolveJumpDest(0) != null);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Scenario.run, .{});
 }

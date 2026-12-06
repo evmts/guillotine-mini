@@ -246,4 +246,4 @@ jobs:
           use-mathlib-cache: 'false'
           use-github-cache: 'false'
       - name: Fuzz EVM execution against the Lean oracle
-        run: LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
+        run: LEAN_DIFF_SCALE=16 LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast

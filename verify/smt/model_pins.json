@@ -1,0 +1,184 @@
+{
+  "addmod_reduced_sum.smt2": [
+    {
+      "path": "src/u256_math.zig",
+      "start": "pub inline fn addmod(",
+      "end": "/// Exact 256x256",
+      "sha256": "e89041cf2af69c7a1f774b24cb3a903783530fdc0d07b32f119077bd4ae7d7d6"
+    }
+  ],
+  "blob_index.smt2": [
+    {
+      "path": "src/instructions/handlers_block.zig",
+      "start": "        pub fn blobhash(",
+      "end": "        /// BLOBBASEFEE opcode",
+      "sha256": "9807a952914f8c641266fd1671c053c5be040cc02de8ff41d88f0faceb64e3ce"
+    }
+  ],
+  "byte_matches_spec.smt2": [
+    {
+      "path": "src/instructions/handlers_bitwise.zig",
+      "start": "        pub fn byte(",
+      "end": "        /// SHL opcode",
+      "sha256": "c53224951f84a563a1accd60bd053a0092372a22ffdecffd9d70e1a6c7b0e467"
+    }
+  ],
+  "delegation_target.smt2": [
+    {
+      "path": "src/evm.zig",
+      "start": "pub const DELEGATION_PREFIX =",
+      "end": "/// RIPEMD-160 precompile.",
+      "sha256": "9d162100240d2b258dedac05bc9e1954f727e84d5d417b3f2fd224bd8f43c1f6"
+    }
+  ],
+  "eip150_all_but_one_64th.smt2": [
+    {
+      "path": "src/instructions/handlers_system.zig",
+      "start": "            const forwarded_gas: u64 = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) blk: {",
+      "end": "            };",
+      "sha256": "88a3f662944d982ec59e022effb07456113336fc253df73191d5b1accd498b9e"
+    },
+    {
+      "path": "src/instructions/handlers_system.zig",
+      "start": "            // Calculate available gas\n",
+      "end": "            else\n                remaining_gas;",
+      "sha256": "f22f32cc18fe99ca3082378b4a0dc59dea68879a49bfeae3aa347061fa3694c0"
+    }
+  ],
+  "eip3529_clear_refund_potential.smt2": [
+    {
+      "path": "src/instructions/handlers_storage.zig",
+      "start": "            } else if (evm.hardfork.isAtLeast(.LONDON)) {",
+      "end": "                // Pre-Istanbul (Frontier-Constantinople-Petersburg): Simple clear refund",
+      "sha256": "cbaab8a3c57863890374ef33aefab551ced7fc035bd04b667683382773ef57b9"
+    }
+  ],
+  "exp_byte_length.smt2": [
+    {
+      "path": "src/instructions/handlers_arithmetic.zig",
+      "start": "        pub fn exp(",
+      "end": "        /// SIGNEXTEND opcode",
+      "sha256": "8c83bbc871a9ec55ae2965869f0e2352a852495c43d395c806aeac1a57411dde"
+    }
+  ],
+  "limb_roundtrip.smt2": [
+    {
+      "path": "src/u256_math.zig",
+      "start": "inline fn toLimbs(",
+      "end": "inline fn limbLen(",
+      "sha256": "328f6487a31fadc70ab8720c7516e15cf4a85f2e4642a9fe900da787759db845"
+    }
+  ],
+  "memory_expansion_monotone.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        fn calculateMemoryExpansionCost(",
+      "end": "        /// Calculate gas cost for external account",
+      "sha256": "ed0c312fe8120b0c638ccd94011dbd892a09865df649d004aff71e39f2c64ef2"
+    }
+  ],
+  "memory_range_casts.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn memoryRange(",
+      "end": "        /// Expansion cost for an optional range",
+      "sha256": "3263206663f3479bc6ccc030a7c2f25d575553bec4ea9af0d0441ff678f78eec"
+    }
+  ],
+  "memory_word_rounding.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        fn calculateMemoryExpansionCost(",
+      "end": "        /// Calculate gas cost for external account",
+      "sha256": "ed0c312fe8120b0c638ccd94011dbd892a09865df649d004aff71e39f2c64ef2"
+    }
+  ],
+  "mul_limb_step_no_overflow.smt2": [
+    {
+      "path": "src/u256_math.zig",
+      "start": "inline fn mulFull256(",
+      "end": "/// Fast (a * b) % m",
+      "sha256": "f3a11887f5f29cecd97261d24c9cc36159e14bd116f04c06858a45fbdc9de8d3"
+    }
+  ],
+  "opcode_mask_bijection.smt2": [
+    {
+      "path": "src/inspector.zig",
+      "start": "pub const OpcodeMask = struct {",
+      "end": "    pub fn unionWith(",
+      "sha256": "67399d24f2c11f0ca262cbf3dac3961f6763f52b4c7151cfe7f5cee66b3346c5"
+    }
+  ],
+  "osaka_clz.smt2": [
+    {
+      "path": "src/instructions/handlers_bitwise.zig",
+      "start": "        pub fn clz(",
+      "end": "    };\n}",
+      "sha256": "b22a255a706657ffbd1ef42b0acb16138bbc0490c65be61b6b3654b55845e48e"
+    }
+  ],
+  "refund_at_london.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn selfdestructRefund(",
+      "end": "        /// Calculate CREATE gas cost",
+      "sha256": "c55870687fc3c01105fd52caeb44629fa2537596c6135d3e2b383db8650606d3"
+    }
+  ],
+  "refund_counter_saturation.smt2": [
+    {
+      "path": "src/evm.zig",
+      "start": "        pub fn add_refund(",
+      "end": "        /// Get balance of an address (called by frame)",
+      "sha256": "940183bc0494cc6af48dd2784b53819780b692a48b51f6d66ca2c86be8db20ac"
+    }
+  ],
+  "shift_saturation.smt2": [
+    {
+      "path": "src/instructions/handlers_bitwise.zig",
+      "start": "        pub fn shl(",
+      "end": "        /// CLZ opcode",
+      "sha256": "cdcc95a06f98ec06cf17f8b46d1fa90392ceedbd9e01c374a4e97349d605d68a"
+    }
+  ],
+  "signextend_matches_spec.smt2": [
+    {
+      "path": "src/instructions/handlers_arithmetic.zig",
+      "start": "        pub fn signextend(",
+      "end": "    };\n}",
+      "sha256": "267bc9017b7d9cfda62865b844716e658a4afdeafc7d792854f3edeb51b1abba"
+    }
+  ],
+  "stack_index.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn peekStack(",
+      "end": "        /// Overwrite the top stack",
+      "sha256": "eafd13d57351a6285ec2e046d6799d8ee172ccb5479c79e4b54d8a4272253ec9"
+    }
+  ],
+  "stack_push_pop_bounds.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn pushStack(",
+      "end": "        /// Peek at the stack item",
+      "sha256": "f9f8a5beb6382d16372acf78898e5ac965737ac6a3cab86c7be27c26f7ad22cb"
+    }
+  ],
+  "storage_warmth.smt2": [
+    {
+      "path": "src/access_list_manager.zig",
+      "start": "    pub fn access_storage_slot(",
+      "end": "    /// Pre-warm multiple addresses",
+      "sha256": "a661e2d1c07962b8ad9fdc7a19c5ada4120f43ca8fca07e97ad28dafadb96093"
+    }
+  ],
+  "word_aligned_size_bounds.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        inline fn wordCount(",
+      "end": "        /// A non-empty memory region",
+      "sha256": "7bd05c72f9d1c29c431fcee150c47973365f7c4043b9b5ab5db316b31503c3e1"
+    }
+  ]
+}

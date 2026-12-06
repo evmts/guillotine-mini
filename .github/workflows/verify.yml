@@ -1,0 +1,17 @@
+name: Pinned SMT models and memory audit
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Prove every model against its pinned production span
+        run: python3 verify/smt/run_smt_suite.py --check
+      - name: Require mutated spans, inventories and proofs to fail
+        run: python3 verify/smt/run_smt_suite.py --self-test
+      - name: Memory ownership inventory matches MEMORY.md
+        run: python3 scripts/check-memory-audit.py

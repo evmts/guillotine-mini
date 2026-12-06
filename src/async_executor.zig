@@ -418,6 +418,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             // changed accounts are marked and the commit JSON buffer is reserved.
             const offers_commit = evm.storage.storage_injector != null;
             if (offers_commit) try evm.prepareStateChanges();
+            if (evm.oom_latch.tripped) return error.OutOfMemory;
 
             // Commit point. Self-destructed and touched empty accounts are deleted
             // before the changes are serialized, so the host commits the final
@@ -507,6 +508,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         /// the commit baseline and the root checkpoint.
         fn begin(self: *Self, params: CallParams) !void {
             const evm = self.evm;
+            evm.oom_latch.tripped = false;
 
             // One-shot inputs apply to this call only, as in `Evm.call`. The
             // access list is borrowed and consumed here; bytecode is copied.
