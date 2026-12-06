@@ -325,13 +325,14 @@ if (import.meta.main) {
       process.exit(2)
     }
     const smthrsBin = process.env.SMTHRS_BIN?.trim()
+    const smthrsVersion = process.env.SMTHRS_VERSION?.trim() || "1.0.0-rc.23"
     const cmd = smthrsBin
       ? [smthrsBin, "token", "mint", "--scope", scope, "--ttl", ttl, ...(runId ? ["--run", runId] : []), "--json"]
       : [
           "npx",
           "--yes",
           "-p",
-          "@smthrs/cli@1.0.0-rc.18",
+          `@smthrs/cli@${smthrsVersion}`,
           "smthrs",
           "token",
           "mint",

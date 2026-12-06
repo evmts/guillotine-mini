@@ -7,7 +7,7 @@ const factoryAndTrust = CiJob.make("factory-and-trust", {
   steps: [
     { name: "trust-and-auth-tests", run: "bun test ./.smithers/scripts/" },
     { name: "wiki-integrity", run: "bun .smithers/scripts/sync-wiki-feed.ts --check" },
-    { name: "factory-plan", run: "npx --yes -p @smthrs/cli@1.0.0-rc.18 smthrs ci '//.smithers:factory-check' --plan" },
+    { name: "factory-plan", run: "npx --yes -p @smthrs/cli@1.0.0-rc.23 smthrs ci '//.smithers:factory-check' --plan" },
   ],
 })
 

@@ -51,9 +51,10 @@ if (attestationOut) {
 }
 
 const smthrsBin = process.env.SMTHRS_BIN?.trim()
+const smthrsVersion = process.env.SMTHRS_VERSION?.trim() || "1.0.0-rc.23"
 const cmd = smthrsBin
   ? [smthrsBin, ...smthrsArgs]
-  : ["npx", "--yes", "-p", "@smthrs/cli@1.0.0-rc.18", "smthrs", ...smthrsArgs]
+  : ["npx", "--yes", "-p", `@smthrs/cli@${smthrsVersion}`, "smthrs", ...smthrsArgs]
 
 const proc = Bun.spawn(cmd, {
   env: safeEnv as Record<string, string>,

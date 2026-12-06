@@ -185,6 +185,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     env:
+      SMTHRS_VERSION: "1.0.0-rc.23"
       SMITHERS_CACHE_READ_TOKEN: ${{ secrets.SMITHERS_CACHE_READ_TOKEN }}
       SMITHERS_CACHE_WRITE_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'evmts/guillotine-mini' && secrets.SMITHERS_CACHE_WRITE_TOKEN || '' }}
     steps:
