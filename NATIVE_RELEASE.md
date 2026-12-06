@@ -1,10 +1,12 @@
-# Native ZEVM integration
+# Native Zig & ZEVM integration
 
-This revision supplies bounded pre-op opcode traces, preserves execution error
-names, and repairs the native unit fixtures for registered parent frames and
-Ethereum truncated-PUSH zero padding. Unit and trace regressions pass on Zig
-0.15.2. Execution uses the sibling Voltaire checkout at the revision recorded in
-`native-dependencies.json`; CI materializes that exact source.
+This release supplies bounded pre-op opcode traces, preserves execution error
+names, and verifies native unit fixtures for registered parent frames and
+Ethereum truncated-PUSH zero padding on Zig `0.15.2`.
 
-The native TEVM/ZEVM integration consumes this Zig source directly. It does not
-require the legacy TypeScript client packages.
+`build.zig.zon` pins `evmts/voltaire` by immutable GitHub archive URL and Zig
+content hash (matching the revision recorded in `native-dependencies.json`), so
+standalone `zig fetch --save` builds work with zero sibling checkouts. Native
+Zig consumers (such as `evmts/zevm` differential tests or standalone C/EVMC
+hosts) import the `guillotine_mini` Zig module or link `libguillotine_mini.a` /
+`libguillotine_mini_evmc.{so,dylib}` directly.

@@ -5,7 +5,7 @@ tags: [factory, mcp, smithers-cloud, releases, docs, zevm, dogfooding]
 
 # Factory, MCP, and Operations
 
-`evmts/guillotine-mini` operates publicly on Smithers Cloud at **[https://smithers.sh/evmts/guillotine-mini](https://smithers.sh/evmts/guillotine-mini)**, mirroring to GitHub (`evmts/guillotine-mini`). See [[Overview]], [[Trust-and-Security]], and [[Backpressure-and-Quality]].
+`evmts/guillotine-mini` uses **[Smithers](https://smithers.sh)** (`https://smithers.sh/evmts/guillotine-mini`) as its engineering/CI coding-factory platform, mirroring to GitHub (`evmts/guillotine-mini`). Smithers is maintainer infrastructure only and is never a runtime dependency for Tevm or Guillotine Mini users. See [[Overview]], [[Trust-and-Security]], and [[Backpressure-and-Quality]].
 
 ## Personalized Factory UI (Maintainer / Contributor / Viewer)
 

@@ -11,8 +11,8 @@ Durable product and engineering decisions for `evmts/guillotine-mini`. Every dec
 - **Decision**: Pin Zig `0.15.2` and manage transaction-scoped scratch memory through an arena freed on transaction exit.
 - **Why**: Deterministic memory ownership without GC pauses, clean C/WASM export without a heavy runtime, and zero leak risk across deeply nested reverted `CALL`/`CREATE` trees.
 
-## ADR-002: Official EEST 100% Gate + 210-Theorem Lean 4 Executable Oracle
-- **Decision**: Gate every push to `main` on all **66,652** Frontier through Osaka official EEST `tests@v21.0.3` state tests (`zig build eest-runner`) and **14,784** differential fuzz vectors against the **210-theorem** Lean 4 specification (`spec/lean/`, 0 `sorry`, 0 custom axioms).
+## ADR-002: Official EEST 100% Gate + 243-Theorem Lean 4 Executable Oracle
+- **Decision**: Gate every push to `main` on all **66,652** Frontier through Osaka official EEST `tests@v21.0.3` state tests (`zig build eest-runner`) and **14,784** differential fuzz vectors against the **243-theorem** Lean 4 specification (`spec/lean/`, 0 `sorry`, 0 custom axioms, covering core semantics, multi-frame rollback, Glamsterdam EIP-8037 2D gas, and Bogotá EIP-8141 Frame Transactions).
 - **Why**: Prevents test-specific hacks in `src/` and catches subtle gas-order, 1024-stack-cap, fork-guard, and multi-frame rollback bugs immediately. See [[Hardforks-and-Specs]].
 
 ## ADR-003: 51-Symbol C/WASM ABI, EVMC ABI 12 Shared Lib, and Modular WASI Reactor
@@ -41,7 +41,7 @@ Durable product and engineering decisions for `evmts/guillotine-mini`. Every dec
 
 ## ADR-009: Minimalist Carve-Out of `client/` & `client-ts/` and Zero-Dep Universal TS SDK
 - **Decision**: Remove the duplicated 57.6K-LOC `client/` and `client-ts/` execution-client prototypes in `v0.2.0` (preserving `test/specs/header_validator.zig` and `src/bench_utils.zig`, and archiving full history at commit `577c5fab`), and ship `@tevm/guillotine-mini` (`ts/`) as a zero-dependency universal TypeScript/WASM SDK with an inline ~1 KB WASI Preview 1 shim and Cloudflare Edge EVM Worker.
-- **Why**: Active full execution client engineering belongs in `evmts/zevm` and `evmts/guillotine`; keeping `guillotine-mini` laser-focused on the embeddable EVM, debugger, formal proofs, and universal WASM/C/EVMC surface protects auditability, compile times, and adoption.
+- **Why**: Full execution node engineering belongs in `evmts/zevm` and high-throughput JIT/Block-STM engine engineering belongs in `evmts/guillotine`; keeping `guillotine-mini` laser-focused on the spec-first embeddable EVM, debugger, formal proofs, and universal WASM/C/EVMC surface protects auditability, compile times, and adoption.
 
 ## Related Pages
 

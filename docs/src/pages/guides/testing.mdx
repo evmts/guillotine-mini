@@ -1,40 +1,48 @@
 ---
 title: Building & Testing
-description: Run unit tests, native trace checks, WASI WASM crypto regressions, and ethereum/tests execution-specs suites.
+description: Run unit tests, native trace checks, EVMC ABI 12 tests, WASI WASM regressions, official EEST state suites, and Lean 4 differential fuzzing.
 ---
 
 # Building & Testing
 
-Guillotine Mini separates fast native checks from the full `ethereum/tests` and `execution-spec-tests` validation suites so day-to-day iteration stays under a second.
+Guillotine Mini separates fast native checks from the full 66,652-case official EEST (`tests@v21.0.3`) and Lean 4 differential verification suites so day-to-day iteration stays fast.
 
 ## Dependency layout
 
-`build.zig.zon` resolves `voltaire` (and its alias `guillotine_primitives`) from the sibling checkout `../voltaire`, pinned to the exact commit recorded in `native-dependencies.json`:
-
-```sh
-# Layout expected on disk:
-parent/
-├── guillotine-mini/
-└── voltaire/          # checked out at native-dependencies.json revision
-```
+`build.zig.zon` pins `evmts/voltaire` by immutable GitHub archive URL and content hash (matching `native-dependencies.json`). No sibling `../voltaire` checkout is required—Zig fetches Voltaire automatically on first build.
 
 ## Fast checks (no submodules required)
 
 ```sh
-zig build test-trace      # Deterministic EIP-3155 native trace regression
-zig build native          # Static archive zig-out/lib/libguillotine_mini.a
-zig build wasm            # WASI Preview 1 reactor zig-out/bin/guillotine_mini.wasm
-zig build test-wasm       # Node 22+ WASM execution, revert, log, SHA256, BN254, BLS12-381 tests
+zig build unit              # Core EVM unit tests, Osaka properties, spec-runner unit tests
+zig build test-trace        # Deterministic EIP-3155 native trace regression
+zig build test-evmc         # EVMC ABI 12 integration unit tests
+zig build native evmc       # Static archive libguillotine_mini.a + EVMC ABI 12 shared lib
+zig build wasm wasm-modular # Full WASI reactor + modular core & 18 standalone precompiles
+zig build test-wasm-size    # Enforce raw byte ceilings on core, full reactor, and precompiles
+zig build test-wasm         # Node 22+ WASM execution, revert, log, SHA256, BN254, BLS12-381 tests
+bun test ./ts/              # Universal TypeScript/WASM SDK & Cloudflare Worker tests
 ```
 
-## Unit tests
+## Official EEST conformance (`tests@v21.0.3`)
+
+Run all **66,652** Frontier through Osaka official `ethereum/execution-spec-tests` state tests with zero Python setup:
 
 ```sh
-zig build unit            # Core EVM + client module unit tests
-zig build test            # unit + execution-specs state tests + nethermind-diff
+bash scripts/fetch-eest-fixtures.sh
+zig build eest-runner -Doptimize=ReleaseFast -- \
+  --dir "$(bash scripts/fetch-eest-fixtures.sh --print-dir)" \
+  --exclude-fork amsterdam --json
 ```
 
-Note on `zig build unit`: the core EVM tests in `src/` pass without external fixtures. Five tests in `client/trie/fixtures.zig` read JSON fixtures from the optional `ethereum-tests/` submodule, and the two runner tests in `client/main.zig` read genesis JSON from `execution-specs/`. They report `FileNotFound` unless those submodules are initialized.
+## Lean 4 formal oracle differential fuzzing
+
+Verify **14,784** randomized execution vectors against the 243-theorem executable Lean 4 specification (`spec/lean/`):
+
+```sh
+LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
+zig build lean-diff-unit    # Harness unit tests without Lean installed
+```
 
 ## Ethereum specification tests (`execution-specs`)
 
@@ -59,15 +67,15 @@ zig build specs-blockchain
 # Include consensus-layer Engine API tests (off by default)
 INCLUDE_ENGINE_TESTS=1 zig build specs
 
-# Filter by fork, EIP, opcode, or test name
+# Filter by fork, EIP, opcode, or regex pattern (Thompson NFA: .*, (a|b), [^...])
 TEST_FILTER="push0" zig build specs
-TEST_FILTER="transientStorage" zig build specs
+TEST_FILTER="(push0|mcopy)" zig build specs
 TEST_FILTER="Osaka" zig build specs
 ```
 
 ### Granular per-fork and per-EIP targets
 
-`build.zig` generates dedicated steps for each hardfork and EIP slice (for example `specs-shanghai-push0`, `specs-cancun-tstore-basic`, `specs-cancun-mcopy`, `specs-byzantium-modexp`). The runner matches `TEST_FILTER` as a plain, case-sensitive substring, so the Berlin, Frontier, Prague, and Osaka sub-steps, whose filters use regex syntax, select zero tests. List all targets with:
+`build.zig` generates dedicated steps for each hardfork and EIP slice (for example `specs-shanghai-push0`, `specs-cancun-tstore-basic`, `specs-cancun-mcopy`, `specs-byzantium-modexp`). `test/utils.zig` (`matchesFilter`) supports both plain substring filters and Thompson NFA regexes (`.*`, `(a|b)`, `[^...]`). List all targets with:
 
 ```sh
 zig build --help
@@ -94,7 +102,7 @@ bun scripts/isolate-test.ts "exact_test_name"
 
 ## Performance benchmarks (incremental via Smithers)
 
-Every core EVM module, Zig client subsystem, WASI WASM reactor, C-FFI bridge, and TypeScript/`client-ts` package has an incremental benchmark target declared in per-module `PACKAGE.ts` files. Benchmarks run with `exclusive: true` (to avoid CPU contention), so wildcard `smthrs ci '//...'` omits them; select them explicitly or with `--include-exclusive`. They emit JSON metrics via `BENCH_JSON_OUT`:
+Core EVM subsystems, the WASI WASM reactor, the C-FFI bridge, and TypeScript utility modules declare incremental benchmark targets in `PACKAGE.ts`. Benchmarks run with `exclusive: true` (to avoid CPU contention), so wildcard `smthrs ci '//...'` omits them; select them explicitly or with `--include-exclusive`. They emit JSON metrics via `BENCH_JSON_OUT`:
 
 ```sh
 # Preview which tests & benchmarks are affected by your current diff
@@ -105,8 +113,8 @@ smthrs affected test '//...' --include-exclusive --verbose
 
 # Run a single module benchmark
 smthrs test //:bench_opcodes --verbose
-smthrs test //client/trie:bench --verbose
-smthrs test //client-ts/db:bench --verbose
+smthrs test //:bench_evm_core --verbose
+smthrs test //:bench_wasm --verbose
 
 # Aggregate all JSON benchmark artifacts into a single table (or diff against a baseline)
 smthrs run //:bench_summary

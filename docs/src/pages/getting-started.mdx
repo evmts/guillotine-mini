@@ -13,14 +13,14 @@ In five minutes you will compile Guillotine Mini, run real EVM bytecode from Zig
 
 | Tool | Version | Why it is required |
 | --- | --- | --- |
-| **Zig** | `0.15.1+` (CI uses `0.15.2`) | Compiles the EVM, tests, native archive, and WASI module |
+| **Zig** | `0.15.1+` (CI uses `0.15.2`) | Compiles the EVM, tests, native archive, EVMC shared lib, and WASI module |
 | **Rust / Cargo** | Stable + `wasm32-unknown-unknown` (for WASM) | Builds Voltaire's Rust crypto static libraries (`blst`, BN254, KZG) |
-| **Adjacent `../voltaire` checkout** | Pinned in `native-dependencies.json` | `build.zig.zon` resolves `voltaire` as a sibling path dependency |
-| **Node.js** | `22+` (optional) | Runs `zig build test-wasm` and `examples/wasm.mjs` |
+| **Binaryen `wasm-opt`** | Optional (`132+`, for WASM size builds) | Optimizes `guillotine_mini.wasm` and modular precompile reactors |
+| **Node.js / Bun** | Node `22+` or Bun `1.4+` (optional) | Runs `zig build test-wasm`, `examples/wasm.mjs`, and `bun test ./ts/` |
 | **Python 3 + `uv`** | Optional | Generates `execution-specs` fixtures for `zig build specs` |
 
 <WatchOut title="Cargo is not optional">
-Even though Guillotine Mini is written in Zig, Voltaire links Rust cryptographic archives (`blst`, BN254, KZG) during `zig build`. Make sure `cargo` is on your `PATH`. For WebAssembly builds, install the WASM target once:
+Even though Guillotine Mini is written in Zig, Voltaire (fetched automatically by URL and content hash via `build.zig.zon`) links Rust cryptographic archives (`blst`, BN254, KZG) during `zig build`. Make sure `cargo` is on your `PATH`. For WebAssembly builds, install the WASM target once:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -29,44 +29,37 @@ rustup target add wasm32-unknown-unknown
 
 ## Build from source
 
-Clone the repository alongside `voltaire` at the revision recorded in `native-dependencies.json`:
+`build.zig.zon` pins `evmts/voltaire` by immutable GitHub archive URL and content hash (matching `native-dependencies.json`), so no sibling checkout is required:
 
 ```sh
-git clone --recurse-submodules https://github.com/evmts/guillotine-mini.git
-git clone https://github.com/evmts/voltaire.git
-git -C voltaire checkout "$(jq -r .voltaire.revision guillotine-mini/native-dependencies.json)"
+git clone https://github.com/evmts/guillotine-mini.git
 cd guillotine-mini
-zig build
-zig build test-trace
+zig build unit test-trace test-evmc
 ```
 
-If `zig build test-trace` exits `0`, your compiler, linker, and Voltaire crypto libraries all work.
+If `zig build unit test-trace test-evmc` exits `0`, your compiler, linker, and Voltaire crypto libraries all work.
 
 ## Wire it into a Zig project
 
-In `build.zig.zon`, declare `guillotine_mini` (and `voltaire` if you construct `Address` or `ZERO_ADDRESS` directly):
+Fetch the tagged release directly with `zig fetch --save`:
 
-```zig
-.dependencies = .{
-    .guillotine_mini = .{ .path = "../guillotine-mini" },
-    .voltaire = .{ .path = "../voltaire" },
-},
+```sh
+zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.0.tar.gz
 ```
 
-In `build.zig`, import both modules. Voltaire's `primitives` module carries its Rust crypto archive and system libraries, so no `linkLibrary` calls are needed:
+In `build.zig`, import `guillotine_mini` (and `voltaire` from the transitive dependency when constructing `Address` or `ZERO_ADDRESS` directly). Voltaire's `primitives` module carries its Rust crypto archive and system libraries, so no extra `linkLibrary` calls are needed:
 
 ```zig
 const guillotine_dep = b.dependency("guillotine_mini", .{
     .target = target,
     .optimize = optimize,
 });
-const voltaire_dep = b.dependency("voltaire", .{
-    .target = target,
-    .optimize = optimize,
-});
 
 exe.root_module.addImport("guillotine_mini", guillotine_dep.module("guillotine_mini"));
-exe.root_module.addImport("voltaire", voltaire_dep.module("primitives"));
+exe.root_module.addImport("voltaire", guillotine_dep.builder.dependency("voltaire", .{
+    .target = target,
+    .optimize = optimize,
+}).module("primitives"));
 ```
 
 ## Your first execution

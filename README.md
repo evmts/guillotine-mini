@@ -190,9 +190,26 @@ flowchart TB
   E --> V
 ```
 
-## Backpressure & Smithers Cloud Factory
+## Tevm Ecosystem
 
-Guillotine Mini runs publicly as a Smithers Cloud coding factory at **[smithers.sh/evmts/guillotine-mini](https://smithers.sh/evmts/guillotine-mini)** with a live **Lighthouse Backpressure Audit Report** at **[mini.tevm.sh/audit/](https://mini.tevm.sh/audit/)**:
+Guillotine Mini is the minimal, spec-first Zig reference EVM in the **Tevm** Ethereum stack:
+
+| Layer | Project | Role |
+| --- | --- | --- |
+| **Primitives & Crypto** | [Voltaire](https://voltaire.tevm.sh) (`evmts/voltaire`) | Ethereum primitives (`Address`, `Hash`, `U256`, RLP, ABI, SSZ) and native cryptography in Zig, TypeScript, and C ABI |
+| **EVM Engines** | [Guillotine](https://guillotine.tevm.sh) (`evmts/guillotine`) | High-performance Zig `0.17.1` EVM (3-tier adaptive execution, native JIT, Block-STM, L2/multi-chain, C/EVMC/Node-API/Bun) |
+| | **Guillotine Mini** ([mini.tevm.sh](https://mini.tevm.sh), `evmts/guillotine-mini`) | Minimal, spec-first Zig reference EVM (Frontier–Osaka + Glamsterdam + Bogotá EIP-8141, compact WASM ABI, Lean 4 oracle) |
+| **Nodes & Plugins** | [ZEVM](https://zevm.sh) (`evmts/zevm`) | Embeddable Zig Ethereum execution and light-client node (`Voltaire` + `Guillotine`, `flat_lsm`, JSON-RPC, Engine API, shadow-diff, MCP) |
+| | [`ape-zevm`](https://github.com/evmts/ape-zevm) (`evmts/ape-zevm`) | ApeWorX Python plugin for ZEVM |
+| | [Tevm](https://tevm.sh) (`evmts/tevm`) | TypeScript Ethereum node and developer toolkit for Browser, Bun, Deno, and Node.js |
+| | [`tevm-effect`](https://github.com/evmts/tevm-effect) (`evmts/tevm-effect`) | Effect-native Tevm interface over ZEVM and Voltaire |
+| **Apps & Frameworks** | [Stax](https://stack.tevm.sh) (`evmts/stax`) | Local-first, agentic full-stack Ethereum framework, Simulator Studio, and trustless wallet browser |
+| | [Tevm Games](https://games.tevm.sh) (`evmts/tevm-games`) | Local-first browser arcade with Zig/WASM games and verifiable state channels on Base |
+| **Benchmarks** | [`benchmark-methodology`](https://github.com/evmts/benchmark-methodology) · [`evm-client-benchmarks`](https://github.com/evmts/evm-client-benchmarks) | Cross-client Ethereum execution benchmarks ([benchmarks.tevm.sh](https://benchmarks.tevm.sh)) |
+
+## Engineering & CI Tooling (Smithers)
+
+Maintainers test, cache, audit, and automate releases for this repository using **[Smithers](https://smithers.sh)** ([smithers.sh/evmts/guillotine-mini](https://smithers.sh/evmts/guillotine-mini)), publishing a live **Lighthouse Backpressure Audit Report** at **[mini.tevm.sh/audit/](https://mini.tevm.sh/audit/)**. Smithers is maintainer CI/factory tooling and is never required to embed or run Guillotine Mini.
 
 ```bash
 uphill --compact                                    # 6-category continuous quality metrics
@@ -203,12 +220,11 @@ bun test ./.smithers/scripts/                       # Trust, auth, home, audit &
 
 ## Docs & Resources
 
-- **Documentation & Live Playground**: [mini.tevm.sh](https://mini.tevm.sh) · [mini.tevm.sh/play](https://mini.tevm.sh/play) · [mini.tevm.sh/audit/](https://mini.tevm.sh/audit/)
+- **Documentation & Live Playground**: [mini.tevm.sh](https://mini.tevm.sh) · [mini.tevm.sh/play](https://mini.tevm.sh/play) · [mini.tevm.sh/audit/](https://mini.tevm.sh/audit/) · [The Tevm Stack](docs/src/pages/stack.mdx)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — setup, test suites, and contribution workflow
-- [NATIVE_RELEASE.md](NATIVE_RELEASE.md) — native ZEVM embedding notes
+- [NATIVE_RELEASE.md](NATIVE_RELEASE.md) — native Zig embedding notes
 - [CLAUDE.md](CLAUDE.md) — deep EVM debugging guide (7-checkpoint spec-fix method, Lean 4 oracle)
 - [Glamsterdam hardfork roadmap](docs/HARDFORK_ROADMAP.md) — audit baseline and staged implementation
-- [Voltaire](https://github.com/evmts/voltaire) · [ZEVM](https://zevm.tevm.sh) · [Guillotine](https://github.com/evmts/guillotine) · [Tevm](https://tevm.sh)
 
 ## License
 

@@ -69,17 +69,31 @@ src/
 ├── root.zig                 # Public Zig module exports
 ├── evm.zig                  # Evm(config): state, call(), inner_call(), inner_create()
 ├── frame.zig                # Frame(config): stack, memory, PC, execute(), step()
+├── compiled_code.zig        # Optional comptime-gated compiled basic blocks
 ├── bytecode.zig             # JUMPDEST bitmap & PUSH immediate reader
 ├── storage.zig              # Persistent, original, and EIP-1153 transient storage
 ├── access_list_manager.zig  # EIP-2929 warm/cold tracking + EIP-2930 pre-warming
+├── hardfork_hooks.zig       # Fork feature gates, EIP-7708/7928/8024/8037/8038 schedules
+├── frame_tx_state.zig       # Bogotá EIP-8141 Frame Transaction state & approval rules
+├── pq_precompiles.zig       # Opt-in pure-Zig PQ precompile overrides (0x0203 NTT, 0x0204 LeanSphincs)
+├── lean_sphincs.zig         # Pure-Zig Keccak-256 LeanSphincs V2 128-bit verifier
 ├── host.zig                 # HostInterface vtable
 ├── call_params.zig          # 6-variant CallParams union & validation
 ├── call_result.zig          # CallResult, logs, selfdestructs, owned cloning
 ├── evm_config.zig           # Comptime EvmConfig, OpcodeOverride, PrecompileOverride
 ├── errors.zig               # CallError error set
 ├── trace.zig                # EIP-3155 Tracer, TraceEntry, TraceDiff
+├── inspector.zig            # 15-hook Inspector vtable, OpcodeMask, MuxInspector, RevertDecoder
+├── tracers.zig              # 6 built-in tracers (CallTracer, PrestateTracer, GasProfiler, etc.)
+├── simulation.zig           # StateOverlayHost, eth_call/estimateGas/createAccessList/simulateV1
+├── live_tracer.zig          # BlockHooks, MuxBlockHooks, SupplyTracer
+├── trace_store.zig          # Retention-bounded, reorg-aware indexed trace_filter store
+├── debugger.zig             # Time-travel ExecutionRecorder & DebugSession
+├── flamegraph.zig           # Folded-stack & interactive SVG gas flamegraphs
 ├── async_executor.zig       # Yield/resume state-injection state machine
 ├── storage_injector.zig     # Async cache & state-change JSON serializer
-├── root_c.zig               # Exported C & WASM ABI (42 evm_* symbols)
+├── evmc_adapter.zig         # EVMC ABI 12 host bridge & types
+├── evmc_exports.zig         # EVMC ABI 12 shared library entry (evmc_create_guillotine_mini)
+├── root_c.zig               # Exported C & WASM ABI (51 evm_* symbols)
 └── instructions/            # Opcode handlers grouped by category
 ```

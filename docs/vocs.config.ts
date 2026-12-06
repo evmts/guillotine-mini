@@ -3,26 +3,24 @@
 import { defineConfig } from 'vocs/config'
 
 const tevmSites = [
+	{ text: 'Voltaire', link: 'https://voltaire.tevm.sh' },
+	{ text: 'Guillotine', link: 'https://guillotine.tevm.sh' },
+	{ text: 'Guillotine Mini', link: 'https://mini.tevm.sh' },
+	{ text: 'ZEVM', link: 'https://zevm.sh' },
 	{ text: 'Tevm', link: 'https://tevm.sh' },
-	{ text: 'Contract', link: 'https://contract.tevm.sh' },
-	{ text: 'Logger', link: 'https://logger.tevm.sh' },
+	{ text: 'Stax', link: 'https://stack.tevm.sh' },
+	{ text: 'Tevm Games', link: 'https://games.tevm.sh' },
+	{ text: 'Benchmarks', link: 'https://benchmarks.tevm.sh' },
 	{ text: 'Test', link: 'https://test.tevm.sh' },
 	{ text: 'Bundler', link: 'https://bundler.tevm.sh' },
 	{ text: 'CLI', link: 'https://cli.tevm.sh' },
-	{ text: 'Ethers', link: 'https://ethers.tevm.sh' },
-	{ text: 'MUD', link: 'https://mud.tevm.sh' },
-	{ text: 'Examples', link: 'https://examples.tevm.sh' },
-	{ text: 'Voltaire', link: 'https://voltaire.tevm.sh' },
-	{ text: 'Guillotine', link: 'https://guillotine.tevm.sh' },
-	{ text: 'Mini', link: 'https://mini.tevm.sh' },
-	{ text: 'ZEVM', link: 'https://zevm.tevm.sh' },
 ] as const
 
 export default defineConfig({
 	title: 'Guillotine Mini',
 	titleTemplate: '%s · Guillotine Mini',
 	description:
-		'A minimal, readable Ethereum Virtual Machine in Zig — Frontier through Osaka, native C ABI, and a WASI Preview 1 WebAssembly reactor with linked crypto.',
+		'A minimal, readable, formally verified Ethereum Virtual Machine in Zig — Frontier through Osaka, Glamsterdam & Bogotá EIP-8141, C/EVMC 12 ABI, and WASI WebAssembly.',
 	baseUrl: 'https://mini.tevm.sh',
 	accentColor: 'light-dark(#0085ff, #4da6ff)',
 	colorScheme: 'light dark',

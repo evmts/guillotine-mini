@@ -129,29 +129,9 @@ When `validation = true`, `simulateV1` enforces sender nonces and EIP-1559 base 
 
 ---
 
-## JSON-RPC APIs (`client/rpc/`)
+## JSON-RPC Integration Surfaces
 
-`client/rpc/root.zig` exports three comptime-DI RPC handler namespaces wired directly to `src/simulation.zig` (passed as `comptime Sim: type`), plus zero-allocation namespace routing in `Dispatch`.
-
-### Provider contract
-
-Instantiate any API with a `Provider` type supplying:
-
-- `pub fn resolveBlock(self: *const Provider, tag: BlockTag) ?Sim.BlockState` — required by `SimulationApi`, `DebugApi`, and `TraceApi`. `BlockTag` supports `"latest"`, `"earliest"`, `"pending"`, `"safe"`, `"finalized"`, hex block numbers, 32-byte block hashes, and EIP-1898 objects containing exactly one of `blockNumber` or `blockHash`.
-- `pub fn getTransactionReplay(self: *const Provider, hash: [32]u8) ?Sim.TransactionReplay` — required by `DebugApi.handle_trace_transaction` and `TraceApi.handle_trace_transaction`.
-
-For `trace_block` and `trace_filter`, supply `filterTraces(allocator, query)`, which returns a slice of stored trace entry pointers allocated with the supplied allocator, or `traceStore()`, which returns a pointer (optionally nullable) to a `TraceStore`. `TraceApi` prefers `filterTraces` when both hooks are present. If storage is unavailable, it returns `method_not_found` (`-32601`).
-
-### Supported JSON-RPC methods & routing
-
-| Namespace / Type | Handler / Router | JSON-RPC Methods |
-| --- | --- | --- |
-| `SimulationApi(Sim, Provider)` | `handle_call`, `handle_estimate_gas`, `handle_create_access_list`, `handle_simulate_v1` | `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1` |
-| `DebugApi(Sim, Provider)` | `handle_trace_call`, `handle_trace_transaction` | `debug_traceCall`, `debug_traceTransaction` (tracers: struct logger, `callTracer`, `flatCallTracer`, `prestateTracer`, `4byteTracer`, `muxTracer`, `gasProfiler`, `coverageTracer`) |
-| `TraceApi(Sim, Provider)` | `handle_trace_call`, `handle_trace_transaction`, `handle_trace_block`, `handle_trace_filter` | `trace_call` (`"trace"`, `"stateDiff"`, `"vmTrace"` + optional state/block overrides), `trace_transaction`, `trace_block`, `trace_filter` |
-| `Dispatch.resolve_namespace` | Method-name routing (`.eth`, `.debug`, `.trace`, `.engine`) | Routes all methods above plus `debug_traceBlockByNumber`, `debug_traceBlockByHash`, `trace_callMany`, `trace_rawTransaction`, `trace_replayTransaction`, `trace_replayBlockTransactions`, `trace_get` |
-
-`Codec.serve()` wraps every handler with EIP-1474 / execution-apis error translation (`execution_reverted` code `3` with revert hex in `data`, `invalid_input` `-32000` for missing headers/transactions or non-revert VM faults, `nonce_too_low`, `block_gas_limit_reached`, etc.). `trace_block` and `trace_filter` each require exactly one parameter. `trace_block` accepts a block selector and filters by block hash when the selector supplies a hash. `trace_filter` accepts a filter object and takes `after` and `count` as either hex quantities or JSON integers.
+Guillotine Mini provides the embeddable simulation engine (`src/simulation.zig`: `eth_call`, `eth_estimateGas`, `eth_createAccessList`, `eth_simulateV1`) and a zero-dependency edge JSON-RPC Worker (`cloudflare/evm-worker.ts` handling `eth_call`, `eth_estimateGas`, and `debug_traceCall`). For a full HTTP/WebSocket Ethereum JSON-RPC and Engine API node server, use [ZEVM](https://zevm.sh) (`evmts/zevm`). See [The Tevm Stack](/stack).
 
 ---
 

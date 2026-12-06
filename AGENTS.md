@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's description: @.agents/uphill/rules.md
 
-`evmts/guillotine-mini` runs publicly as a **Smithers Cloud coding factory** at **[https://smithers.sh/evmts/guillotine-mini](https://smithers.sh/evmts/guillotine-mini)**, mirroring to GitHub and powering downstream `evmts/zevm` and `evmts/tevm` development.
+`evmts/guillotine-mini` is the minimal, spec-first Zig reference EVM in the [Tevm](https://tevm.sh) Ethereum stack. Maintainers run CI, shared build caching, and agent coordination through **Smithers** (`https://smithers.sh/evmts/guillotine-mini`), which is repository engineering/CI tooling (never a runtime dependency for Tevm users) and mirrors to GitHub.
 
 Every AI agent (Claude Code, Codex, Antigravity, Cursor, or sandboxed worker) MUST follow this contract.
 

@@ -1,41 +1,92 @@
 ---
 title: The Tevm Stack
-description: Where Guillotine Mini sits relative to Voltaire, Guillotine, Tevm, and ZEVM.
+description: Where Guillotine Mini sits inside the Tevm Ethereum stack alongside Voltaire, Guillotine, ZEVM, Tevm, Stax, Tevm Games, and cross-client benchmarks.
 ---
-
-import { TevmStackDiagram } from '../components/Diagrams'
 
 # The Tevm Stack
 
-Guillotine Mini is one layer in a small family of Ethereum libraries built around shared Zig primitives.
+Guillotine Mini is the minimal, specification-first Zig EVM inside the **Tevm** Ethereum stack—built on shared Voltaire primitives and complemented by Guillotine, ZEVM, Tevm, Stax, Tevm Games, and cross-client benchmark suites.
 
-<TevmStackDiagram />
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│  App Frameworks & Flagship Apps                                      │
+│  Stax (stack.tevm.sh)            Local-first agentic full-stack eth  │
+│  Tevm Games (games.tevm.sh)      Zig/WASM arcade + Base state chan.  │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │ runs on
+┌──────────────────────────────────▼───────────────────────────────────┐
+│  Execution Nodes & Plugins                                           │
+│  ZEVM (zevm.sh)                  Zig node, RPC, Engine API, flat_lsm │
+│  ape-zevm (evmts/ape-zevm)       ApeWorX Python plugin for ZEVM      │
+│  Tevm (tevm.sh)                  TS node & toolkit (Web/Bun/Deno/Node│
+│  tevm-effect (evmts/tevm-effect) Effect-native Tevm over ZEVM/Volt.  │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │ executes with
+┌──────────────────────────────────▼───────────────────────────────────┐
+│  EVM Engines                                                         │
+│  Guillotine (guillotine.tevm.sh) High-perf Zig EVM (3-tier/JIT/L2)   │
+│  guillotine-mini (mini.tevm.sh)  Spec-first Zig EVM & compact WASM   │
+└──────────────────────────────────┬───────────────────────────────────┘
+                                   │ built on
+┌──────────────────────────────────▼───────────────────────────────────┐
+│  Primitives & Crypto (Foundation)                                    │
+│  Voltaire (voltaire.tevm.sh)     Address, Hash, U256, RLP, ABI, SSZ, │
+│                                  crypto & precompiles (Zig/TS/C ABI) │
+└──────────────────────────────────────────────────────────────────────┘
+   Measured by: benchmark-methodology · evm-client-benchmarks (benchmarks.tevm.sh)
+```
 
 ## Layer by layer
 
-- **[Voltaire](https://voltaire.tevm.sh)** — Ethereum primitives and cryptography in Zig: `Address`, `Hardfork`, `GasConstants`, `AccessList`, `Log`, RLP, Keccak256, secp256k1, BN254, BLS12-381, KZG, and precompiles. Guillotine Mini imports Voltaire directly rather than duplicating value types.
-- **Guillotine Mini (this project)** — The readable, spec-first EVM engine. Give it bytecode, state, and a `BlockContext`; it returns gas, output, logs, state changes, and optional EIP-3155 traces. It does not parse blocks, verify transaction signatures, or speak devp2p.
-- **[Guillotine](https://guillotine.tevm.sh)** — The full Ethereum execution client built on top of this engine (database, Merkle Patricia Trie, world state journal, block processor, txpool, JSON-RPC, Engine API, devp2p, sync). In-progress client modules live in `client/` and `client-ts/`.
-- **[Tevm](https://tevm.sh)** — TypeScript Ethereum tooling (in-process EVM for Node and browsers, Solidity bundler, viem/ethers bindings). Consumes Guillotine Mini via the C ABI and WASI WebAssembly reactor.
-- **[ZEVM](https://zevm.tevm.sh)** — A performance-oriented sibling EVM in Zig. Guillotine Mini prioritizes clarity and direct correspondence to `execution-specs`; ZEVM prioritizes throughput and embeds Guillotine Mini directly as a trace oracle.
+### Primitives & Crypto (Foundation)
+
+- **[Voltaire](https://voltaire.tevm.sh)** ([`evmts/voltaire`](https://github.com/evmts/voltaire)) — Ethereum primitives (`Address`, `Hash`, `U256`, `Hardfork`, `GasConstants`, RLP, ABI, SSZ) and native cryptography (Keccak256, secp256k1, BN254, BLS12-381, KZG, post-quantum primitives) in Zig, TypeScript, and C ABI. Everything in Tevm builds on Voltaire; Guillotine Mini pins it by URL and content hash in `build.zig.zon`.
+
+### EVM Engines
+
+- **[Guillotine Mini](https://mini.tevm.sh)** ([`evmts/guillotine-mini`](https://github.com/evmts/guillotine-mini), this repository) — Minimal, spec-first Zig reference EVM (Frontier–Osaka 100% EEST, Glamsterdam EIPs, Bogotá EIP-8141 + opt-in PQ precompiles, 51-symbol C/WASM ABI, EVMC ABI 12, 92.8 KiB gzipped modular WASM core, 243-theorem Lean 4 oracle) built for readability, compact browser/WASM footprints, and differential testing.
+- **[Guillotine](https://guillotine.tevm.sh)** ([`evmts/guillotine`](https://github.com/evmts/guillotine)) — High-performance Zig `0.17.1` EVM (three-tier adaptive execution, native AArch64/x86_64 JIT, opt-in Block-STM parallel execution, OP Stack/Base Denim L2, Polygon PoS multi-chain, Bogotá/Hegotá PQ, C/EVMC/Node-API/Bun).
+
+### Execution Nodes & Plugins
+
+- **[ZEVM](https://zevm.sh)** ([`evmts/zevm`](https://github.com/evmts/zevm)) — Embeddable Zig Ethereum execution and light-client node built on Voltaire and Guillotine (`flat_lsm` storage, HTTP/WebSocket JSON-RPC, Engine API, live Geth shadow-diff verification, MCP server).
+- **[`ape-zevm`](https://github.com/evmts/ape-zevm)** (`evmts/ape-zevm`) — ApeWorX Python plugin for ZEVM.
+- **[Tevm](https://tevm.sh)** ([`evmts/tevm`](https://github.com/evmts/tevm)) — TypeScript Ethereum node and developer toolkit for Browser, Bun, Deno, and Node.js.
+- **[`tevm-effect`](https://github.com/evmts/tevm-effect)** (`evmts/tevm-effect`) — Effect-native Tevm interface over ZEVM and Voltaire.
+
+### App Frameworks & Flagship Apps
+
+- **[Stax](https://stack.tevm.sh)** ([`evmts/stax`](https://github.com/evmts/stax)) — Local-first, agentic full-stack Ethereum framework, Simulator Studio, and trustless wallet browser.
+- **[Tevm Games](https://games.tevm.sh)** ([`evmts/tevm-games`](https://github.com/evmts/tevm-games)) — Local-first browser arcade with Zig/WASM games and verifiable state channels on Base.
+
+### Benchmarks
+
+- **[`benchmark-methodology`](https://github.com/evmts/benchmark-methodology)** and **[`evm-client-benchmarks`](https://github.com/evmts/evm-client-benchmarks)** — Shared methodology and cross-client Ethereum execution benchmarks published at [benchmarks.tevm.sh](https://benchmarks.tevm.sh).
 
 ## Which tool should I use?
 
 | Goal | Use |
 | --- | --- |
-| Embed a readable, spec-first EVM in Zig | **Guillotine Mini** |
-| Run EVM bytecode from Node 22+ with zero npm dependencies | **Guillotine Mini** (`zig build wasm`) |
-| Drive an EVM from C, Rust, Go, or Python | **Guillotine Mini** (`zig build native`) |
-| Full TypeScript DX (viem/ethers, Solidity imports) | **Tevm** |
-| Use Ethereum types, RLP, or crypto primitives in Zig | **Voltaire** |
-| Run a full execution client (blocks, RPC, Engine API) | **Guillotine** |
-| Optimize for maximum execution throughput | **ZEVM** |
+| Use Ethereum types, RLP, ABI, SSZ, or crypto in Zig, TS, or C | **[Voltaire](https://voltaire.tevm.sh)** |
+| Embed a readable, formally verified, compact WASM/C/EVMC EVM | **Guillotine Mini** |
+| Maximize EVM execution throughput (JIT, Block-STM, L2/multi-chain) | **[Guillotine](https://guillotine.tevm.sh)** |
+| Run an embeddable Zig Ethereum execution or light-client node | **[ZEVM](https://zevm.sh)** |
+| Drive ZEVM from Python with ApeWorX | **[`ape-zevm`](https://github.com/evmts/ape-zevm)** |
+| Run a TypeScript Ethereum node in Browser, Bun, Deno, or Node.js | **[Tevm](https://tevm.sh)** |
+| Build typed Effect workflows over ZEVM and Voltaire | **[`tevm-effect`](https://github.com/evmts/tevm-effect)** |
+| Build local-first agentic full-stack Ethereum apps | **[Stax](https://stack.tevm.sh)** |
+| Play or inspect Zig/WASM browser games with Base state channels | **[Tevm Games](https://games.tevm.sh)** |
+| Compare cross-client EVM execution performance | **[benchmarks.tevm.sh](https://benchmarks.tevm.sh)** |
+
+## Engineering & CI tooling (Smithers)
+
+Maintainers test, cache, audit, and maintain the Tevm repositories with **[Smithers](https://smithers.sh)** (see [Smithers Cloud Factory](/factory)). Smithers is engineering and CI factory tooling—not an Ethereum runtime layer and never required to embed or run Guillotine Mini, Voltaire, Guillotine, ZEVM, or Tevm.
 
 ## Authoritative specifications
 
 When documentation, intuition, and the Yellow Paper disagree, Guillotine Mini follows this order:
 
 1. [`ethereum/execution-specs`](https://github.com/ethereum/execution-specs) and the [EIPs](https://eips.ethereum.org) — EVM execution and state-transition truth
-2. [`ethereum/tests`](https://github.com/ethereum/tests) and [`execution-spec-tests`](https://github.com/ethereum/execution-spec-tests) — conformance fixtures
+2. [`ethereum/tests`](https://github.com/ethereum/tests) and [`execution-spec-tests`](https://github.com/ethereum/execution-spec-tests) — conformance fixtures (`tests@v21.0.3`)
 3. [`ethereum/execution-apis`](https://github.com/ethereum/execution-apis) — JSON-RPC and Engine API
 4. [`ethereum/devp2p`](https://github.com/ethereum/devp2p) — networking wire formats

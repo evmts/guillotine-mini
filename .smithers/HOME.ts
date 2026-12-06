@@ -144,7 +144,7 @@ export const homeDocument = {
           text: "100% Frontier through Osaka EEST conformance (66,652 tests), Glamsterdam + Bogotá EIP-8141 EIPs, 243 Lean 4 theorems with zero sorrys, 51 C and WASM exports, EVMC ABI 12 shared library, and a 92.8 KiB gzipped modular WASM core.",
           install: "npm install @tevm/guillotine-mini",
           announcement: {
-            label: "v0.2.0 live with 66,652 EEST pass, 210 Lean 4 proofs, Glamsterdam EIPs, and browser debugger",
+            label: "66,652/66,652 EEST pass, 243 Lean 4 proofs, Glamsterdam + Bogotá EIP-8141, and browser debugger",
             url: "https://mini.tevm.sh/play",
           },
           actions: [
@@ -235,26 +235,44 @@ export const homeDocument = {
             {
               label: "Saga",
               title: "Mythical History",
-              text: "The commit-by-commit chronicle from zig init to 66,652 EEST pass, 210 Lean 4 proofs, and v0.2.0.",
+              text: "The commit-by-commit chronicle from zig init to 66,652 EEST pass, 243 Lean 4 proofs, and Bogotá EIP-8141.",
               url: "https://smithers.sh/evmts/guillotine-mini/blob/main/.smithers/wiki/Mythical-History.md",
             },
             {
               label: "Primitives",
               title: "Voltaire",
-              text: "URL-pinned Ethereum primitives, audited Rust crypto, and precompiles consumed by Guillotine Mini.",
-              url: "https://smithers.sh/evmts/voltaire",
-            },
-            {
-              label: "Client",
-              title: "ZEVM",
-              text: "Native Zig Ethereum execution client dogfooding Guillotine Mini directly via Smithers.",
-              url: "https://zevm.tevm.sh",
+              text: "Ethereum primitives and native cryptography in Zig, TypeScript, and C ABI. Foundation of the Tevm stack.",
+              url: "https://voltaire.tevm.sh",
             },
             {
               label: "High-speed EVM",
               title: "Guillotine",
-              text: "High-performance sibling EVM engine in the Tevm family.",
+              text: "High-performance Zig EVM with 3-tier adaptive execution, native JIT, Block-STM, L2, and multi-chain support.",
               url: "https://guillotine.tevm.sh",
+            },
+            {
+              label: "Zig Node",
+              title: "ZEVM",
+              text: "Embeddable Zig Ethereum execution and light-client node built on Voltaire and Guillotine.",
+              url: "https://zevm.sh",
+            },
+            {
+              label: "TS Toolkit",
+              title: "Tevm",
+              text: "TypeScript Ethereum node and developer toolkit for Browser, Bun, Deno, and Node.js.",
+              url: "https://tevm.sh",
+            },
+            {
+              label: "Full-Stack",
+              title: "Stax",
+              text: "Local-first, agentic full-stack Ethereum framework, Simulator Studio, and trustless wallet browser.",
+              url: "https://stack.tevm.sh",
+            },
+            {
+              label: "Arcade",
+              title: "Tevm Games",
+              text: "Local-first browser arcade with Zig/WASM games and verifiable state channels on Base.",
+              url: "https://games.tevm.sh",
             },
           ],
         },

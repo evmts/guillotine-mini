@@ -4,7 +4,7 @@ Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write`
 
 > **Smithers Cloud Coding Factory**: This repository runs publicly on Smithers Cloud at [smithers.sh/evmts/guillotine-mini](https://smithers.sh/evmts/guillotine-mini) with an authenticated MCP server at `https://smithers.sh/evmts/guillotine-mini/mcp` (configured in `.mcp.json`). See [AGENTS.md](AGENTS.md) for the Smithers-first dogfooding contract, one-time sandbox auth (`.smithers/scripts/mint-sandbox-auth.ts`), Obsidian Wiki and Mythical History (`.smithers/wiki/`), and the Lighthouse Backpressure Audit (`bun .smithers/scripts/generate-audit-report.ts`).
 
-Minimal, correct, and well-tested Ethereum Virtual Machine (EVM) implementation in Zig, prioritizing specification compliance, clarity, and hardfork support (Frontier through Amsterdam in the Voltaire enum, with Osaka as the default).
+Minimal, correct, and well-tested Ethereum Virtual Machine (EVM) implementation in Zig, prioritizing specification compliance, clarity, and hardfork support (Frontier through Osaka, plus Glamsterdam/Amsterdam EIPs and Bogotá EIP-8141 / opt-in post-quantum precompiles; Osaka is the default).
 
 ## Quick Start
 
@@ -335,7 +335,7 @@ pub const Hardfork = enum {
 <details>
 <summary><b>Primitives Module (External Dependency)</b></summary>
 
-Primitives, crypto and precompiles come from Voltaire (https://github.com/evmts/voltaire). `build.zig.zon` resolves it as a path dependency on the sibling `../voltaire` checkout, pinned to the revision in `native-dependencies.json`. Its Zig sources live under `packages/voltaire-zig/src/`.
+Primitives, crypto, and precompiles come from [Voltaire](https://voltaire.tevm.sh) (`https://github.com/evmts/voltaire`). `build.zig.zon` pins it by immutable GitHub archive URL and content hash (matching the revision recorded in `native-dependencies.json`), so no sibling checkout is required. Its Zig sources live under `packages/voltaire-zig/src/`.
 
 **Modules provided:**
 - **Address** - 20-byte Ethereum address
@@ -758,7 +758,7 @@ historical background, and Nethermind for architecture.
 
 | Library | Location | Provides |
 |---|---|---|
-| **Voltaire** | `../voltaire/packages/voltaire-zig/` | All primitives, RLP, SSZ, Crypto, Precompiles, JSON-RPC types, JournaledState, Blockchain, StateManager |
+| **Voltaire** | URL+hash pinned in `build.zig.zon` (`packages/voltaire-zig/`) | All primitives, RLP, SSZ, Crypto, Precompiles, JSON-RPC types, JournaledState, Blockchain, StateManager |
 | **Guillotine-Mini** | `src/` (this repo) | EVM engine (frame, opcodes, gas, Voltaire hardforks with Osaka as the default) |
 
 ### Source Priority (when in doubt)

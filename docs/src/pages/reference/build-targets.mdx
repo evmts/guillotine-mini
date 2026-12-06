@@ -5,51 +5,43 @@ description: All zig build steps, options, and environment variables defined in 
 
 # Build Targets
 
-Transcribed from `build.zig`. Run `zig build --help` for the live list on your checkout.
+Verified directly against `build.zig` and `test/differential/build_steps.zig`. Run `zig build --help` for the live list on your checkout.
 
-## Core EVM, native & WASM
+## Core EVM, native, EVMC & WASM
 
 | Command | Output / Action |
 | --- | --- |
-| `zig build` | Runs the default `install` step. `build.zig` attaches no artifact to it, so it produces no library; use `native` or `wasm` |
-| `zig build native` | Builds `zig-out/lib/libguillotine_mini.a` (static C ABI archive) |
-| `zig build wasm` | Builds `zig-out/bin/guillotine_mini.wasm` (`wasm32-wasi`, `ReleaseSmall`, reactor) |
-| `zig build wasm-core wasm-precompile-02` | Builds the modular core and SHA-256. Select other precompiles by hex address |
-| `zig build wasm-modular` | Builds the core and all 18 standalone WASI precompile modules |
+| `zig build` | Runs the default `install` step. `build.zig` attaches no artifact to it; select `native`, `evmc`, or `wasm` |
+| `zig build native` | Builds `zig-out/lib/libguillotine_mini.a` (51-symbol static C99 ABI archive) |
+| `zig build evmc` | Builds `zig-out/lib/libguillotine_mini_evmc.{so,dylib}` (EVMC ABI 12 shared VM) |
+| `zig build test-evmc` | Runs EVMC ABI 12 integration tests |
+| `zig build wasm` | Builds `zig-out/bin/guillotine_mini.wasm` (`wasm32-wasi`, `ReleaseSmall`, all-in-one reactor) |
+| `zig build wasm-core wasm-precompile-02` | Builds the modular core (`<= 240,000 B`) and SHA-256. Select other precompiles by hex address |
+| `zig build wasm-modular` | Builds the modular core and all 18 standalone WASI precompile modules |
 | `zig build test-wasm` | Runs execution and crypto tests against both reactor builds (Node 22+) |
-| `zig build test-wasm-size` | Enforces raw byte budgets on the core, full reactor and individual precompiles |
+| `zig build test-wasm-size` | Enforces raw byte budgets on the core, full reactor, and individual precompiles |
 | `zig build test-trace` | Runs `test_trace.zig` deterministic EIP-3155 native trace regression |
-| `zig build unit` | Runs EVM and client module unit tests, `test-osaka-properties`, and `test-spec-runner` |
-| `zig build test` | Runs everything in `unit`, plus the `specs` state tests and `nethermind-diff` (skip with `-Dnethermind-diff=false`) |
+| `zig build unit` | Runs core EVM unit tests, `test-osaka-properties`, `test-header-validator`, and `test-spec-runner` |
+| `zig build test` | Runs `unit`, plus filled `specs` when `-Dspecs=true` |
+| `zig build test-utils` | Runs test runner utility and Thompson NFA filter tests (`test/utils.zig`) |
 | `zig build test-osaka-properties` | Runs Osaka execution and precompile property tests (`test/osaka_property_fuzz_test.zig`) |
+| `zig build test-header-validator` | Runs PoS/fork block header validation tests (`test/specs/header_validator.zig`) |
 | `zig build test-spec-runner` | Runs `test/specs/runner.zig` unit tests without fixtures |
+| `zig build examples` / `run-examples` | Compiles / runs all ten Zig examples (`run-example-<name>` runs one) |
 
-## Ethereum specification suites
+## Official EEST, `execution-specs` & Lean 4 differential suites
 
 | Command | Action |
 | --- | --- |
+| `zig build eest-runner` | Runs official pre-filled EEST JSON state tests (`tests@v21.0.3`, 66,652 cases Frontier–Osaka) in parallel |
+| `zig build lean-diff` | Builds `spec/lean` (`lake build`) and compares 14,784 differential vectors against the Zig EVM |
+| `zig build lean-diff-unit` | Runs Lean differential harness unit tests without Lean installed |
 | `zig build specs` | Runs `execution-specs` GeneralStateTests |
 | `zig build specs-blockchain` | Runs `execution-specs` BlockchainTests |
 | `zig build specs-<fork>` | Runs state tests for one fork (`frontier`, `homestead`, `byzantium`, `constantinople`, `istanbul`, `berlin`, `paris`, `shanghai`, `cancun`, `prague`, `osaka`) |
 | `zig build specs-<fork>-<slice>` | Runs a granular EIP or opcode slice (e.g., `specs-shanghai-push0`, `specs-cancun-tstore-basic`, `specs-cancun-mcopy`, `specs-byzantium-modexp`) |
 
-The test runner matches `TEST_FILTER` as a plain, case-sensitive substring (`test/utils.zig` `matchesFilter`). Every Berlin, Frontier, Prague, and Osaka sub-step filter in `build.zig` uses regex syntax (`.*`, `(a|b)`, `[^_2]`), so those sub-steps, and the `specs-berlin`, `specs-frontier`, `specs-prague`, and `specs-osaka` steps built from them, select zero tests. Cancun, Shanghai, Byzantium, Constantinople, and Istanbul sub-steps use plain substrings.
-
-## Client module tests & benchmarks (in-repo Guillotine work)
-
-| Command | Subsystem |
-| --- | --- |
-| `zig build test-db` / `bench-db` | Database abstraction (`client/db`) |
-| `zig build test-trie` / `bench-trie` / `nethermind-diff` | Merkle Patricia Trie (`client/trie`) |
-| `zig build test-state` / `bench-state` | World state & journal (`client/state`) |
-| `zig build test-evm-adapter` / `bench-evm` | EVM ↔ WorldState adapter (`client/evm`) |
-| `zig build test-blockchain` / `bench-blockchain` | Chain management (`client/blockchain`) |
-| `zig build test-txpool` / `bench-txpool` | Transaction pool (`client/txpool`) |
-| `zig build test-rpc` / `bench-rpc` | JSON-RPC server (`client/rpc`) |
-| `zig build test-engine` / `bench-engine` | Consensus Engine API (`client/engine`) |
-| `zig build test-network` / `bench-network` | devp2p / RLPx (`client/network`) |
-| `zig build test-sync` / `bench-sync` | Sync (`client/sync`) |
-| `zig build test-runner` / `bench-cli` | Runner CLI (`client/main.zig`, `client/cli.zig`) |
+`test/utils.zig` (`matchesFilter`) matches `TEST_FILTER` both as plain case-sensitive substrings and as Thompson NFA regexes (`.*`, `(a|b)`, `[^...]`).
 
 ## Core EVM & aggregate benchmarks
 
@@ -63,20 +55,22 @@ Run Zig benchmarks with `-Doptimize=ReleaseFast` for accurate timings. Set `BENC
 | `zig build bench-opcodes` | Per-opcode micro-benchmarks (arithmetic, Osaka `CLZ`, `MCOPY`, `KECCAK256`, `LOG`, etc.) |
 | `zig build bench-evm-core` | End-to-end EVM loops, nested `CALL`, EIP-3155 `Tracer`, `RevertDecoder` & precompiles |
 | `zig build bench-ffi` | C-FFI `evm_create` / `evm_execute` lifecycle & reused-handle throughput |
-| `zig build bench` | Aggregate step running all Core EVM and Zig client benchmarks |
+| `zig build check-bench-evm` | Compiles and links EVM benchmark binaries without executing them |
+| `zig build bench` | Aggregate step running all Core EVM Zig benchmarks |
 | `node test/wasm.bench.mjs` | WASI reactor instantiation & execution benchmarks (after `zig build wasm`) |
-| `bun scripts/bench-summary.ts` | Unified summary & baseline diff across all `.bench-results/*.json` and `**/.bench-result.json` |
+| `bun scripts/bench-summary.ts` | Unified summary & baseline diff across `.bench-results/*.json` and `**/.bench-result.json` |
 
 ## Incremental Smithers targets (`.smithers/WORKSPACE.ts` / `PACKAGE.ts`)
 
 | Command | Action |
 | --- | --- |
 | `smthrs targets` | List declared targets across all packages |
-| `smthrs ci '//...'` | Build, format-check, test and verify the factory; cached results replay |
+| `smthrs ci '//...'` | Build, format-check, test, and verify the factory; cached results replay |
 | `smthrs affected test '//...' --include-exclusive --verbose` | Run only tests and benchmarks whose inputs changed |
 | `smthrs test --include-exclusive '//...'` | Run every test and every exclusive benchmark |
 | `smthrs test //:bench_opcodes --verbose` | Run one benchmark exclusively |
-| `smthrs target //.smithers:factory-write --write` | Regenerate `.smithers/factory.json` and `home.json` after editing `FACTORY.ts` |
+| `smthrs target //.smithers:factory-check` | Verify `.smithers/factory.json` matches `.smithers/FACTORY.ts` |
+| `bun .smithers/scripts/project-home.ts --write` | Regenerate `.smithers/home.json` from `.smithers/HOME.ts` |
 | `smthrs run //:bench_summary` | Print aggregated benchmark summary table |
 
 ## Build options (`-D`) & environment variables
@@ -85,9 +79,12 @@ Run Zig benchmarks with `-Doptimize=ReleaseFast` for accurate timings. Set `BENC
 | --- | --- |
 | `-Doptimize=ReleaseFast` / `ReleaseSmall` / `ReleaseSafe` | Standard Zig optimization mode |
 | `-Dhardfork=<name>`, `-Dmax-call-depth`, `-Dstack-size`, `-Dmax-bytecode-size`, `-Dmax-initcode-size`, `-Dblock-gas-limit`, `-Dmemory-initial-capacity`, `-Dmemory-limit` | Populate the `build_options` module read by `EvmConfig.fromBuildOptions()`. `Evm(.{})` and the C API ignore them |
-| `-Dnethermind-diff=false` | Skip Nethermind trie differential test during `zig build test` |
+| `-Dspecs=true` | Include filled `execution-specs` state fixtures during `zig build test` (default: `false`) |
 | `-Drefresh-specs=true` | Force regeneration of `execution-specs` fixtures |
+| `-Dspecs-use-existing=true` | Run against an already-filled scoped state fixture directory |
+| `-Dlean-diff-lake=false` | Skip `lake build` in `spec/lean` before `zig build lean-diff` |
+| `LEAN_DIFF_REQUIRE=0` | Allow `zig build lean-diff` to skip when the Lean binary is absent (default: fail closed) |
 | `BENCH_JSON_OUT="<path>"` | Emit structured JSON benchmark metrics for `bench-summary.ts` |
-| `TEST_FILTER="<substring>"` | Filter `zig build specs` tests by case-sensitive substring of the test name |
+| `TEST_FILTER="<pattern>"` | Filter `zig build specs` tests by substring or Thompson NFA regex (`.*`, `(a|b)`, `[^...]`) |
 | `TEST_SEQUENTIAL=1` | Run filtered spec tests sequentially for readable divergence logs |
 | `INCLUDE_ENGINE_TESTS=1` | Include `blockchain_test_engine` fixtures in `zig build specs` |

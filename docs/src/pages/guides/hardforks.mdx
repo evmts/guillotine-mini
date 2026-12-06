@@ -1,13 +1,13 @@
 ---
 title: Hardforks & EIPs
-description: Select hardforks from Frontier through Osaka, handle runtime ForkTransition upgrades, and understand Hardfork.DEFAULT.
+description: Select hardforks from Frontier through Osaka, Glamsterdam (Amsterdam), and Bogotá EIP-8141, handle runtime ForkTransition upgrades, and understand Hardfork.DEFAULT.
 ---
 
 import { HardforkTimeline } from '../../components/InteractiveDiagrams'
 
 # Hardforks & EIPs
 
-Guillotine Mini implements Ethereum execution rules from **Frontier** through **Osaka**, using `Hardfork` and `ForkTransition` re-exported from Voltaire. The Voltaire enum also includes `.AMSTERDAM`.
+Guillotine Mini implements Ethereum execution rules from **Frontier** through **Osaka** (default, 100% official EEST `tests@v21.0.3` pass), plus **Glamsterdam (Amsterdam)** EIPs (`EIP-7708`, `EIP-7843`, `EIP-7928`, `EIP-7954`, `EIP-8024`, `EIP-8037`, `EIP-8038`, `EIP-8246`) and **Bogotá (Hegotá)** EIP-8141 Frame Transaction opcodes (`0xAA`, `0xB0`–`0xB5`) with opt-in pure-Zig PQ precompiles (`0x0203`–`0x0204`), using `Hardfork` and `ForkTransition` re-exported from Voltaire. See [Post-Quantum & EIP-8141](/guides/post-quantum).
 
 <HardforkTimeline />
 
@@ -77,7 +77,8 @@ When `fork_transition` is `null` (the default), `getActiveFork()` returns `vm.ha
 | `0x0A` | `POINT_EVALUATION` (KZG) | Cancun (EIP-4844) |
 | `0x0B`–`0x11` | `BLS12-381` suite (7 precompiles) | Prague (EIP-2537; `preWarmTransaction` warms `0x01`–`0x13`) |
 | `0x0100` | `P256VERIFY` | Osaka (EIP-7951; pre-warmed at tx start) |
+| `0x0203`–`0x0204` | `NTT` & `LEAN_SPHINCS_VERIFY` | Opt-in via `EvmConfig.precompile_overrides = &pq_precompiles.all_overrides` |
 
 ## Hardfork string parsing (C / WASM API)
 
-`evm_create(name, len, log_level)` parses `Hardfork.fromString()` case-insensitively (e.g., `"cancun"`, `"CANCUN"`, `"prague"`, `"osaka"`, `"amsterdam"`). An empty or unrecognized name selects the configured default (`.OSAKA` in the C wrapper).
+`evm_create(name, len, log_level)` parses `Hardfork.fromString()` case-insensitively (e.g., `"cancun"`, `"CANCUN"`, `"prague"`, `"osaka"`, `"amsterdam"`). An empty name (`len == 0`) selects the configured default (`.OSAKA` in the C wrapper); an unrecognized hardfork name, a `NULL` pointer with `len > 0`, or a `log_level > 4` returns `NULL`.

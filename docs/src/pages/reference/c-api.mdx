@@ -1,11 +1,11 @@
 ---
 title: C & WASM ABI
-description: Complete signature reference for all 42 exported evm_* symbols in src/root_c.zig, AsyncRequest layout, tracing exports, and WASM env imports.
+description: Complete signature reference for all 51 exported evm_* symbols in src/root_c.zig, EVMC ABI 12 entry point, AsyncRequest layout, tracing/flamegraph exports, and WASM env imports.
 ---
 
 # C & WASM ABI
 
-Both `zig build native` (`zig-out/lib/libguillotine_mini.a`) and `zig build wasm` (`zig-out/bin/guillotine_mini.wasm`) export the same **42 symbols** from `src/root_c.zig`.
+Both `zig build native` (`zig-out/lib/libguillotine_mini.a`) and `zig build wasm` (`zig-out/bin/guillotine_mini.wasm`) export the same **51 symbols** from `src/root_c.zig` (declared in [`include/guillotine_mini.h`](https://github.com/evmts/guillotine-mini/blob/main/include/guillotine_mini.h)). In addition, `zig build evmc` produces `zig-out/lib/libguillotine_mini_evmc.{so,dylib}` exporting the EVMC ABI 12 entry point `struct evmc_vm *evmc_create_guillotine_mini(void)`.
 
 ## Calling conventions
 
@@ -32,7 +32,7 @@ EvmHandle *evm_create(const char *hardfork_name, size_t hardfork_len, uint8_t lo
 void       evm_destroy(EvmHandle *handle);
 ```
 
-- `hardfork_name` is parsed case-insensitively (`"frontier"`, `"cancun"`, `"prague"`, `"osaka"`, `"amsterdam"`, …). An empty or unrecognized name selects the configured default. The C wrapper uses `Evm(.{})`, whose `Hardfork.DEFAULT` is `.OSAKA`.
+- `hardfork_name` is parsed case-insensitively (`"frontier"`, `"cancun"`, `"prague"`, `"osaka"`, `"amsterdam"`, …). An empty name (`hardfork_len == 0`) selects the configured default (`.OSAKA` in the C wrapper). An unrecognized hardfork name, a `NULL` pointer with `hardfork_len > 0`, or a `log_level > 4` returns `NULL`.
 - `log_level`: `0` = none, `1` = err, `2` = warn, `3` = info, `4` = debug.
 
 ## Execution setup & run
@@ -50,7 +50,10 @@ bool evm_set_execution_context(
     size_t calldata_len
 );
 
-void evm_set_blockchain_context(
+bool evm_set_origin(EvmHandle *h, const uint8_t origin[20]);
+bool evm_set_gas_price(EvmHandle *h, const uint8_t gas_price[32]);
+
+bool evm_set_blockchain_context(
     EvmHandle *h,
     const uint8_t chain_id[32],
     uint64_t block_number,
@@ -101,6 +104,17 @@ size_t evm_get_call_trace_json(EvmHandle *h, uint8_t *buffer, size_t buffer_len)
 void   evm_enable_access_list_tracker(EvmHandle *h);
 size_t evm_get_access_list_json_len(EvmHandle *h);
 size_t evm_get_access_list_json(EvmHandle *h, uint8_t *buffer, size_t buffer_len);
+
+// SVG and folded-stack gas flamegraphs
+bool   evm_enable_flamegraph(EvmHandle *h, bool compact_addresses);
+size_t evm_get_flamegraph_svg_len(EvmHandle *h);
+size_t evm_get_flamegraph_svg(EvmHandle *h, uint8_t *buffer, size_t buffer_len);
+size_t evm_get_flamegraph_folded_len(EvmHandle *h);
+size_t evm_get_flamegraph_folded(EvmHandle *h, uint8_t *buffer, size_t buffer_len);
+
+// ABI revert reason decoding
+size_t evm_decode_revert_json_len(EvmHandle *h);
+size_t evm_decode_revert_json(EvmHandle *h, uint8_t *buffer, size_t buffer_len);
 ```
 
 - Configuration applies to subsequent `evm_execute()` and `evm_call_ffi()` calls.
