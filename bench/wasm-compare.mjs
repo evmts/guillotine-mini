@@ -16,7 +16,6 @@
  *   bun  bench/wasm-compare.mjs [path/to/wasm-bin-dir]
  */
 
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -110,16 +109,15 @@ function createPrecompileImports(getMem, instances) {
   };
 }
 
-function buildValidP256Input() {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-  const message = Buffer.from("guillotine-mini v0.2.0 P256VERIFY benchmark vector");
-  const digest = createHash("sha256").update(message).digest();
-  const sig = sign("sha256", message, { key: privateKey, dsaEncoding: "ieee-p1363" });
-  const jwk = publicKey.export({ format: "jwk" });
-  const qx = Buffer.from(jwk.x, "base64url");
-  const qy = Buffer.from(jwk.y, "base64url");
-  return Uint8Array.from(Buffer.concat([digest, sig.subarray(0, 32), sig.subarray(32, 64), qx, qy]));
-}
+// Geth p256Verify.json reference vector shared with the Osaka property tests.
+const p256Input = Buffer.from(
+  "4cee90eb86eaa050036147a12d49004b6b9c72bd725d39d4785011fe190f0b4d" +
+  "a73bd4903f0ce3b639bbbf6e8e80d16931ff4bcf5993d58468e8fb19086e8cac" +
+  "36dbcd03009df8c59286b162af3bd7fcc0450c9aa81be5d10d312af6c66b1d60" +
+  "4aebd3099c618202fcfe16ae7770b0c49ab5eadf74b754204a3bb6060e44eff3" +
+  "7618b065f9832de4ca6ca971a7a1adc826d0f7c00181a5fb2ddf79ae00b4e10e",
+  "hex",
+);
 
 async function instantiateEvm(mod, precompileModules = []) {
   const precompiles = await Promise.all(
@@ -179,17 +177,20 @@ function stats(samplesNs) {
     mean_ns: Math.round(sum / sorted.length),
     median_ns: pick(0.5),
     p95_ns: pick(0.95),
+    p99_ns: pick(0.99),
+    iqr_ns: pick(0.75) - pick(0.25),
     min_ns: sorted[0],
   };
 }
 
-function measureSync(warmup, iters, fn) {
+function measureSync(warmup, iters, fn, verify) {
   for (let i = 0; i < warmup; i++) fn();
   const samples = new Array(iters);
   for (let i = 0; i < iters; i++) {
     const t0 = process.hrtime.bigint();
     fn();
     samples[i] = Number(process.hrtime.bigint() - t0);
+    verify();
   }
   return stats(samples);
 }
@@ -214,24 +215,49 @@ const coreMod = coreBytes ? await WebAssembly.compile(coreBytes) : null;
 const p256Mod = p256Bytes ? await WebAssembly.compile(p256Bytes) : null;
 
 const coldFullSamples = [];
-for (let i = 0; i < 25; i++) {
+const firstCallSamples = [];
+const repeatedCallSamples = [];
+const simpleCode = Buffer.from("601460160160005260206000f3", "hex");
+const coldCoreSamples = [];
+async function measureCold(mod, samples) {
   const t0 = process.hrtime.bigint();
-  const f = await instantiateEvm(fullMod);
-  f.close();
-  coldFullSamples.push(Number(process.hrtime.bigint() - t0));
+  const instance = await instantiateEvm(mod);
+  samples.push(Number(process.hrtime.bigint() - t0));
+  try {
+    if (mod === fullMod) {
+      const ptr = instance.alloc(32);
+      instance.api.evm_set_bytecode(instance.handle, instance.alloc(simpleCode), simpleCode.length);
+      instance.api.evm_set_execution_context(instance.handle, 1_000_000n, instance.callerPtr,
+        instance.targetPtr, instance.zeroPtr, instance.zeroPtr, 0);
+      for (const series of [firstCallSamples, repeatedCallSamples]) {
+        const start = process.hrtime.bigint();
+        const ok = instance.api.evm_execute(instance.handle);
+        series.push(Number(process.hrtime.bigint() - start));
+        if (ok !== 1) throw new Error("arithmetic call failed");
+        checkWord(instance, ptr, 42);
+      }
+    }
+  } finally {
+    instance.close();
+  }
+}
+for (let i = 0; i < 25; i++) {
+  if (coreMod && i % 2 === 0) await measureCold(coreMod, coldCoreSamples);
+  await measureCold(fullMod, coldFullSamples);
+  if (coreMod && i % 2 === 1) await measureCold(coreMod, coldCoreSamples);
 }
 const coldFull = stats(coldFullSamples);
+const coldCore = coreMod ? stats(coldCoreSamples) : null;
 
-let coldCore = null;
-if (coreMod) {
-  const samples = [];
-  for (let i = 0; i < 25; i++) {
-    const t0 = process.hrtime.bigint();
-    const f = await instantiateEvm(coreMod);
-    f.close();
-    samples.push(Number(process.hrtime.bigint() - t0));
+function checkWord(evm, ptr, expected) {
+  if (evm.api.evm_get_output_len(evm.handle) !== 32 ||
+      evm.api.evm_get_output(evm.handle, ptr, 32) !== 32) {
+    throw new Error("expected a 32-byte EVM result");
   }
-  coldCore = stats(samples);
+  const word = new Uint8Array(evm.api.memory.buffer, ptr, 32);
+  if (word[31] !== expected || word.subarray(0, 31).some(byte => byte !== 0)) {
+    throw new Error(`unexpected result word, expected ${expected}`);
+  }
 }
 
 const evm = await instantiateEvm(fullMod);
@@ -243,14 +269,13 @@ let p256Modular = null;
 
 try {
   // 1. Warm simple arithmetic call (20 + 22 = 42, return 32B)
-  const simpleCode = Buffer.from("601460160160005260206000f3", "hex");
   const outPtr = evm.alloc(32);
   evm.api.evm_set_bytecode(evm.handle, evm.alloc(simpleCode), simpleCode.length);
   evm.api.evm_set_execution_context(evm.handle, 1_000_000n, evm.callerPtr, evm.targetPtr, evm.zeroPtr, evm.zeroPtr, 0);
   simpleCall = measureSync(50, 2000, () => {
     if (evm.api.evm_execute(evm.handle) !== 1) throw new Error("simple call failed");
     evm.api.evm_get_output(evm.handle, outPtr, 32);
-  });
+  }, () => checkWord(evm, outPtr, 42));
 
   // 2. Warm 500-iter arithmetic loop (~3.5K opcodes)
   const loopCode = Buffer.from("6101f45b600190038060035700", "hex");
@@ -258,6 +283,8 @@ try {
   evm.api.evm_set_execution_context(evm.handle, 10_000_000n, evm.callerPtr, evm.targetPtr, evm.zeroPtr, evm.zeroPtr, 0);
   loop500 = measureSync(20, 200, () => {
     if (evm.api.evm_execute(evm.handle) !== 1) throw new Error("loop failed");
+  }, () => {
+    if (evm.api.evm_get_output_len(evm.handle) !== 0) throw new Error("loop returned unexpected data");
   });
 
   // 3. Osaka EIP-7939 CLZ (32x CLZ + return 32B)
@@ -267,10 +294,9 @@ try {
   osakaClz = measureSync(50, 1000, () => {
     if (evm.api.evm_execute(evm.handle) !== 1) throw new Error("CLZ failed");
     evm.api.evm_get_output(evm.handle, outPtr, 32);
-  });
+  }, () => checkWord(evm, outPtr, 248));
 
   // 4. Osaka EIP-7951 P256VERIFY (0x0100) with real valid secp256r1 signature
-  const p256Input = buildValidP256Input();
   const p256Addr = new Uint8Array(20);
   p256Addr[18] = 1; // 0x0100
   const p256AddrPtr = evm.alloc(p256Addr);
@@ -283,7 +309,7 @@ try {
   p256Full = measureSync(10, 200, () => {
     if (evm.api.evm_execute(evm.handle) !== 1) throw new Error("P256VERIFY failed");
     evm.api.evm_get_output(evm.handle, outPtr, 32);
-  });
+  }, () => checkWord(evm, outPtr, 1));
 
   if (coreMod && p256Mod) {
     const modEvm = await instantiateEvm(coreMod, [p256Mod]);
@@ -299,7 +325,7 @@ try {
       p256Modular = measureSync(10, 200, () => {
         if (modEvm.api.evm_execute(modEvm.handle) !== 1) throw new Error("Modular P256VERIFY failed");
         modEvm.api.evm_get_output(modEvm.handle, mOut, 32);
-      });
+      }, () => checkWord(modEvm, mOut, 1));
     } finally {
       modEvm.close();
     }
@@ -317,6 +343,8 @@ const report = {
     precompile_100_wasm: p256Bytes ? { raw_bytes: p256Bytes.length, gzip_bytes: p256Gzip } : null,
   },
   benchmarks: {
+    first_arithmetic_call: stats(firstCallSamples),
+    repeated_arithmetic_call: stats(repeatedCallSamples),
     cold_instantiate_full: coldFull,
     cold_instantiate_core: coldCore,
     warm_simple_call: simpleCall,
@@ -347,7 +375,7 @@ console.log(`  Osaka P256VERIFY (full)   : ${fmtUs(p256Full.median_ns)} / ${fmtU
 if (p256Modular) {
   console.log(`  Osaka P256VERIFY (modular): ${fmtUs(p256Modular.median_ns)} / ${fmtUs(p256Modular.p95_ns)}`);
 }
-console.log("");
+console.table(Object.fromEntries(Object.entries(report.benchmarks).filter(([, value]) => value)));
 
 const outPath = process.env.BENCH_JSON_OUT;
 if (outPath) {

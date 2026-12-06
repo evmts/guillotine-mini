@@ -90,25 +90,12 @@ pub fn CallResult(config: anytype) type {
             output: []const u8,
             logs: []const Log,
         ) !Self {
-            // Deep copy logs
-            const logs_copy = try allocator.alloc(Log, logs.len);
-            for (logs, 0..) |log, i| {
-                logs_copy[i] = .{
-                    .address = log.address,
-                    .topics = try allocator.dupe(u256, log.topics),
-                    .data = try allocator.dupe(u8, log.data),
-                };
-            }
-
-            return Self{
+            return (Self{
                 .success = true,
                 .gas_left = gas_left,
-                .output = try allocator.dupe(u8, output),
-                .logs = logs_copy,
-                .selfdestructs = try allocator.alloc(SelfDestructRecord, 0),
-                .accessed_addresses = try allocator.alloc(Address, 0),
-                .accessed_storage = try allocator.alloc(StorageAccess, 0),
-            };
+                .output = output,
+                .logs = logs,
+            }).toOwnedResult(allocator);
         }
 
         /// Check if the call succeeded
@@ -202,28 +189,22 @@ pub fn CallResult(config: anytype) type {
                 try allocator.dupe(u8, self.output);
             errdefer allocator.free(output_copy);
 
-            // Always allocate and copy logs
             const logs_copy = try allocator.alloc(Log, self.logs.len);
-            errdefer {
-                for (logs_copy) |log| {
-                    allocator.free(log.topics);
-                    allocator.free(log.data);
-                }
-                allocator.free(logs_copy);
-            }
-
-            for (self.logs, 0..) |log, i| {
-                logs_copy[i] = .{
+            errdefer allocator.free(logs_copy);
+            var initialized_logs: usize = 0;
+            errdefer for (logs_copy[0..initialized_logs]) |log| {
+                allocator.free(log.topics);
+                allocator.free(log.data);
+            };
+            for (self.logs, logs_copy) |log, *dest| {
+                const topics = try allocator.dupe(u256, log.topics);
+                errdefer allocator.free(topics);
+                dest.* = .{
                     .address = log.address,
-                    .topics = if (log.topics.len == 0)
-                        try allocator.alloc(u256, 0)
-                    else
-                        try allocator.dupe(u256, log.topics),
-                    .data = if (log.data.len == 0)
-                        try allocator.alloc(u8, 0)
-                    else
-                        try allocator.dupe(u8, log.data),
+                    .topics = topics,
+                    .data = try allocator.dupe(u8, log.data),
                 };
+                initialized_logs += 1;
             }
 
             // Always allocate and copy selfdestructs
@@ -269,20 +250,26 @@ pub fn CallResult(config: anytype) type {
                 }
 
                 for (trace.steps, 0..) |step, i| {
-                    steps_copy[i] = .{
+                    const dest = &steps_copy[i];
+                    dest.* = .{
                         .pc = step.pc,
                         .opcode = step.opcode,
-                        .opcode_name = try allocator.dupe(u8, step.opcode_name),
                         .gas = step.gas,
                         .depth = step.depth,
                         .mem_size = step.mem_size,
                         .gas_cost = step.gas_cost,
-                        .stack = try allocator.dupe(u256, step.stack),
-                        .memory = try allocator.dupe(u8, step.memory),
-                        .storage_reads = try allocator.dupe(TraceStep.StorageRead, step.storage_reads),
-                        .storage_writes = try allocator.dupe(TraceStep.StorageWrite, step.storage_writes),
+                        .opcode_name = &.{},
+                        .stack = &.{},
+                        .memory = &.{},
+                        .storage_reads = &.{},
+                        .storage_writes = &.{},
                     };
                     copied_steps += 1;
+                    dest.opcode_name = try allocator.dupe(u8, step.opcode_name);
+                    dest.stack = try allocator.dupe(u256, step.stack);
+                    dest.memory = try allocator.dupe(u8, step.memory);
+                    dest.storage_reads = try allocator.dupe(TraceStep.StorageRead, step.storage_reads);
+                    dest.storage_writes = try allocator.dupe(TraceStep.StorageWrite, step.storage_writes);
                 }
 
                 break :blk ExecutionTrace{
@@ -445,6 +432,13 @@ test "CallResult constructors, gasConsumed saturation, and toOwnedResult/deinit 
         .trace = .{ .steps = &step, .allocator = testing.allocator },
         .error_info = "RevertExecution",
     };
+    const Scenario = struct {
+        fn copy(allocator: std.mem.Allocator, source: Result) !void {
+            var result = try source.toOwnedResult(allocator);
+            defer result.deinit(allocator);
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Scenario.copy, .{borrowed});
     var owned = try borrowed.toOwnedResult(testing.allocator);
     defer owned.deinit(testing.allocator);
     try testing.expectEqualStrings("revert-bytes", owned.output);

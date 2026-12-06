@@ -1,0 +1,13 @@
+name: Bytecode allocation-failure fuzzing
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  jumpdest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a
+        with:
+          version: 0.15.2
+      - run: zig test src/bytecode.zig --test-filter 'parallel jumpdest'

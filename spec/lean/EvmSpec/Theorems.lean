@@ -363,4 +363,14 @@ theorem static_blocks_value_call_and_transfer_log
   intro hNe
   exact (AmsterdamGas.ethTransferLog_some_iff parent.target callee value).mpr ⟨by omega, hNe⟩
 
+/-- BYTE always yields a value representable in one byte, including for
+out-of-range indices. -/
+theorem byte_fits_u8 (i x : Word) : (Word.byte i x).toNat < 256 := by
+  unfold Word.byte
+  split
+  · decide
+  · simp only [Word.ofNat, BitVec.toNat_ofNat]
+    have h := Nat.mod_lt (x.toNat >>> (8 * (31 - i.toNat))) (by decide : 0 < 256)
+    omega
+
 end EvmSpec.Theorems

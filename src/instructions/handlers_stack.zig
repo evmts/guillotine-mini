@@ -22,8 +22,8 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
 
         /// POP opcode (0x50) - Remove top item from stack
         pub fn pop(frame: *FrameType) FrameType.EvmError!void {
-            try charge(frame, GasConstants.GasQuickStep);
             _ = try frame.popStack();
+            try charge(frame, GasConstants.GasQuickStep);
             frame.pc += 1;
         }
 
@@ -137,4 +137,24 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             frame.pc += 2;
         }
     };
+}
+
+test "SWAP1 preserves all high bits of the former second word" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x90});
+    try helper.frame.pushStack(@as(u256, 1) << 255);
+    try helper.frame.pushStack(17);
+    try helper.frame.executeOpcode(0x90);
+    try helper.assertStackTop(@as(u256, 1) << 255);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}
+
+test "POP checks stack underflow before charging gas" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x50});
+    helper.withGas(0);
+    try std.testing.expectError(error.StackUnderflow, helper.frame.executeOpcode(0x50));
+    try std.testing.expectError(error.StackUnderflow, helper.frame.execute());
 }

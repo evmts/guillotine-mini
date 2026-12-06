@@ -32,7 +32,7 @@ standard library (`Std.HashMap`, `Std.HashSet`); it has no Mathlib dependency.
 | `EvmSpec/MultiFrame.lean` | Multi-frame call-tree state (`WorldState`), undo-journal `checkpoint`/`rollbackTo`, EIP-150 63/64 gas forwarding, `STATICCALL` immutability, depth-1024 limit, ETH conservation (68 theorems) |
 | `EvmSpec/AmsterdamGas.lean` | Glamsterdam formal specs: EIP-8037 two-dimensional gas & LIFO reservoir refill, EIP-7708 ETH transfer logs, EIP-8246 non-burning `SELFDESTRUCT`, EIP-8024 `DUPN`/`SWAPN`/`EXCHANGE` bijections (76 theorems) |
 | `EvmSpec/FrameTx.lean` | Bogotá EIP-8141 Type `0x06` Frame Transaction formal spec: EIP-8250 2D keyed nonces, `APPROVE` authority/monotonicity/payer-soundness, `VERIFY` calldata privacy masking, `TXPARAM*`/`FRAMEPARAM` bounds (33 theorems) |
-| `EvmSpec/Theorems.lean` | 66 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame`, `AmsterdamGas`, and `FrameTx`; 243 theorems total) |
+| `EvmSpec/Theorems.lean` | 67 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame`, `AmsterdamGas`, and `FrameTx`; 244 theorems total) |
 | `EvmSpec/Main.lean` | TSV oracle loop |
 
 ## Oracle protocol
@@ -96,9 +96,9 @@ OK	RETURN	99976	0	00000000000000000000000000000000000000000000000000000000000000
 
 ## Theorems
 
-Across `EvmSpec/Theorems.lean` (66), `EvmSpec/MultiFrame.lean` (68),
+Across `EvmSpec/Theorems.lean` (67), `EvmSpec/MultiFrame.lean` (68),
 `EvmSpec/AmsterdamGas.lean` (76), and `EvmSpec/FrameTx.lean` (33), the
-specification contains **243 kernel-checked theorems** (zero admitted goals,
+specification contains **244 kernel-checked theorems** (zero admitted goals,
 zero custom axioms) relying only on Lean 4's standard axioms (`propext`,
 `Quot.sound`, `Classical.choice`). A selection:
 

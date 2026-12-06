@@ -37,10 +37,10 @@ zig build eest-runner -Doptimize=ReleaseFast -- \
 
 ## Lean 4 formal oracle differential fuzzing
 
-Verify **14,784** randomized execution vectors against the 243-theorem executable Lean 4 specification (`spec/lean/`):
+Verify **114,897** randomized execution vectors against the 244-theorem executable Lean 4 specification (`spec/lean/`):
 
 ```sh
-LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
+LEAN_DIFF_SCALE=16 LEAN_DIFF_REQUIRE=1 zig build lean-diff -Doptimize=ReleaseFast
 zig build lean-diff-unit    # Harness unit tests without Lean installed
 ```
 

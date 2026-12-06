@@ -1,0 +1,66 @@
+{
+  "limb_roundtrip.smt2": [
+    {
+      "path": "src/u256_math.zig",
+      "start": "inline fn toLimbs(",
+      "end": "inline fn limbLen(",
+      "sha256": "328f6487a31fadc70ab8720c7516e15cf4a85f2e4642a9fe900da787759db845"
+    }
+  ],
+  "stack_index.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn peekStack(",
+      "end": "        /// Overwrite the top stack",
+      "sha256": "eafd13d57351a6285ec2e046d6799d8ee172ccb5479c79e4b54d8a4272253ec9"
+    }
+  ],
+  "blob_index.smt2": [
+    {
+      "path": "src/instructions/handlers_block.zig",
+      "start": "        pub fn blobhash(",
+      "end": "        /// BLOBBASEFEE opcode",
+      "sha256": "9807a952914f8c641266fd1671c053c5be040cc02de8ff41d88f0faceb64e3ce"
+    }
+  ],
+  "memory_word_rounding.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        fn calculateMemoryExpansionCost(",
+      "end": "        /// Calculate gas cost for external account",
+      "sha256": "ed0c312fe8120b0c638ccd94011dbd892a09865df649d004aff71e39f2c64ef2"
+    }
+  ],
+  "storage_warmth.smt2": [
+    {
+      "path": "src/access_list_manager.zig",
+      "start": "    pub fn access_storage_slot(",
+      "end": "    /// Pre-warm multiple addresses",
+      "sha256": "a661e2d1c07962b8ad9fdc7a19c5ada4120f43ca8fca07e97ad28dafadb96093"
+    }
+  ],
+  "delegation_target.smt2": [
+    {
+      "path": "src/evm.zig",
+      "start": "pub const DELEGATION_PREFIX =",
+      "end": "/// RIPEMD-160 precompile.",
+      "sha256": "9d162100240d2b258dedac05bc9e1954f727e84d5d417b3f2fd224bd8f43c1f6"
+    }
+  ],
+  "refund_at_london.smt2": [
+    {
+      "path": "src/frame.zig",
+      "start": "        pub fn selfdestructRefund(",
+      "end": "        /// Calculate CREATE gas cost",
+      "sha256": "c55870687fc3c01105fd52caeb44629fa2537596c6135d3e2b383db8650606d3"
+    }
+  ],
+  "osaka_clz.smt2": [
+    {
+      "path": "src/instructions/handlers_bitwise.zig",
+      "start": "        pub fn clz(",
+      "end": "    };\n}",
+      "sha256": "b22a255a706657ffbd1ef42b0acb16138bbc0490c65be61b6b3654b55845e48e"
+    }
+  ]
+}

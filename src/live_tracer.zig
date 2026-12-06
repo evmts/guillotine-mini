@@ -813,3 +813,11 @@ pub const SupplyTracer = struct {
         try json.endObject();
     }
 };
+
+test "burn components and combined supply burn saturate" {
+    const max = std.math.maxInt(u256);
+    var burn = BurnBreakdown{ .blob = max - 1 };
+    burn.add(.{ .blob = 2, .misc = 1 });
+    try std.testing.expectEqual(max, burn.blob);
+    try std.testing.expectEqual(max, burn.total());
+}

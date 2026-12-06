@@ -505,3 +505,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "SELFDESTRUCT rejects static execution before modifying state" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0xff});
+    helper.withStaticCall(true);
+    try helper.frame.pushStack(17);
+    try std.testing.expectError(error.StaticCallViolation, helper.frame.executeOpcode(0xff));
+    try std.testing.expectEqual(@as(usize, 0), helper.frame.pc);
+}

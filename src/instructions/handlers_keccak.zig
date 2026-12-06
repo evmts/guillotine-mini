@@ -55,3 +55,14 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "empty KECCAK256 ignores the full-width offset" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x20});
+    try helper.frame.pushStack(0);
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.executeOpcode(0x20);
+    try helper.assertStackTop(0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+}

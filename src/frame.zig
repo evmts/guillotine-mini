@@ -1295,13 +1295,6 @@ pub fn Frame(comptime config: EvmConfig) type {
                 },
                 // 0x50: POP
                 0x50 => {
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
                     if (sp < 1) {
                         self.pc = @intCast(pc);
                         self.gas_remaining = gas;
@@ -1309,6 +1302,13 @@ pub fn Frame(comptime config: EvmConfig) type {
                         return error.StackUnderflow;
                     }
                     sp -= 1;
+                    gas -= GasConstants.GasQuickStep;
+                    if (gas < 0) {
+                        self.pc = @intCast(pc);
+                        self.gas_remaining = 0;
+                        self.stack.items.len = sp;
+                        return error.OutOfGas;
+                    }
                     pc += 1;
                     if (pc >= code_len) break :sw;
                     continue :sw code[pc];
@@ -2349,4 +2349,14 @@ pub fn Frame(comptime config: EvmConfig) type {
             }
         }
     };
+}
+
+test "stack peek reverses indices and rejects the first position below the bottom" {
+    var helper = try @import("instructions/test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.pushStack(0);
+    try std.testing.expectEqual(@as(u256, 0), try helper.frame.peekStack(0));
+    try std.testing.expectEqual(std.math.maxInt(u256), try helper.frame.peekStack(1));
+    try std.testing.expectError(error.StackUnderflow, helper.frame.peekStack(2));
 }

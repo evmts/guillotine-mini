@@ -102,3 +102,14 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
     };
 }
+
+test "untaken JUMPI accepts a full-width non-destination" {
+    var helper = try @import("test_helpers.zig").TestHelper.init(std.testing.allocator);
+    defer helper.deinit();
+    try helper.withBytecode(&.{0x57});
+    try helper.frame.pushStack(0);
+    try helper.frame.pushStack(std.math.maxInt(u256));
+    try helper.frame.executeOpcode(0x57);
+    try std.testing.expectEqual(@as(usize, 1), helper.frame.pc);
+    try std.testing.expectEqual(@as(usize, 0), helper.frame.stack.items.len);
+}

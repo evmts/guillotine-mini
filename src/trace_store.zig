@@ -747,3 +747,12 @@ pub const TraceStore = struct {
 };
 
 pub const writeFilterJson = TraceStore.writeFilterJson;
+
+test "reversed trace filter range returns an owned empty result" {
+    var store = TraceStore.init(std.testing.allocator, .{});
+    defer store.deinit();
+    const matches = try store.filter(std.testing.allocator, .{ .from_block = 2, .to_block = 1 });
+    defer std.testing.allocator.free(matches);
+    try std.testing.expectEqual(@as(usize, 0), matches.len);
+    try std.testing.expectEqual(@as(usize, 0), store.blockCount());
+}

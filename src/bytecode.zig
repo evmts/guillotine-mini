@@ -251,3 +251,52 @@ test "analyzeJumpDests: EIP-8024 does not mask JUMPDEST or PUSH immediates" {
     try std.testing.expect(!bc2.isValidJumpDest(2));
     try std.testing.expect(bc2.isValidJumpDest(3));
 }
+
+fn exerciseJumpdestAnalysis(allocator: std.mem.Allocator, seed: u64) !void {
+    var random = std.Random.DefaultPrng.init(seed);
+    var code: [513]u8 = undefined;
+    random.random().bytes(&code);
+    const length = random.random().intRangeAtMost(usize, 120, code.len);
+    var bytecode = Bytecode.initLazy(allocator, code[0..length]);
+    defer bytecode.deinit();
+    try bytecode.ensureAnalyzed();
+    try bytecode.ensureAnalyzed();
+
+    var immediate: usize = 0;
+    for (code[0..length], 0..) |opcode, pc| {
+        const expected = immediate == 0 and opcode == 0x5b;
+        try std.testing.expectEqual(expected, bytecode.isValidJumpDest(@intCast(pc)));
+        if (immediate > 0) {
+            immediate -= 1;
+        } else if (opcode >= 0x60 and opcode <= 0x7f) {
+            immediate = opcode - 0x5f;
+        }
+    }
+}
+
+fn runJumpdestWorker(first_seed: u64, failure: *?anyerror) void {
+    for (0..256) |offset| {
+        std.testing.checkAllAllocationFailures(
+            std.testing.allocator,
+            exerciseJumpdestAnalysis,
+            .{first_seed + offset},
+        ) catch |err| {
+            failure.* = err;
+            return;
+        };
+    }
+}
+
+test "parallel jumpdest analysis survives allocation failures and arbitrary PUSH data" {
+    var failures = [_]?anyerror{null} ** 4;
+    var threads: [failures.len]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        defer for (threads[0..started]) |thread| thread.join();
+        for (&threads, 0..) |*thread, i| {
+            thread.* = try std.Thread.spawn(.{}, runJumpdestWorker, .{ @as(u64, i * 256), &failures[i] });
+            started += 1;
+        }
+    }
+    for (failures) |failure| if (failure) |err| return err;
+}
