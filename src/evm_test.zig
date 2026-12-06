@@ -2624,12 +2624,12 @@ test "R1 7702: get_raw_code and get_delegated_target separate stored code from e
     try testing.expect(vm.get_delegated_target(r1_empty) == null);
 
     // setCodeWithSnapshot journals the account's own code, not the delegate's.
-    var journal = std.AutoHashMap(primitives.Address, []const u8).init(testing.allocator);
-    defer journal.deinit();
-    try vm.code_snapshot_stack.append(vm.tx_arena.allocator(), &journal);
+    var cp: Evm.Checkpoint = undefined;
+    try vm.takeCheckpoint(&cp);
+    defer vm.releaseCheckpoint(&cp);
     try vm.setCodeWithSnapshot(r1_contract, &.{});
-    _ = vm.code_snapshot_stack.pop();
-    try testing.expectEqualSlices(u8, &designator, journal.get(r1_contract).?);
+    try vm.revertToCheckpoint(&cp);
+    try testing.expectEqualSlices(u8, &designator, vm.get_raw_code(r1_contract));
 
     // Before Prague the designator is ordinary code.
     var cancun: Evm = undefined;

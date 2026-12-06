@@ -15,74 +15,17 @@ const inspector = @import("inspector.zig");
 // These are called BY WASM to execute custom handlers defined in JavaScript
 
 const builtin = @import("builtin");
+const js_callbacks = @import("js_callbacks.zig");
 const is_wasm = builtin.target.cpu.arch == .wasm32 or builtin.target.cpu.arch == .wasm64;
-var js_opcode_callbacks_enabled = false;
 
 /// Enable calls to the JS opcode handler for this WASM instance.
 export fn evm_set_js_opcode_callbacks_enabled(enabled: bool) void {
-    if (is_wasm) js_opcode_callbacks_enabled = enabled;
+    js_callbacks.setJsOpcodeCallbacksEnabled(enabled);
 }
 
-pub fn jsOpcodeCallbacksEnabled() bool {
-    return is_wasm and js_opcode_callbacks_enabled;
-}
-
-// Only declare extern functions when building for WASM
-const js_opcode_callback = if (is_wasm)
-    struct {
-        extern "env" fn js_opcode_callback(opcode: u8, frame_ptr: usize) c_int;
-    }.js_opcode_callback
-else
-    undefined;
-
-const js_precompile_callback = if (is_wasm)
-    struct {
-        extern "env" fn js_precompile_callback(
-            address_ptr: [*]const u8,
-            input_ptr: [*]const u8,
-            input_len: usize,
-            gas_limit: u64,
-            output_len: *usize,
-            output_ptr: *[*]u8,
-            gas_used: *u64,
-        ) c_int;
-    }.js_precompile_callback
-else
-    undefined;
-
-/// Public wrapper to check if JavaScript opcode callback exists and call it
-pub fn tryCallJsOpcodeHandler(opcode: u8, frame_ptr: usize) bool {
-    if (is_wasm) {
-        const result = js_opcode_callback(opcode, frame_ptr);
-        return result != 0;
-    }
-    return false;
-}
-
-/// Public wrapper to check if JavaScript precompile callback exists and call it
-pub fn tryCallJsPrecompileHandler(
-    address_ptr: [*]const u8,
-    input_ptr: [*]const u8,
-    input_len: usize,
-    gas_limit: u64,
-    output_len: *usize,
-    output_ptr: *[*]u8,
-    gas_used: *u64,
-) bool {
-    if (is_wasm) {
-        const result = js_precompile_callback(
-            address_ptr,
-            input_ptr,
-            input_len,
-            gas_limit,
-            output_len,
-            output_ptr,
-            gas_used,
-        );
-        return result != 0;
-    }
-    return false;
-}
+pub const jsOpcodeCallbacksEnabled = js_callbacks.jsOpcodeCallbacksEnabled;
+pub const tryCallJsOpcodeHandler = js_callbacks.tryCallJsOpcodeHandler;
+pub const tryCallJsPrecompileHandler = js_callbacks.tryCallJsPrecompileHandler;
 
 // Use default config for C API (hardfork specified at runtime in evm_create).
 // Keep the fused compiled interpreter and BAL recorder off on wasm32 to preserve tight bundle size budgets.
@@ -90,6 +33,8 @@ const Evm = evm.Evm(.{ .enable_compiled_interpreter = !is_wasm, .enable_bal_reco
 const CallResult = Evm.CallResult;
 const CallParams = Evm.CallParams;
 const AccessListStorageKey = primitives.State.StorageKey;
+const storage_mod = @import("storage.zig");
+const u256_math = @import("u256_math.zig");
 const StorageInjector = @import("storage_injector.zig").StorageInjector;
 const primitives = @import("voltaire");
 const Address = primitives.Address.Address;
@@ -161,7 +106,7 @@ const ExecutionContext = struct {
     result_arena: std.heap.ArenaAllocator,
     /// Code copies made by evm_set_code. The EVM's code map only borrows them,
     /// so each copy is freed here on replacement and in evm_destroy.
-    owned_code: std.AutoHashMapUnmanaged(Address, []u8) = .empty,
+    owned_code: storage_mod.AddressMapUnmanaged([]const u8) = .empty,
     /// Injector created by evm_enable_storage_injector, freed in evm_destroy.
     injector: ?*StorageInjector = null,
     /// True while evm_execute, evm_call_ffi or evm_continue_ffi runs on this
@@ -236,12 +181,74 @@ const ExecutionContext = struct {
         }
     }
 
-    fn tracePayload(self: *ExecutionContext, kind: TraceKind) []const u8 {
+    const BufferWriter = struct {
+        allocator: std.mem.Allocator,
+        list: std.ArrayList(u8) = .empty,
+        failed: bool = false,
+        writer: std.Io.Writer,
+
+        fn init(alloc: std.mem.Allocator) BufferWriter {
+            return .{
+                .allocator = alloc,
+                .writer = .{
+                    .vtable = &.{
+                        .drain = drain,
+                        .sendFile = stubSendFile,
+                        .flush = stubFlush,
+                        .rebase = stubRebase,
+                    },
+                    .buffer = &.{},
+                },
+            };
+        }
+
+        fn stubSendFile(_: *std.Io.Writer, _: *std.fs.File.Reader, _: std.Io.Limit) std.Io.Writer.FileError!usize {
+            return error.Unimplemented;
+        }
+
+        fn stubFlush(_: *std.Io.Writer) std.Io.Writer.Error!void {}
+
+        fn stubRebase(_: *std.Io.Writer, _: usize, _: usize) std.Io.Writer.Error!void {
+            return error.WriteFailed;
+        }
+
+        fn deinit(self: *BufferWriter) void {
+            self.list.deinit(self.allocator);
+        }
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *BufferWriter = @fieldParentPtr("writer", w);
+            var total: usize = 0;
+            for (data[0 .. data.len - 1]) |chunk| {
+                self.list.appendSlice(self.allocator, chunk) catch {
+                    self.failed = true;
+                    return error.WriteFailed;
+                };
+                total += chunk.len;
+            }
+            const last = data[data.len - 1];
+            for (0..splat) |_| {
+                self.list.appendSlice(self.allocator, last) catch {
+                    self.failed = true;
+                    return error.WriteFailed;
+                };
+                total += last.len;
+            }
+            return total;
+        }
+
+        fn toOwnedSlice(self: *BufferWriter) ![]u8 {
+            if (self.failed) return error.OutOfMemory;
+            return self.list.toOwnedSlice(self.allocator);
+        }
+    };
+
+    noinline fn tracePayload(self: *ExecutionContext, kind: TraceKind) []const u8 {
         const result = self.result orelse return &.{};
         const cached = &self.trace_json[@intFromEnum(kind)];
         if (cached.*) |bytes| return bytes;
 
-        var writer: std.Io.Writer.Allocating = .init(allocator);
+        var writer = BufferWriter.init(allocator);
         defer writer.deinit();
         switch (kind) {
             .opcode => {
@@ -304,17 +311,7 @@ fn formatU256HexBuf(buf: *[66]u8, value: u256) []const u8 {
     return buf[0..idx];
 }
 
-fn writeHexQuoted(writer: *std.Io.Writer, bytes: []const u8) !void {
-    const hex = "0123456789abcdef";
-    try writer.writeAll("\"0x");
-    for (bytes) |b| {
-        try writer.writeByte(hex[b >> 4]);
-        try writer.writeByte(hex[b & 0x0f]);
-    }
-    try writer.writeByte('"');
-}
-
-fn writeDecodedRevertJson(writer: *std.Io.Writer, result: CallResult) !void {
+noinline fn writeDecodedRevertJson(writer: *std.Io.Writer, result: CallResult) !void {
     try writer.writeByte('{');
     if (inspector.RevertDecoder.decode(result.output)) |decoded| {
         switch (decoded) {
@@ -345,7 +342,7 @@ fn writeDecodedRevertJson(writer: *std.Io.Writer, result: CallResult) !void {
         }
     } else if (result.output.len >= 4) {
         try writer.writeAll("\"kind\":\"custom\",\"selector\":");
-        try writeHexQuoted(writer, result.output[0..4]);
+        try tracers.writeJsonHex(writer, result.output[0..4]);
     } else if (result.output.len > 0) {
         try writer.writeAll("\"kind\":\"raw\"");
     } else {
@@ -356,7 +353,7 @@ fn writeDecodedRevertJson(writer: *std.Io.Writer, result: CallResult) !void {
         try tracers.writeJsonString(writer, err_name);
     }
     try writer.writeAll(",\"raw\":");
-    try writeHexQuoted(writer, result.output);
+    try tracers.writeJsonHex(writer, result.output);
     try writer.writeByte('}');
 }
 
@@ -416,7 +413,7 @@ fn contextOf(handle: ?*EvmHandle) ?*ExecutionContext {
     return @ptrCast(@alignCast(h));
 }
 
-fn readAddress(ptr: ?[*]const u8) ?Address {
+noinline fn readAddress(ptr: ?[*]const u8) ?Address {
     const p = ptr orelse return null;
     var address: Address = undefined;
     @memcpy(&address.bytes, p[0..20]);
@@ -424,9 +421,9 @@ fn readAddress(ptr: ?[*]const u8) ?Address {
 }
 
 /// Read a 32-byte big-endian word.
-fn readWord(ptr: ?[*]const u8) ?u256 {
+noinline fn readWord(ptr: ?[*]const u8) ?u256 {
     const p = ptr orelse return null;
-    return std.mem.readInt(u256, p[0..32], .big);
+    return u256_math.readBe(p[0..32]);
 }
 
 /// View `len` input bytes. A null pointer is valid only for an empty input.
@@ -436,11 +433,21 @@ fn inputSlice(ptr: ?[*]const u8, len: usize) ?[]const u8 {
     return p[0..len];
 }
 
-fn copyBytes(bytes: []const u8, buffer: ?[*]u8, buffer_len: usize) usize {
+noinline fn copyBytes(bytes: []const u8, buffer: ?[*]u8, buffer_len: usize) usize {
     const len = @min(bytes.len, buffer_len);
     const out = buffer orelse return 0;
     if (len != 0) @memcpy(out[0..len], bytes[0..len]);
     return len;
+}
+
+noinline fn tracePayloadLen(handle: ?*EvmHandle, kind: TraceKind) usize {
+    const ctx = contextOf(handle) orelse return 0;
+    return ctx.tracePayload(kind).len;
+}
+
+noinline fn copyTracePayload(handle: ?*EvmHandle, kind: TraceKind, buffer: ?[*]u8, buffer_len: usize) usize {
+    const ctx = contextOf(handle) orelse return 0;
+    return copyBytes(ctx.tracePayload(kind), buffer, buffer_len);
 }
 
 /// Configure EIP-3155 opcode tracing for subsequent executions.
@@ -468,14 +475,12 @@ export fn evm_disable_tracing(handle: ?*EvmHandle) void {
 
 /// Get the byte length of the last execution's EIP-3155 JSONL trace.
 export fn evm_get_trace_json_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.opcode).len;
+    return tracePayloadLen(handle, .opcode);
 }
 
 /// Copy JSONL into a caller buffer and return the byte count copied.
 export fn evm_get_trace_json(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.opcode), buffer, buffer_len);
+    return copyTracePayload(handle, .opcode, buffer, buffer_len);
 }
 
 export fn evm_enable_call_tracer(handle: ?*EvmHandle, only_top_call: bool, with_log: bool) void {
@@ -484,13 +489,11 @@ export fn evm_enable_call_tracer(handle: ?*EvmHandle, only_top_call: bool, with_
 }
 
 export fn evm_get_call_trace_json_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.call).len;
+    return tracePayloadLen(handle, .call);
 }
 
 export fn evm_get_call_trace_json(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.call), buffer, buffer_len);
+    return copyTracePayload(handle, .call, buffer, buffer_len);
 }
 
 export fn evm_enable_access_list_tracker(handle: ?*EvmHandle) void {
@@ -499,13 +502,11 @@ export fn evm_enable_access_list_tracker(handle: ?*EvmHandle) void {
 }
 
 export fn evm_get_access_list_json_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.access_list).len;
+    return tracePayloadLen(handle, .access_list);
 }
 
 export fn evm_get_access_list_json(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.access_list), buffer, buffer_len);
+    return copyTracePayload(handle, .access_list, buffer, buffer_len);
 }
 
 /// Enable gas flamegraph profiling for subsequent executions.
@@ -517,38 +518,32 @@ pub export fn evm_enable_flamegraph(handle: ?*EvmHandle, compact_addresses: bool
 
 /// Get the byte length of the last execution's interactive SVG gas flamegraph.
 pub export fn evm_get_flamegraph_svg_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.flamegraph_svg).len;
+    return tracePayloadLen(handle, .flamegraph_svg);
 }
 
 /// Copy the last execution's SVG gas flamegraph into `buffer`.
 pub export fn evm_get_flamegraph_svg(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.flamegraph_svg), buffer, buffer_len);
+    return copyTracePayload(handle, .flamegraph_svg, buffer, buffer_len);
 }
 
 /// Get the byte length of the last execution's collapsed-stack flamegraph text.
 pub export fn evm_get_flamegraph_folded_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.flamegraph_folded).len;
+    return tracePayloadLen(handle, .flamegraph_folded);
 }
 
 /// Copy the last execution's collapsed-stack flamegraph text into `buffer`.
 pub export fn evm_get_flamegraph_folded(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.flamegraph_folded), buffer, buffer_len);
+    return copyTracePayload(handle, .flamegraph_folded, buffer, buffer_len);
 }
 
 /// Get the byte length of the last failed execution's decoded revert JSON (0 on success).
 pub export fn evm_decode_revert_json_len(handle: ?*EvmHandle) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return ctx.tracePayload(.revert_json).len;
+    return tracePayloadLen(handle, .revert_json);
 }
 
 /// Copy the last failed execution's decoded revert JSON into `buffer`.
 pub export fn evm_decode_revert_json(handle: ?*EvmHandle, buffer: ?[*]u8, buffer_len: usize) usize {
-    const ctx = contextOf(handle) orelse return 0;
-    return copyBytes(ctx.tracePayload(.revert_json), buffer, buffer_len);
+    return copyTracePayload(handle, .revert_json, buffer, buffer_len);
 }
 
 /// Create a new Evm instance with optional hardfork name (null/empty = default from config)
@@ -791,7 +786,7 @@ export fn evm_set_access_list_storage_keys(
         @memcpy(&address, address_source[i * 20 ..][0..20]);
         key.* = .{
             .address = address,
-            .slot = std.mem.readInt(u256, slot_source[i * 32 ..][0..32], .big),
+            .slot = u256_math.readBe(slot_source[i * 32 ..][0..32]),
         };
     }
 
@@ -849,26 +844,27 @@ pub fn buildAccessList(
         for (groups.items) |*group| group.keys.deinit(gpa_allocator);
         groups.deinit(gpa_allocator);
     }
-    var index_of: std.AutoHashMapUnmanaged(Address, usize) = .empty;
-    defer index_of.deinit(gpa_allocator);
+
+    const findOrAdd = struct {
+        fn call(alloc: std.mem.Allocator, list: *std.ArrayListUnmanaged(Group), addr: Address) !usize {
+            for (list.items, 0..) |g, idx| {
+                if (g.address.equals(addr)) return idx;
+            }
+            const idx = list.items.len;
+            try list.append(alloc, .{ .address = addr });
+            return idx;
+        }
+    }.call;
 
     for (addresses) |address| {
-        const slot = try index_of.getOrPut(gpa_allocator, address);
-        if (slot.found_existing) continue;
-        slot.value_ptr.* = groups.items.len;
-        try groups.append(gpa_allocator, .{ .address = address });
+        _ = try findOrAdd(gpa_allocator, &groups, address);
     }
 
     for (storage_keys) |storage_key| {
-        const address = Address{ .bytes = storage_key.address };
-        const slot = try index_of.getOrPut(gpa_allocator, address);
-        if (!slot.found_existing) {
-            slot.value_ptr.* = groups.items.len;
-            try groups.append(gpa_allocator, .{ .address = address });
-        }
+        const idx = try findOrAdd(gpa_allocator, &groups, Address{ .bytes = storage_key.address });
         var hash: [32]u8 = undefined;
-        std.mem.writeInt(u256, &hash, storage_key.slot, .big);
-        try groups.items[slot.value_ptr.*].keys.append(gpa_allocator, hash);
+        u256_math.writeBe(&hash, storage_key.slot);
+        try groups.items[idx].keys.append(gpa_allocator, hash);
     }
 
     const list = try gpa_allocator.alloc(AccessListEntry, groups.items.len);
@@ -1046,7 +1042,7 @@ export fn evm_get_storage(
     const slot = readWord(slot_bytes) orelse return false;
     const out = value_bytes orelse return false;
 
-    std.mem.writeInt(u256, out[0..32], ctx.evm.storage.peek(address, slot) orelse 0, .big);
+    u256_math.writeBe(out[0..32], ctx.evm.storage.peek(address, slot) orelse 0);
     return true;
 }
 
@@ -1189,7 +1185,7 @@ fn packOutput(output: Evm.CallOrContinueOutput, ctx: *ExecutionContext, request_
         .need_storage => |req| {
             request_out.output_type = 1;
             @memcpy(&request_out.address, &req.address.bytes);
-            std.mem.writeInt(u256, &request_out.slot, req.slot, .big);
+            u256_math.writeBe(&request_out.slot, req.slot);
             return true;
         },
         .need_balance => |req| {
@@ -1329,8 +1325,8 @@ fn continueAsync(
             if (data.len < 84) return rejectRequest(request);
             break :blk .{ .continue_with_storage = .{
                 .address = .{ .bytes = data[0..20].* },
-                .slot = std.mem.readInt(u256, data[20..52], .big),
-                .value = std.mem.readInt(u256, data[52..84], .big),
+                .slot = u256_math.readBe(data[20..52]),
+                .value = u256_math.readBe(data[52..84]),
             } };
         },
         2 => blk: {
@@ -1338,7 +1334,7 @@ fn continueAsync(
             if (data.len < 52) return rejectRequest(request);
             break :blk .{ .continue_with_balance = .{
                 .address = .{ .bytes = data[0..20].* },
-                .balance = std.mem.readInt(u256, data[20..52], .big),
+                .balance = u256_math.readBe(data[20..52]),
             } };
         },
         3 => blk: {
@@ -1446,7 +1442,7 @@ export fn evm_get_log(
     const topics_len: usize = @min(lg.topics.len, 4);
     topics_count_dst.* = topics_len;
     for (lg.topics[0..topics_len], 0..) |topic, i| {
-        std.mem.writeInt(u256, topics_dst[i * 32 ..][0..32], topic, .big);
+        u256_math.writeBe(topics_dst[i * 32 ..][0..32], topic);
     }
 
     // Data
@@ -1496,8 +1492,8 @@ export fn evm_get_storage_change(
         if (i != index) continue;
         const value = ctx.evm.storage.peek(.{ .bytes = key.address }, key.slot) orelse 0;
         @memcpy(address_dst[0..20], &key.address);
-        std.mem.writeInt(u256, slot_dst[0..32], key.slot, .big);
-        std.mem.writeInt(u256, value_dst[0..32], value, .big);
+        u256_math.writeBe(slot_dst[0..32], key.slot);
+        u256_math.writeBe(value_dst[0..32], value);
         return true;
     }
     return false;

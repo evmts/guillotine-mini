@@ -72,7 +72,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// Shared CREATE / CREATE2 implementation.
-        fn createCommon(frame: *FrameType, comptime is_create2: bool) FrameType.EvmError!void {
+        noinline fn createCommon(frame: *FrameType, is_create2: bool) FrameType.EvmError!void {
             const evm = frame.getEvm();
 
             // EIP-1014: CREATE2 opcode was introduced in Constantinople hardfork
@@ -103,15 +103,20 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             const base_cost = if (is_create2) frame.create2GasCost(len) else frame.createGasCost(len);
             try charge(frame, base_cost +| frame.memoryRangeCost(range));
 
-            // Read init code from memory
+            // Read init code from memory (zero-copy when backed by parent memory).
             var init_code: []const u8 = &.{};
             var init_code_buf: ?[]u8 = null;
-            defer if (init_code_buf) |buf| frame.allocator.free(buf);
+            const frame_allocator = frame.allocator;
+            defer if (init_code_buf) |buf| frame_allocator.free(buf);
             if (range) |r| {
                 try frame.expandMemory(r.end);
-                const code = try frame.readMemoryAlloc(frame.allocator, r);
-                init_code_buf = code;
-                init_code = code;
+                if (r.end <= frame.memory.items.len) {
+                    init_code = frame.memory.items[r.offset..@intCast(r.end)];
+                } else {
+                    const code = try frame.readMemoryAlloc(frame_allocator, r);
+                    init_code_buf = code;
+                    init_code = code;
+                }
             }
 
             // EIP-8037 (Amsterdam+): charge account-creation state gas (183,600) after
@@ -178,7 +183,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         ///
         /// Mirrors execution-specs `system.py`: compute memory expansion and extra gas,
         /// derive the forwarded gas, charge everything at once, then expand memory.
-        fn callCommon(frame: *FrameType, comptime kind: CallKind) FrameType.EvmError!void {
+        noinline fn callCommon(frame: *FrameType, kind: CallKind) FrameType.EvmError!void {
             const evm = frame.getEvm();
 
             // EIP-7: DELEGATECALL was introduced in Homestead hardfork
@@ -289,15 +294,19 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             // Memory grows only once the charge has succeeded.
             try frame.expandMemory(max_end);
 
-            // Read input data from memory
+            // Read input data from memory (zero-copy when backed by parent memory).
             var input_data: []const u8 = &.{};
             var input_data_buf: ?[]u8 = null;
             const frame_allocator = frame.allocator;
             defer if (input_data_buf) |buf| frame_allocator.free(buf);
             if (in_range) |r| {
-                const data = try frame.readMemoryAlloc(frame_allocator, r);
-                input_data_buf = data;
-                input_data = data;
+                if (r.end <= frame.memory.items.len and evm.precompile_overrides.len == 0) {
+                    input_data = frame.memory.items[r.offset..@intCast(r.end)];
+                } else {
+                    const data = try frame.readMemoryAlloc(frame_allocator, r);
+                    input_data_buf = data;
+                    input_data = data;
+                }
             }
 
             const params = switch (kind) {
@@ -475,7 +484,11 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             if (frame.hardfork.isAtLeast(.CANCUN)) {
                 if (evm_ptr.created_accounts.contains(frame.address)) {
                     // Mark for deletion - actual deletion at end of transaction
-                    try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                    if (comptime @hasDecl(@TypeOf(evm_ptr.*), "markSelfDestructed")) {
+                        try evm_ptr.markSelfDestructed(frame.address);
+                    } else {
+                        try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                    }
                     // EIP-6780 (Cancun..Osaka): burn balance unconditionally (self-beneficiary case).
                     if (!is_amsterdam) {
                         try evm_ptr.setBalanceWithSnapshot(frame.address, 0);
@@ -483,7 +496,11 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                 }
                 // If not created in same tx: balance transferred but code/storage/nonce persist
             } else {
-                try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                if (comptime @hasDecl(@TypeOf(evm_ptr.*), "markSelfDestructed")) {
+                    try evm_ptr.markSelfDestructed(frame.address);
+                } else {
+                    try evm_ptr.selfdestructed_accounts.put(frame.address, {});
+                }
             }
 
             // Apply refund to EVM's gas_refund counter (at most once per account per tx).

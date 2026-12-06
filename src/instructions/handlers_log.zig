@@ -4,6 +4,7 @@ const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
 const call_result = @import("../call_result.zig");
+const u256_math = @import("../u256_math.zig");
 
 /// Calculate LOG operation gas cost
 inline fn logGasCost(topic_count: u8, data_size: u32) u64 {
@@ -68,7 +69,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             if (evm.inspector) |sink| {
                 @branchHint(.unlikely);
                 var topics: [4][32]u8 = undefined;
-                for (topics_slice, 0..) |topic, index| std.mem.writeInt(u256, &topics[index], topic, .big);
+                for (topics_slice, 0..) |topic, index| u256_math.writeBe(&topics[index], topic);
                 sink.onLog(.{
                     .frame_id = frame.frame_id,
                     .address = frame.address,

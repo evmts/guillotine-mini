@@ -16,6 +16,7 @@ const Bytecode = @import("bytecode.zig").Bytecode;
 
 const dispatcher_mod = @import("instructions/dispatcher.zig");
 const u256_math = @import("u256_math.zig");
+const keccak_fast = @import("keccak_fast.zig");
 const compiled_code = @import("compiled_code.zig");
 const hardfork_hooks = @import("hardfork_hooks.zig");
 
@@ -123,10 +124,27 @@ pub fn Frame(comptime config: EvmConfig) type {
             var stack = std.ArrayList(u256){};
             try stack.ensureTotalCapacity(allocator, @min(config.stack_size, 32));
             errdefer stack.deinit(allocator);
+            return initWithBuffers(allocator, stack, .empty, bytecode_raw, gas, caller, address, value, calldata, evm_ptr, hardfork, is_static);
+        }
 
+        /// Initialize a frame using caller-provided (pooled) stack and memory buffers.
+        pub fn initWithBuffers(
+            allocator: std.mem.Allocator,
+            stack: std.ArrayList(u256),
+            memory: std.ArrayList(u8),
+            bytecode_raw: []const u8,
+            gas: i64,
+            caller: Address,
+            address: Address,
+            value: u256,
+            calldata: []const u8,
+            evm_ptr: *anyopaque,
+            hardfork: Hardfork,
+            is_static: bool,
+        ) Self {
             return Self{
                 .stack = stack,
-                .memory = .empty,
+                .memory = memory,
                 .memory_size = 0,
                 .pc = 0,
                 .gas_remaining = gas,
@@ -349,21 +367,21 @@ pub fn Frame(comptime config: EvmConfig) type {
             const off_usize: usize = @intCast(offset);
             const end_usize: usize = @intCast(end);
             if (end_usize <= self.memory.items.len) {
-                return std.mem.readInt(u256, self.memory.items[off_usize..][0..32], .big);
+                return u256_math.readBe(self.memory.items[off_usize..][0..32]);
             }
             var buf: [32]u8 = [_]u8{0} ** 32;
             if (off_usize < self.memory.items.len) {
                 const avail = self.memory.items.len - off_usize;
                 @memcpy(buf[0..avail], self.memory.items[off_usize..][0..avail]);
             }
-            return std.mem.readInt(u256, &buf, .big);
+            return u256_math.readBe(&buf);
         }
 
         /// Write a big-endian 32-byte word to memory
         pub inline fn writeMemoryWord(self: *Self, offset: u32, value: u256) EvmError!void {
             const end = try add_u32(offset, 32);
             try self.ensureMemoryBytes(end);
-            std.mem.writeInt(u256, self.memory.items[@intCast(offset)..][0..32], value, .big);
+            u256_math.writeBe(self.memory.items[@intCast(offset)..][0..32], value);
             const word_aligned_size = try wordAlignedSize(@as(u64, end));
             if (word_aligned_size > self.memory_size) self.memory_size = word_aligned_size;
         }
@@ -637,8 +655,8 @@ pub fn Frame(comptime config: EvmConfig) type {
         ///   - Other errors: Depending on specific opcode requirements
         pub fn executeOpcode(self: *Self, opcode: u8) EvmError!void {
             // Check for JavaScript custom opcode handler first
-            const root_c = @import("root_c.zig");
-            if (root_c.jsOpcodeCallbacksEnabled() and root_c.tryCallJsOpcodeHandler(opcode, @intFromPtr(self))) {
+            const js_callbacks = @import("js_callbacks.zig");
+            if (js_callbacks.jsOpcodeCallbacksEnabled() and js_callbacks.tryCallJsOpcodeHandler(opcode, @intFromPtr(self))) {
                 // JavaScript handler executed successfully
                 return;
             }
@@ -654,8 +672,9 @@ pub fn Frame(comptime config: EvmConfig) type {
                 }
             }
 
-            // Standard opcodes: the Dispatcher is the single opcode table.
-            return Dispatcher.execute(self, opcode);
+            // Standard opcodes: execute fast ops through the shared register loop (zero duplication),
+            // and delegate stateful/dynamic ops to `Dispatcher.executeSlow`.
+            return self.executeFast(null, opcode);
         }
 
         /// Get memory contents as a slice (for tracing)
@@ -687,7 +706,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             }
         }
 
-        fn stepObserved(self: *Self, evm: *EvmType, tracer: ?*trace.Tracer, observer: ?inspector_mod.Inspector, opcode: u8) EvmError!void {
+        noinline fn stepObserved(self: *Self, evm: *EvmType, tracer: ?*trace.Tracer, observer: ?inspector_mod.Inspector, opcode: u8) EvmError!void {
             const sink = if (observer) |candidate|
                 if (candidate.opcode_mask.contains(opcode)) candidate else null
             else
@@ -787,7 +806,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             return result;
         }
 
-        fn traceStorage(self: *Self, evm: *EvmType) EvmError![]trace.StorageEntry {
+        noinline fn traceStorage(self: *Self, evm: *EvmType) EvmError![]trace.StorageEntry {
             var snapshot: std.ArrayList(trace.StorageEntry) = .{};
             defer snapshot.deinit(self.allocator);
             var slots = evm.storage.trace_slots.keyIterator();
@@ -796,11 +815,18 @@ pub fn Frame(comptime config: EvmConfig) type {
                 const value = evm.storage.peek(self.address, key.slot) orelse continue;
                 try snapshot.append(self.allocator, .{ .slot = key.slot, .value = value });
             }
-            std.mem.sortUnstable(trace.StorageEntry, snapshot.items, {}, struct {
-                fn lessThan(_: void, first: trace.StorageEntry, second: trace.StorageEntry) bool {
-                    return first.slot < second.slot;
+            var gap = snapshot.items.len / 2;
+            while (gap > 0) : (gap /= 2) {
+                var i = gap;
+                while (i < snapshot.items.len) : (i += 1) {
+                    const cur = snapshot.items[i];
+                    var j = i;
+                    while (j >= gap and cur.slot < snapshot.items[j - gap].slot) : (j -= gap) {
+                        snapshot.items[j] = snapshot.items[j - gap];
+                    }
+                    snapshot.items[j] = cur;
                 }
-            }.lessThan);
+            }
             return snapshot.toOwnedSlice(self.allocator);
         }
 
@@ -815,11 +841,77 @@ pub fn Frame(comptime config: EvmConfig) type {
             entry.deinit(tracer.allocator);
         }
 
+        const FastMeta = packed struct(u16) {
+            gas: u4 = 0,
+            min_stack: u5 = 0,
+            grows: bool = false,
+            is_fast: bool = false,
+            req_hf: u3 = 0, // 1=Byzantium, 2=Constantinople, 4=Shanghai
+            _pad: u2 = 0,
+        };
+
+        const fast_meta_table: [256]FastMeta = blk: {
+            var t = [_]FastMeta{.{}} ** 256;
+            t[0x00] = .{ .is_fast = true }; // STOP
+            t[0x01] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // ADD
+            t[0x02] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // MUL
+            t[0x03] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // SUB
+            t[0x04] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // DIV
+            t[0x05] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // SDIV
+            t[0x06] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // MOD
+            t[0x07] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // SMOD
+            t[0x08] = .{ .gas = 8, .min_stack = 3, .is_fast = true }; // ADDMOD
+            t[0x09] = .{ .gas = 8, .min_stack = 3, .is_fast = true }; // MULMOD
+            t[0x0b] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // SIGNEXTEND
+            for (0x10..0x15) |op| t[op] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // LT..EQ
+            t[0x15] = .{ .gas = 3, .min_stack = 1, .is_fast = true }; // ISZERO
+            for (0x16..0x19) |op| t[op] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // AND..XOR
+            t[0x19] = .{ .gas = 3, .min_stack = 1, .is_fast = true }; // NOT
+            t[0x1a] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // BYTE
+            for (0x1b..0x1e) |op| t[op] = .{ .gas = 3, .min_stack = 2, .is_fast = true, .req_hf = 2 }; // SHL..SAR
+            t[0x30] = .{ .gas = 2, .grows = true, .is_fast = true }; // ADDRESS
+            t[0x33] = .{ .gas = 2, .grows = true, .is_fast = true }; // CALLER
+            t[0x34] = .{ .gas = 2, .grows = true, .is_fast = true }; // CALLVALUE
+            t[0x35] = .{ .gas = 3, .min_stack = 1, .is_fast = true }; // CALLDATALOAD
+            t[0x36] = .{ .gas = 2, .grows = true, .is_fast = true }; // CALLDATASIZE
+            t[0x38] = .{ .gas = 2, .grows = true, .is_fast = true }; // CODESIZE
+            t[0x3d] = .{ .gas = 2, .grows = true, .is_fast = true, .req_hf = 1 }; // RETURNDATASIZE
+            t[0x50] = .{ .gas = 2, .min_stack = 1, .is_fast = true }; // POP
+            t[0x56] = .{ .gas = 8, .min_stack = 1, .is_fast = true }; // JUMP
+            t[0x57] = .{ .gas = 10, .min_stack = 2, .is_fast = true }; // JUMPI
+            t[0x58] = .{ .gas = 2, .grows = true, .is_fast = true }; // PC
+            t[0x59] = .{ .gas = 2, .grows = true, .is_fast = true }; // MSIZE
+            t[0x5a] = .{ .gas = 2, .grows = true, .is_fast = true }; // GAS
+            t[0x5b] = .{ .gas = 1, .is_fast = true }; // JUMPDEST
+            t[0x5f] = .{ .gas = 2, .grows = true, .is_fast = true, .req_hf = 4 }; // PUSH0
+            for (0x60..0x80) |op| t[op] = .{ .gas = 3, .grows = true, .is_fast = true }; // PUSH1..32
+            for (0x80..0x90) |op| t[op] = .{ .gas = 3, .min_stack = @intCast(op - 0x7f), .grows = true, .is_fast = true };
+            for (0x90..0xa0) |op| t[op] = .{ .gas = 3, .min_stack = @intCast(op - 0x8f + 1), .is_fast = true };
+            break :blk t;
+        };
+
         inline fn effectiveStackCap(self: *const Self) usize {
             return @min(self.stack.capacity, config.stack_size);
         }
 
-        fn growStackCold(self: *Self, pc: usize, gas: i64, sp: usize) EvmError!void {
+        inline fn canFastStorage(self: *const Self, evm: *const EvmType) bool {
+            return evm.host == null and
+                evm.storage.storage_injector == null and
+                !evm.async_active and
+                (!config.enable_bal_recorder or evm.bal_recorder == null) and
+                self.hardfork.isAtLeast(.BERLIN) and
+                !hardfork_hooks.supportsAmsterdam(self.hardfork);
+        }
+
+        noinline fn failFast(self: *Self, pc: usize, gas: i64, sp: usize, err: EvmError) EvmError {
+            @branchHint(.cold);
+            self.pc = @intCast(pc);
+            self.gas_remaining = gas;
+            self.stack.items.len = sp;
+            return err;
+        }
+
+        noinline fn growStackCold(self: *Self, pc: usize, gas: i64, sp: usize) EvmError!void {
             @branchHint(.cold);
             self.pc = @intCast(pc);
             self.gas_remaining = gas;
@@ -829,758 +921,385 @@ pub fn Frame(comptime config: EvmConfig) type {
             try self.stack.ensureTotalCapacityPrecise(self.allocator, new_cap);
         }
 
-        /// Fast-path labeled-switch threaded interpreter loop.
-        /// Keeps pc, gas, sp, and stack pointer in CPU registers with zero per-opcode
-        /// tracer/inspector/JS-callback checks and comptime-specialized PUSH/DUP/SWAP.
-        fn executeFast(self: *Self) EvmError!void {
+        noinline fn runSlowOp(
+            self: *Self,
+            raw_pc: u32,
+            op: u8,
+            gas: *i64,
+            sp: *usize,
+            stack_ptr: *[*]u256,
+            stack_cap: *usize,
+        ) EvmError!bool {
+            @branchHint(.cold);
+            self.pc = raw_pc;
+            self.gas_remaining = gas.*;
+            self.stack.items.len = sp.*;
+            try Dispatcher.executeSlow(self, op);
+            if (self.stopped or self.reverted) return true;
+            gas.* = self.gas_remaining;
+            sp.* = self.stack.items.len;
+            stack_ptr.* = self.stack.items.ptr;
+            stack_cap.* = self.effectiveStackCap();
+            return false;
+        }
+
+        noinline fn readPushBytes(code: []const u8, start: usize, n: usize) u256 {
+            if (n <= 8 and start + n <= code.len) {
+                var v: u64 = 0;
+                for (code[start .. start + n]) |b| v = (v << 8) | b;
+                return v;
+            }
+            var buf: [32]u8 = [_]u8{0} ** 32;
+            const avail = if (start < code.len) @min(code.len - start, n) else 0;
+            if (avail > 0) @memcpy(buf[32 - n .. 32 - n + avail], code[start .. start + avail]);
+            return u256_math.readBe(&buf);
+        }
+
+        /// Compact, table-driven register-pinned interpreter loop.
+        /// Used for both full-frame fast execution (`single_op == null`) and single-step
+        /// `executeOpcode` dispatch (`single_op != null`) so fast opcodes are never duplicated.
+        noinline fn executeFast(self: *Self, osr_hash: ?u64, single_op: ?u8) EvmError!void {
             const code = self.bytecode.code;
             const code_len = code.len;
-            if (self.stopped or self.reverted or self.pc >= code_len) return;
-            try self.bytecode.ensureAnalyzed();
+            if (single_op == null and (self.stopped or self.reverted or self.pc >= code_len)) return;
 
             var pc: usize = self.pc;
             var gas: i64 = self.gas_remaining;
             var sp: usize = self.stack.items.len;
             var stack_ptr: [*]u256 = self.stack.items.ptr;
             var stack_cap: usize = self.effectiveStackCap();
-            const hardfork = self.hardfork;
+            const hf_mask: u3 =
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.BYZANTIUM)))) |
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.CONSTANTINOPLE))) << 1) |
+                (@as(u3, @intFromBool(self.hardfork.isAtLeast(.SHANGHAI))) << 2);
+            const evm = self.getEvm();
+            const fast_storage = single_op == null and self.canFastStorage(evm);
+            var back_edges: u32 = 0;
 
-            sw: switch (code[pc]) {
-                // 0x00: STOP
-                0x00 => {
-                    self.stopped = true;
-                    self.pc = @intCast(pc);
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    return;
-                },
-                // 0x01: ADD
-                0x01 => {
-                    gas -= GasConstants.GasFastestStep;
+            while (single_op != null or pc < code_len) {
+                const op = single_op orelse code[pc];
+                const m = fast_meta_table[op];
+                if (m.is_fast and (m.req_hf & hf_mask) == m.req_hf) {
+                    if (op == 0x50 and sp < 1) return self.failFast(pc, gas, sp, error.StackUnderflow);
+                    gas -= m.gas;
                     if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
+                        if (self.step_metering) self.step_attempted_gas = m.gas;
+                        return self.failFast(pc, 0, sp, error.OutOfGas);
                     }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] +% stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x02: MUL
-                0x02 => {
-                    gas -= GasConstants.GasFastStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] *% stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x03: SUB
-                0x03 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] -% stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x04: DIV
-                0x04 => {
-                    gas -= GasConstants.GasFastStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = u256_math.div(stack_ptr[sp], stack_ptr[sp - 1]);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x06: MOD
-                0x06 => {
-                    gas -= GasConstants.GasFastStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = u256_math.mod(stack_ptr[sp], stack_ptr[sp - 1]);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x08: ADDMOD
-                0x08 => {
-                    gas -= GasConstants.GasMidStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 3) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    const a = stack_ptr[sp - 1];
-                    const b = stack_ptr[sp - 2];
-                    const n = stack_ptr[sp - 3];
-                    sp -= 2;
-                    stack_ptr[sp - 1] = u256_math.addmod(a, b, n);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x09: MULMOD
-                0x09 => {
-                    gas -= GasConstants.GasMidStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 3) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    const a = stack_ptr[sp - 1];
-                    const b = stack_ptr[sp - 2];
-                    const n = stack_ptr[sp - 3];
-                    sp -= 2;
-                    stack_ptr[sp - 1] = u256_math.mulmod(a, b, n);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x10: LT
-                0x10 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] < stack_ptr[sp - 1]);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x11: GT
-                0x11 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] > stack_ptr[sp - 1]);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x12: SLT
-                0x12 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) < @as(i256, @bitCast(stack_ptr[sp - 1])));
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x13: SGT
-                0x13 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) > @as(i256, @bitCast(stack_ptr[sp - 1])));
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x14: EQ
-                0x14 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] == stack_ptr[sp - 1]);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x15: ISZERO
-                0x15 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 1) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp - 1] == 0);
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x16: AND
-                0x16 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] & stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x17: OR
-                0x17 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] | stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x18: XOR
-                0x18 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] ^ stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x19: NOT
-                0x19 => {
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 1) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    stack_ptr[sp - 1] = ~stack_ptr[sp - 1];
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x1b: SHL (Constantinople+)
-                0x1b => {
-                    if (hardfork.isBefore(.CONSTANTINOPLE)) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.InvalidOpcode;
-                    }
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    const shift = stack_ptr[sp];
-                    const value = stack_ptr[sp - 1];
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else value << @as(u8, @intCast(shift));
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x1c: SHR (Constantinople+)
-                0x1c => {
-                    if (hardfork.isBefore(.CONSTANTINOPLE)) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.InvalidOpcode;
-                    }
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    const shift = stack_ptr[sp];
-                    const value = stack_ptr[sp - 1];
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else value >> @as(u8, @intCast(shift));
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x36: CALLDATASIZE
-                0x36 => {
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
+                    if (sp < m.min_stack) return self.failFast(pc, gas, sp, error.StackUnderflow);
+                    if (m.grows and sp >= stack_cap) {
                         try self.growStackCold(pc, gas, sp);
                         stack_ptr = self.stack.items.ptr;
                         stack_cap = self.effectiveStackCap();
                     }
-                    stack_ptr[sp] = self.calldata.len;
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x50: POP
-                0x50 => {
-                    if (sp < 1) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x56: JUMP
-                0x56 => {
-                    gas -= GasConstants.GasMidStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 1) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    sp -= 1;
-                    const dest = stack_ptr[sp];
-                    const dest_pc = std.math.cast(u32, dest) orelse {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.InvalidJumpDestination;
-                    };
-                    if (!self.bytecode.isValidJumpDest(dest_pc)) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.InvalidJump;
-                    }
-                    pc = dest_pc;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x57: JUMPI
-                0x57 => {
-                    gas -= GasConstants.GasSlowStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < 2) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    const dest = stack_ptr[sp - 1];
-                    const cond = stack_ptr[sp - 2];
-                    sp -= 2;
-                    if (cond != 0) {
-                        const dest_pc = std.math.cast(u32, dest) orelse {
+                    switch (op) {
+                        0x00 => {
+                            self.stopped = true;
                             self.pc = @intCast(pc);
                             self.gas_remaining = gas;
                             self.stack.items.len = sp;
-                            return error.InvalidJumpDestination;
-                        };
-                        if (!self.bytecode.isValidJumpDest(dest_pc)) {
-                            self.pc = @intCast(pc);
-                            self.gas_remaining = gas;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
+                            return;
+                        },
+                        0x01 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] +% stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x02 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] *% stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x03 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] -% stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x04 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = u256_math.div(stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x05 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = u256_math.sdiv(stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x06 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = u256_math.mod(stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x07 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = u256_math.smod(stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x08 => {
+                            sp -= 2;
+                            stack_ptr[sp - 1] = u256_math.addmod(stack_ptr[sp + 1], stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x09 => {
+                            sp -= 2;
+                            stack_ptr[sp - 1] = u256_math.mulmod(stack_ptr[sp + 1], stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x0b => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = u256_math.signextend(stack_ptr[sp], stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x10 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] < stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x11 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] > stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x12 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) < @as(i256, @bitCast(stack_ptr[sp - 1])));
+                            pc += 1;
+                        },
+                        0x13 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) > @as(i256, @bitCast(stack_ptr[sp - 1])));
+                            pc += 1;
+                        },
+                        0x14 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] == stack_ptr[sp - 1]);
+                            pc += 1;
+                        },
+                        0x15 => {
+                            stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp - 1] == 0);
+                            pc += 1;
+                        },
+                        0x16 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] & stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x17 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] | stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x18 => {
+                            sp -= 1;
+                            stack_ptr[sp - 1] = stack_ptr[sp] ^ stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x19 => {
+                            stack_ptr[sp - 1] = ~stack_ptr[sp - 1];
+                            pc += 1;
+                        },
+                        0x1a => {
+                            sp -= 1;
+                            const idx = stack_ptr[sp];
+                            stack_ptr[sp - 1] = if (idx >= 32) 0 else (stack_ptr[sp - 1] >> @intCast(248 - idx * 8)) & 0xff;
+                            pc += 1;
+                        },
+                        0x1b => {
+                            sp -= 1;
+                            const shift = stack_ptr[sp];
+                            stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] << @intCast(shift);
+                            pc += 1;
+                        },
+                        0x1c => {
+                            sp -= 1;
+                            const shift = stack_ptr[sp];
+                            stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] >> @intCast(shift);
+                            pc += 1;
+                        },
+                        0x1d => {
+                            sp -= 1;
+                            const shift = stack_ptr[sp];
+                            const val_i: i256 = @bitCast(stack_ptr[sp - 1]);
+                            stack_ptr[sp - 1] = if (shift >= 256)
+                                (if (val_i < 0) std.math.maxInt(u256) else 0)
+                            else
+                                @bitCast(val_i >> @intCast(shift));
+                            pc += 1;
+                        },
+                        0x30 => {
+                            stack_ptr[sp] = std.mem.readInt(u160, &self.address.bytes, .big);
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x33 => {
+                            stack_ptr[sp] = std.mem.readInt(u160, &self.caller.bytes, .big);
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x34 => {
+                            stack_ptr[sp] = self.value;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x35 => {
+                            const off = stack_ptr[sp - 1];
+                            if (off +| 32 <= self.calldata.len) {
+                                const o: usize = @intCast(off);
+                                stack_ptr[sp - 1] = u256_math.readBe(self.calldata[o..][0..32]);
+                            } else if (off >= self.calldata.len) {
+                                stack_ptr[sp - 1] = 0;
+                            } else {
+                                const o: usize = @intCast(off);
+                                var word: [32]u8 = [_]u8{0} ** 32;
+                                const avail = self.calldata.len - o;
+                                @memcpy(word[0..avail], self.calldata[o..]);
+                                stack_ptr[sp - 1] = u256_math.readBe(&word);
+                            }
+                            pc += 1;
+                        },
+                        0x36 => {
+                            stack_ptr[sp] = self.calldata.len;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x38 => {
+                            stack_ptr[sp] = code_len;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x3d => {
+                            stack_ptr[sp] = self.return_data.len;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x50 => {
+                            sp -= 1;
+                            pc += 1;
+                        },
+                        0x56, 0x57 => {
+                            var take_jump = true;
+                            var dest: u256 = undefined;
+                            if (op == 0x56) {
+                                sp -= 1;
+                                dest = stack_ptr[sp];
+                            } else {
+                                sp -= 2;
+                                dest = stack_ptr[sp + 1];
+                                take_jump = stack_ptr[sp] != 0;
+                            }
+                            if (take_jump) {
+                                const dest_pc = std.math.cast(u32, dest) orelse
+                                    return self.failFast(pc, gas, sp, error.InvalidJumpDestination);
+                                if (!self.bytecode.analyzed) try self.bytecode.ensureAnalyzed();
+                                if (!self.bytecode.isValidJumpDest(dest_pc))
+                                    return self.failFast(pc, gas, sp, error.InvalidJump);
+                                if (comptime config.enable_compiled_interpreter) {
+                                    if (osr_hash) |h| {
+                                        if (dest_pc <= pc) {
+                                            back_edges += 1;
+                                            if (back_edges >= 4) {
+                                                self.pc = dest_pc;
+                                                self.gas_remaining = gas;
+                                                self.stack.items.len = sp;
+                                                const compiled = try evm.code_cache.compileAndInsert(evm.allocator, code, self.hardfork, h);
+                                                if (compiled.resolveJumpDest(dest_pc)) |target_ip| {
+                                                    return self.executeCompiledAt(compiled, target_ip);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                pc = dest_pc;
+                            } else {
+                                pc += 1;
+                            }
+                        },
+                        0x58 => {
+                            stack_ptr[sp] = pc;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x59 => {
+                            stack_ptr[sp] = self.memory_size;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x5a => {
+                            stack_ptr[sp] = @intCast(gas);
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x5b => pc += 1,
+                        0x5f => {
+                            stack_ptr[sp] = 0;
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x60...0x7f => {
+                            const n: usize = op - 0x5f;
+                            stack_ptr[sp] = if (n == 1 and pc + 1 < code_len)
+                                code[pc + 1]
+                            else if (n == 2 and pc + 2 < code_len)
+                                (@as(u64, code[pc + 1]) << 8) | code[pc + 2]
+                            else
+                                readPushBytes(code, pc + 1, n);
+                            sp += 1;
+                            pc += 1 + n;
+                        },
+                        0x80...0x8f => {
+                            const n: usize = op - 0x7f;
+                            stack_ptr[sp] = stack_ptr[sp - n];
+                            sp += 1;
+                            pc += 1;
+                        },
+                        0x90...0x9f => {
+                            const n: usize = op - 0x8f;
+                            const top = stack_ptr[sp - 1];
+                            stack_ptr[sp - 1] = stack_ptr[sp - 1 - n];
+                            stack_ptr[sp - 1 - n] = top;
+                            pc += 1;
+                        },
+                        else => {
+                            if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return;
+                            pc = self.pc;
+                        },
+                    }
+                    if (single_op != null) break;
+                    continue;
+                }
+
+                // Inline hot memory/storage fast paths (in-bounds, warm/cold) before slow Dispatcher.
+                if (single_op == null) {
+                    if (op == 0x51 and sp >= 1 and gas >= 3) {
+                        const off = stack_ptr[sp - 1];
+                        if (off <= self.memory.items.len and off + 32 <= self.memory.items.len and off + 32 <= self.memory_size) {
+                            gas -= 3;
+                            stack_ptr[sp - 1] = u256_math.readBe(self.memory.items[@intCast(off)..][0..32]);
+                            pc += 1;
+                            continue;
                         }
-                        pc = dest_pc;
-                    } else {
+                    } else if (op == 0x52 and sp >= 2 and gas >= 3) {
+                        const off = stack_ptr[sp - 1];
+                        if (off <= self.memory.items.len and off + 32 <= self.memory.items.len and off + 32 <= self.memory_size) {
+                            gas -= 3;
+                            u256_math.writeBe(self.memory.items[@intCast(off)..][0..32], stack_ptr[sp - 2]);
+                            sp -= 2;
+                            pc += 1;
+                            continue;
+                        }
+                    } else if (op == 0x54 and sp >= 1 and fast_storage and gas >= GasConstants.ColdSloadCost) {
+                        const key = evm_mod.StorageKey{ .address = self.address.bytes, .slot = stack_ptr[sp - 1] };
+                        const was_warm = try evm.access_list_manager.warmStorageSlot(key);
+                        gas -= if (was_warm) GasConstants.WarmStorageReadCost else GasConstants.ColdSloadCost;
+                        stack_ptr[sp - 1] = evm.storage.storage.get(key) orelse 0;
                         pc += 1;
+                        continue;
                     }
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x58: PC
-                0x58 => {
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    stack_ptr[sp] = pc;
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x59: MSIZE
-                0x59 => {
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    stack_ptr[sp] = self.memory_size;
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x5a: GAS
-                0x5a => {
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    stack_ptr[sp] = @as(u64, @intCast(gas));
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x5b: JUMPDEST
-                0x5b => {
-                    gas -= GasConstants.JumpdestGas;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x5f: PUSH0 (Shanghai+)
-                0x5f => {
-                    if (hardfork.isBefore(.SHANGHAI)) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.InvalidOpcode;
-                    }
-                    gas -= GasConstants.GasQuickStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    stack_ptr[sp] = 0;
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x60..0x7f: PUSH1..PUSH32 (comptime-specialized!)
-                inline 0x60...0x7f => |op| {
-                    const n: usize = op - 0x5f;
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    const start = pc + 1;
-                    const value: u256 = if (start + n <= code_len) blk: {
-                        const IntType = std.meta.Int(.unsigned, n * 8);
-                        break :blk @as(u256, std.mem.readInt(IntType, code[start..][0..n], .big));
-                    } else blk: {
-                        var buf: [32]u8 = [_]u8{0} ** 32;
-                        if (start < code_len) {
-                            const avail = @min(code_len - start, n);
-                            @memcpy(buf[32 - n .. 32 - n + avail], code[start .. start + avail]);
-                        }
-                        break :blk std.mem.readInt(u256, &buf, .big);
-                    };
-                    stack_ptr[sp] = value;
-                    sp += 1;
-                    pc += 1 + n;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x80..0x8f: DUP1..DUP16 (comptime-specialized!)
-                inline 0x80...0x8f => |op| {
-                    const n: usize = op - 0x7f;
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp < n) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    if (sp >= stack_cap) {
-                        try self.growStackCold(pc, gas, sp);
-                        stack_ptr = self.stack.items.ptr;
-                        stack_cap = self.effectiveStackCap();
-                    }
-                    stack_ptr[sp] = stack_ptr[sp - n];
-                    sp += 1;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // 0x90..0x9f: SWAP1..SWAP16 (comptime-specialized!)
-                inline 0x90...0x9f => |op| {
-                    const n: usize = op - 0x8f;
-                    gas -= GasConstants.GasFastestStep;
-                    if (gas < 0) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.OutOfGas;
-                    }
-                    if (sp <= n) {
-                        self.pc = @intCast(pc);
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return error.StackUnderflow;
-                    }
-                    const top = stack_ptr[sp - 1];
-                    stack_ptr[sp - 1] = stack_ptr[sp - 1 - n];
-                    stack_ptr[sp - 1 - n] = top;
-                    pc += 1;
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
-                // All other opcodes delegate to Dispatcher with full frame sync
-                else => |op| {
-                    self.pc = @intCast(pc);
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, op);
-                    if (self.stopped or self.reverted) return;
-                    pc = self.pc;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    if (pc >= code_len) break :sw;
-                    continue :sw code[pc];
-                },
+                }
+
+                if (try self.runSlowOp(@intCast(pc), op, &gas, &sp, &stack_ptr, &stack_cap)) return;
+                pc = self.pc;
+                if (single_op != null) break;
             }
 
             self.pc = @intCast(pc);
@@ -1607,624 +1326,883 @@ pub fn Frame(comptime config: EvmConfig) type {
         /// Basic-block fused, superinstruction-accelerated threaded interpreter.
         /// Validates gas and stack bounds once per basic block (`begin_block`) and executes
         /// fused opcodes with zero per-op gas/stack/PC-bounds checks.
-        ///
-        /// Snapshots `ops`, `const_pool`, and `jumpdests` at entry so `compiled.*` is never
-        /// dereferenced across nested CALLs (which may evict this slot in `CodeCache`).
         fn executeCompiled(self: *Self, compiled: *const compiled_code.CompiledCode) EvmError!void {
-            const ops = compiled.ops;
-            const const_pool = compiled.const_pool;
-            const jumpdests = compiled.jumpdests;
+            return self.executeCompiledAt(compiled, 0);
+        }
+
+        fn executeCompiledAt(self: *Self, compiled: *const compiled_code.CompiledCode, start_ip: usize) EvmError!void {
+            // Snapshot slice headers by value so nested CALLs that evict this CodeCache
+            // slot (parking its backing slices in `code_cache.evicted`) cannot alias it.
+            const snapshot = compiled.*;
             const code = self.bytecode.code;
 
-            var ip: usize = 0;
+            var ip: usize = start_ip;
             while (true) {
-                switch (try self.executeCompiledChunk(ops, const_pool, jumpdests, &ip)) {
+                switch (try self.executeCompiledChunk(&snapshot, &ip)) {
                     .done => return,
                     .fallback => |raw_pc| {
-                        try Dispatcher.execute(self, code[raw_pc]);
+                        try self.executeFast(null, code[raw_pc]);
                         if (self.stopped or self.reverted) return;
                     },
-                    .deopt => return self.executeFast(),
+                    .deopt => return self.executeFast(null, null),
                 }
             }
         }
+
+        const MemOpAction = enum { cont, done, deopt };
+
+        const SlowState = struct {
+            gas: i64,
+            sp: usize,
+            stack_ptr: [*]u256,
+            stack_cap: usize,
+        };
+
+        inline fn spDepth(sp_ptr: [*]u256, stack_base: [*]u256) usize {
+            comptime {
+                if (@sizeOf(u256) != 32) @compileError("expected 32-byte u256");
+            }
+            return (@intFromPtr(sp_ptr) - @intFromPtr(stack_base)) >> 5;
+        }
+
+        /// Cold path for in-block `MLOAD`/`MSTORE`/`MSTORE8` (and fused memory ops)
+        /// when the access falls outside `min(memory.items.len, memory_size)`.
+        /// Handles in-place `MSTORE` expansion without leaving `executeCompiledChunk`,
+        /// and falls back to `runSlowOp` + exact remaining-block-gas `.deopt` on any
+        /// edge case or OOG.
+        noinline fn slowMemOp(
+            self: *Self,
+            inst: compiled_code.Inst,
+            op: u8,
+            st: *SlowState,
+        ) EvmError!MemOpAction {
+            @branchHint(.cold);
+            const g_after: i64 = inst.b;
+            if (op == 0x52 and !self.step_metering) {
+                const off = st.stack_ptr[st.sp - 1];
+                if (off <= (1 << 26)) {
+                    const o: usize = @intCast(off);
+                    const end: u64 = @as(u64, o) + 32;
+                    if (end <= max_memory_size) {
+                        const new_size: u64 = (end + 31) & ~@as(u64, 31);
+                        const cw: u64 = self.memory_size >> 5;
+                        const nw: u64 = new_size >> 5;
+                        const exp_cost: u64 = if (new_size > self.memory_size)
+                            (3 * nw + (nw * nw) / 512) - (3 * cw + (cw * cw) / 512)
+                        else
+                            0;
+                        if (exp_cost <= std.math.maxInt(i64) and st.gas >= @as(i64, @intCast(exp_cost))) {
+                            st.gas -= @intCast(exp_cost);
+                            if (new_size > self.memory.items.len) try self.growMemoryBytes(@intCast(new_size));
+                            u256_math.writeBe(self.memory.items[o..][0..32], st.stack_ptr[st.sp - 2]);
+                            if (new_size > self.memory_size) self.memory_size = @intCast(new_size);
+                            st.sp -= 2;
+                            return .cont;
+                        }
+                    }
+                }
+            }
+            st.gas += g_after + GasConstants.GasFastestStep;
+            if (try self.runSlowOp(inst.data, op, &st.gas, &st.sp, &st.stack_ptr, &st.stack_cap)) return .done;
+            if (st.gas < g_after) {
+                self.pc = inst.data + 1;
+                self.gas_remaining = st.gas;
+                self.stack.items.len = st.sp;
+                return .deopt;
+            }
+            st.gas -= g_after;
+            return .cont;
+        }
+
+        const ADDRESS_MASK_U256: u256 = (@as(u256, 1) << 160) - 1;
 
         /// Executes compiled instructions until frame completion, a `.fallback` opcode
         /// (popping this function's stack frame before nested CALL/CREATE recursion),
         /// or a block-entry guard failure (`.deopt`).
         noinline fn executeCompiledChunk(
             self: *Self,
-            ops: []const compiled_code.Inst,
-            const_pool: []const u256,
-            jumpdests: []const compiled_code.JumpDestEntry,
+            compiled: *const compiled_code.CompiledCode,
             ip_ptr: *usize,
         ) EvmError!CompiledBreak {
-            var ip: usize = ip_ptr.*;
+            comptime {
+                if (@sizeOf(compiled_code.Inst) != 8 or @sizeOf(u256) != 32) {
+                    @compileError("executeCompiledChunk assumes 8B Inst and 32B u256");
+                }
+            }
+            const ops_base: [*]const compiled_code.Inst = compiled.ops.ptr;
+            var pc_ptr: [*]const compiled_code.Inst = ops_base + ip_ptr.*;
             var gas: i64 = self.gas_remaining;
-            var sp: usize = self.stack.items.len;
-            var stack_ptr: [*]u256 = self.stack.items.ptr;
+            var stack_base: [*]u256 = self.stack.items.ptr;
+            var sp_ptr: [*]u256 = stack_base + self.stack.items.len;
             var stack_cap: usize = self.effectiveStackCap();
+            var stack_cap_end: [*]u256 = stack_base + stack_cap;
 
-            sw: switch (ops[ip].op) {
+            sw: switch (pc_ptr[0].op) {
                 .begin_block => {
-                    const inst = ops[ip];
-                    const meta: compiled_code.BlockMeta = @bitCast(inst.imm);
-                    if (gas < meta.gas or sp < meta.min_stack or sp + meta.max_growth > config.stack_size) {
+                    const inst = pc_ptr[0];
+                    const meta = inst.blockMeta();
+                    if (gas < meta.gas or
+                        @intFromPtr(sp_ptr) < @intFromPtr(stack_base) + (@as(usize, meta.min_stack) << 5) or
+                        @intFromPtr(sp_ptr) + (@as(usize, meta.max_growth) << 5) > @intFromPtr(stack_cap_end))
+                    {
                         @branchHint(.unlikely);
-                        // Cold error path: delegate to un-fused executeFast for exact error tag & PC.
-                        self.pc = inst.aux;
-                        self.gas_remaining = gas;
-                        self.stack.items.len = sp;
-                        return .deopt;
-                    }
-                    if (sp + meta.max_growth > stack_cap) {
-                        @branchHint(.unlikely);
-                        try self.ensureStackCapCold(inst.aux, gas, sp, sp + meta.max_growth);
-                        stack_ptr = self.stack.items.ptr;
+                        const depth = spDepth(sp_ptr, stack_base);
+                        if (gas < meta.gas or depth < meta.min_stack or depth + meta.max_growth > config.stack_size) {
+                            self.pc = inst.data;
+                            self.gas_remaining = gas;
+                            self.stack.items.len = depth;
+                            return .deopt;
+                        }
+                        try self.ensureStackCapCold(inst.data, gas, depth, depth + meta.max_growth);
+                        stack_base = self.stack.items.ptr;
+                        sp_ptr = stack_base + depth;
                         stack_cap = self.effectiveStackCap();
+                        stack_cap_end = stack_base + stack_cap;
                     }
                     gas -= meta.gas;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .stop => {
                     self.stopped = true;
-                    self.pc = ops[ip].aux;
+                    self.pc = pc_ptr[0].data;
                     self.gas_remaining = gas;
-                    self.stack.items.len = sp;
+                    self.stack.items.len = spDepth(sp_ptr, stack_base);
                     return .done;
                 },
                 .push0 => {
-                    stack_ptr[sp] = 0;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = 0;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
-                .push_u64 => {
-                    stack_ptr[sp] = ops[ip].imm;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                .push_u32 => {
+                    sp_ptr[0] = pc_ptr[0].data;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_const => {
-                    stack_ptr[sp] = const_pool[@intCast(ops[ip].imm)];
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = compiled.const_pool[pc_ptr[0].data];
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .push_push => {
+                    const inst = pc_ptr[0];
+                    sp_ptr[0] = inst.b;
+                    sp_ptr[1] = inst.data;
+                    sp_ptr += 2;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .push_dup => {
+                    const inst = pc_ptr[0];
+                    const n: usize = inst.a;
+                    sp_ptr[0] = inst.data;
+                    sp_ptr += 1;
+                    sp_ptr[0] = (sp_ptr - n)[0];
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_jump => {
-                    const target = ops[ip].aux;
-                    if (target == compiled_code.INVALID_TARGET) {
-                        @branchHint(.unlikely);
-                        self.pc = @intCast(ops[ip].imm);
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.InvalidJump;
-                    }
-                    ip = target;
-                    continue :sw ops[ip].op;
+                    pc_ptr = ops_base + pc_ptr[0].data;
+                    continue :sw .begin_block;
                 },
                 .push_jumpi => {
-                    sp -= 1;
-                    if (stack_ptr[sp] != 0) {
-                        const target = ops[ip].aux;
-                        if (target == compiled_code.INVALID_TARGET) {
-                            @branchHint(.unlikely);
-                            self.pc = @intCast(ops[ip].imm);
-                            self.gas_remaining = 0;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
-                        }
-                        ip = target;
-                    } else {
-                        ip += 1;
+                    sp_ptr -= 1;
+                    if (sp_ptr[0] != 0) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
                     }
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .iszero_push_jumpi => {
-                    sp -= 1;
-                    if (stack_ptr[sp] == 0) {
-                        const target = ops[ip].aux;
-                        if (target == compiled_code.INVALID_TARGET) {
-                            @branchHint(.unlikely);
-                            self.pc = @intCast(ops[ip].imm);
-                            self.gas_remaining = 0;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
-                        }
-                        ip = target;
-                    } else {
-                        ip += 1;
+                    sp_ptr -= 1;
+                    if (sp_ptr[0] == 0) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
                     }
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
-                .dup1_iszero_push_jumpi => {
-                    if (stack_ptr[sp - 1] == 0) {
-                        const target = ops[ip].aux;
-                        if (target == compiled_code.INVALID_TARGET) {
-                            @branchHint(.unlikely);
-                            self.pc = @intCast(ops[ip].imm);
-                            self.gas_remaining = 0;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
-                        }
-                        ip = target;
-                    } else {
-                        ip += 1;
+                .dup_iszero_push_jumpi => {
+                    const inst = pc_ptr[0];
+                    if ((sp_ptr - inst.a)[0] == 0) {
+                        pc_ptr = ops_base + inst.data;
+                        continue :sw .begin_block;
                     }
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .lt_push_jumpi => {
+                    sp_ptr -= 2;
+                    if (sp_ptr[1] < sp_ptr[0]) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .lt_iszero_push_jumpi => {
+                    sp_ptr -= 2;
+                    if (sp_ptr[1] >= sp_ptr[0]) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .gt_iszero_push_jumpi => {
+                    sp_ptr -= 2;
+                    if (sp_ptr[1] <= sp_ptr[0]) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .eq_push_jumpi => {
+                    sp_ptr -= 2;
+                    if (sp_ptr[1] == sp_ptr[0]) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .eq_iszero_push_jumpi => {
+                    sp_ptr -= 2;
+                    if (sp_ptr[1] != sp_ptr[0]) {
+                        pc_ptr = ops_base + pc_ptr[0].data;
+                        continue :sw .begin_block;
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .bad_jump => {
+                    const inst = pc_ptr[0];
+                    const taken = switch (inst.b) {
+                        0 => true,
+                        1 => blk: {
+                            sp_ptr -= 1;
+                            break :blk sp_ptr[0] != 0;
+                        },
+                        2 => blk: {
+                            sp_ptr -= 1;
+                            break :blk sp_ptr[0] == 0;
+                        },
+                        3 => (sp_ptr - inst.a)[0] == 0,
+                        4 => blk: {
+                            sp_ptr -= 2;
+                            break :blk sp_ptr[1] < sp_ptr[0];
+                        },
+                        5 => blk: {
+                            sp_ptr -= 2;
+                            break :blk sp_ptr[1] >= sp_ptr[0];
+                        },
+                        6 => blk: {
+                            sp_ptr -= 2;
+                            break :blk sp_ptr[1] <= sp_ptr[0];
+                        },
+                        7 => blk: {
+                            sp_ptr -= 2;
+                            break :blk sp_ptr[1] == sp_ptr[0];
+                        },
+                        else => blk: {
+                            sp_ptr -= 2;
+                            break :blk sp_ptr[1] != sp_ptr[0];
+                        },
+                    };
+                    if (taken) return self.failFast(inst.data, 0, spDepth(sp_ptr, stack_base), error.InvalidJump);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_add => {
-                    stack_ptr[sp - 1] +%= ops[ip].imm;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] +%= pc_ptr[0].data;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_sub => {
-                    stack_ptr[sp - 1] = @as(u256, ops[ip].imm) -% stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @as(u256, pc_ptr[0].data) -% (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_swap1_sub => {
-                    stack_ptr[sp - 1] -%= ops[ip].imm;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] -%= pc_ptr[0].data;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_mul => {
-                    stack_ptr[sp - 1] *%= ops[ip].imm;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] *%= pc_ptr[0].data;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_lt => {
-                    stack_ptr[sp - 1] = @intFromBool(@as(u256, ops[ip].imm) < stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool(@as(u256, pc_ptr[0].data) < (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_swap1_lt => {
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp - 1] < @as(u256, ops[ip].imm));
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool((sp_ptr - 1)[0] < @as(u256, pc_ptr[0].data));
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_gt => {
-                    stack_ptr[sp - 1] = @intFromBool(@as(u256, ops[ip].imm) > stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool(@as(u256, pc_ptr[0].data) > (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_swap1_gt => {
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp - 1] > @as(u256, ops[ip].imm));
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool((sp_ptr - 1)[0] > @as(u256, pc_ptr[0].data));
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_eq => {
-                    stack_ptr[sp - 1] = @intFromBool(@as(u256, ops[ip].imm) == stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool(@as(u256, pc_ptr[0].data) == (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_and => {
-                    stack_ptr[sp - 1] &= ops[ip].imm;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] &= pc_ptr[0].data;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .push_and_addr => {
+                    (sp_ptr - 1)[0] &= ADDRESS_MASK_U256;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_shl => {
-                    const shift = ops[ip].imm;
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] << @intCast(shift);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    const shift = pc_ptr[0].data;
+                    (sp_ptr - 1)[0] = if (shift >= 256) 0 else (sp_ptr - 1)[0] << @intCast(shift);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .push_shr => {
-                    const shift = ops[ip].imm;
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] >> @intCast(shift);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    const shift = pc_ptr[0].data;
+                    (sp_ptr - 1)[0] = if (shift >= 256) 0 else (sp_ptr - 1)[0] >> @intCast(shift);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .dup_add => {
+                    (sp_ptr - 1)[0] +%= (sp_ptr - pc_ptr[0].a)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .swap1_pop => {
-                    stack_ptr[sp - 2] = stack_ptr[sp - 1];
-                    sp -= 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 2)[0] = (sp_ptr - 1)[0];
+                    sp_ptr -= 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .swap2_pop => {
+                    (sp_ptr - 3)[0] = (sp_ptr - 1)[0];
+                    sp_ptr -= 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .swap1_swap2 => {
+                    const a = (sp_ptr - 1)[0];
+                    (sp_ptr - 1)[0] = (sp_ptr - 3)[0];
+                    (sp_ptr - 3)[0] = (sp_ptr - 2)[0];
+                    (sp_ptr - 2)[0] = a;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .swap2_swap1 => {
+                    const c = (sp_ptr - 3)[0];
+                    (sp_ptr - 3)[0] = (sp_ptr - 1)[0];
+                    (sp_ptr - 1)[0] = (sp_ptr - 2)[0];
+                    (sp_ptr - 2)[0] = c;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .pop_pop => {
+                    sp_ptr -= 2;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .add => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] +% stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] +% (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mul => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] *% stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] *% (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .sub => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] -% stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] -% (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .div => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = u256_math.div(stack_ptr[sp], stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = u256_math.divInline(sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .sdiv => {
-                    sp -= 1;
-                    const a = stack_ptr[sp];
-                    const b = stack_ptr[sp - 1];
-                    if (b == 0) {
-                        stack_ptr[sp - 1] = 0;
-                    } else {
-                        const a_neg = (a >> 255) != 0;
-                        const b_neg = (b >> 255) != 0;
-                        const abs_a = if (a_neg) (0 -% a) else a;
-                        const abs_b = if (b_neg) (0 -% b) else b;
-                        const q = u256_math.div(abs_a, abs_b);
-                        stack_ptr[sp - 1] = if (a_neg != b_neg) (0 -% q) else q;
-                    }
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = u256_math.sdivInline(sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mod => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = u256_math.mod(stack_ptr[sp], stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = u256_math.modInline(sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .smod => {
-                    sp -= 1;
-                    const a = stack_ptr[sp];
-                    const b = stack_ptr[sp - 1];
-                    if (b == 0) {
-                        stack_ptr[sp - 1] = 0;
-                    } else {
-                        const a_neg = (a >> 255) != 0;
-                        const b_neg = (b >> 255) != 0;
-                        const abs_a = if (a_neg) (0 -% a) else a;
-                        const abs_b = if (b_neg) (0 -% b) else b;
-                        const r = u256_math.mod(abs_a, abs_b);
-                        stack_ptr[sp - 1] = if (a_neg) (0 -% r) else r;
-                    }
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = u256_math.smod(sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .addmod => {
-                    const a = stack_ptr[sp - 1];
-                    const b = stack_ptr[sp - 2];
-                    const n = stack_ptr[sp - 3];
-                    sp -= 2;
-                    stack_ptr[sp - 1] = u256_math.addmod(a, b, n);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 2;
+                    (sp_ptr - 1)[0] = u256_math.addmod(sp_ptr[1], sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mulmod => {
-                    const a = stack_ptr[sp - 1];
-                    const b = stack_ptr[sp - 2];
-                    const n = stack_ptr[sp - 3];
-                    sp -= 2;
-                    stack_ptr[sp - 1] = u256_math.mulmod(a, b, n);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 2;
+                    (sp_ptr - 1)[0] = u256_math.mulmod(sp_ptr[1], sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .signextend => {
-                    sp -= 1;
-                    const byte_num = stack_ptr[sp];
-                    const val = stack_ptr[sp - 1];
-                    if (byte_num < 31) {
-                        const bit_idx: u8 = @intCast(byte_num * 8 + 7);
-                        const mask = (@as(u256, 1) << bit_idx) - 1;
-                        if (((val >> bit_idx) & 1) != 0) {
-                            stack_ptr[sp - 1] = val | ~mask;
-                        } else {
-                            stack_ptr[sp - 1] = val & mask;
-                        }
-                    }
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = u256_math.signextend(sp_ptr[0], (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .lt => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] < stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = @intFromBool(sp_ptr[0] < (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .gt => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] > stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = @intFromBool(sp_ptr[0] > (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .slt => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) < @as(i256, @bitCast(stack_ptr[sp - 1])));
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = @intFromBool(@as(i256, @bitCast(sp_ptr[0])) < @as(i256, @bitCast((sp_ptr - 1)[0])));
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .sgt => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(@as(i256, @bitCast(stack_ptr[sp])) > @as(i256, @bitCast(stack_ptr[sp - 1])));
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = @intFromBool(@as(i256, @bitCast(sp_ptr[0])) > @as(i256, @bitCast((sp_ptr - 1)[0])));
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .eq => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp] == stack_ptr[sp - 1]);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = @intFromBool(sp_ptr[0] == (sp_ptr - 1)[0]);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .iszero => {
-                    stack_ptr[sp - 1] = @intFromBool(stack_ptr[sp - 1] == 0);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = @intFromBool((sp_ptr - 1)[0] == 0);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .bit_and => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] & stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] & (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .bit_or => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] | stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] | (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .bit_xor => {
-                    sp -= 1;
-                    stack_ptr[sp - 1] = stack_ptr[sp] ^ stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    (sp_ptr - 1)[0] = sp_ptr[0] ^ (sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .bit_not => {
-                    stack_ptr[sp - 1] = ~stack_ptr[sp - 1];
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    (sp_ptr - 1)[0] = ~(sp_ptr - 1)[0];
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .byte_op => {
-                    sp -= 1;
-                    const idx = stack_ptr[sp];
-                    const val = stack_ptr[sp - 1];
-                    stack_ptr[sp - 1] = if (idx >= 32) 0 else (val >> @intCast(248 - idx * 8)) & 0xff;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    const idx = sp_ptr[0];
+                    (sp_ptr - 1)[0] = if (idx >= 32) 0 else ((sp_ptr - 1)[0] >> @intCast(248 - idx * 8)) & 0xff;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .shl => {
-                    sp -= 1;
-                    const shift = stack_ptr[sp];
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] << @intCast(shift);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    const shift = sp_ptr[0];
+                    (sp_ptr - 1)[0] = if (shift >= 256) 0 else (sp_ptr - 1)[0] << @intCast(shift);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .shr => {
-                    sp -= 1;
-                    const shift = stack_ptr[sp];
-                    stack_ptr[sp - 1] = if (shift >= 256) 0 else stack_ptr[sp - 1] >> @intCast(shift);
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    const shift = sp_ptr[0];
+                    (sp_ptr - 1)[0] = if (shift >= 256) 0 else (sp_ptr - 1)[0] >> @intCast(shift);
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .sar => {
-                    sp -= 1;
-                    const shift = stack_ptr[sp];
-                    const val_i: i256 = @bitCast(stack_ptr[sp - 1]);
-                    stack_ptr[sp - 1] = if (shift >= 256)
+                    sp_ptr -= 1;
+                    const shift = sp_ptr[0];
+                    const val_i: i256 = @bitCast((sp_ptr - 1)[0]);
+                    (sp_ptr - 1)[0] = if (shift >= 256)
                         (if (val_i < 0) std.math.maxInt(u256) else 0)
                     else
                         @bitCast(val_i >> @intCast(shift));
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .pop => {
-                    sp -= 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .pc_op => {
-                    stack_ptr[sp] = ops[ip].aux;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = pc_ptr[0].data;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
-                inline .dup1, .dup2, .dup3, .dup4, .dup5, .dup6, .dup7, .dup8, .dup9, .dup10, .dup11, .dup12, .dup13, .dup14, .dup15, .dup16 => |op_tag| {
-                    const n: usize = @intFromEnum(op_tag) - @intFromEnum(compiled_code.Op.dup1) + 1;
-                    stack_ptr[sp] = stack_ptr[sp - n];
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                inline .dup1, .dup2, .dup3, .dup4, .dup5, .dup6, .dup7, .dup8 => |tag| {
+                    const n: usize = @intFromEnum(tag) - @intFromEnum(compiled_code.Op.dup1) + 1;
+                    sp_ptr[0] = (sp_ptr - n)[0];
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
-                inline .swap1, .swap2, .swap3, .swap4, .swap5, .swap6, .swap7, .swap8, .swap9, .swap10, .swap11, .swap12, .swap13, .swap14, .swap15, .swap16 => |op_tag| {
-                    const n: usize = @intFromEnum(op_tag) - @intFromEnum(compiled_code.Op.swap1) + 1;
-                    const top = stack_ptr[sp - 1];
-                    stack_ptr[sp - 1] = stack_ptr[sp - 1 - n];
-                    stack_ptr[sp - 1 - n] = top;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                .dup => {
+                    const n: usize = pc_ptr[0].a;
+                    sp_ptr[0] = (sp_ptr - n)[0];
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                inline .swap1, .swap2, .swap3, .swap4, .swap5, .swap6 => |tag| {
+                    const n: usize = @intFromEnum(tag) - @intFromEnum(compiled_code.Op.swap1) + 1;
+                    const top = (sp_ptr - 1)[0];
+                    (sp_ptr - 1)[0] = (sp_ptr - (n + 1))[0];
+                    (sp_ptr - (n + 1))[0] = top;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .swap => {
+                    const n: usize = pc_ptr[0].a;
+                    const top = (sp_ptr - 1)[0];
+                    (sp_ptr - 1)[0] = (sp_ptr - 1 - n)[0];
+                    (sp_ptr - 1 - n)[0] = top;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .jump => {
-                    sp -= 1;
-                    const dest = stack_ptr[sp];
-                    if (dest > std.math.maxInt(u32)) {
-                        @branchHint(.unlikely);
-                        self.pc = ops[ip].aux;
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.InvalidJump;
-                    }
-                    const target_ip = compiled_code.resolveJumpDestSlice(jumpdests, @intCast(dest)) orelse {
-                        @branchHint(.unlikely);
-                        self.pc = ops[ip].aux;
-                        self.gas_remaining = 0;
-                        self.stack.items.len = sp;
-                        return error.InvalidJump;
-                    };
-                    ip = target_ip;
-                    continue :sw ops[ip].op;
+                    sp_ptr -= 1;
+                    const dest = sp_ptr[0];
+                    if (dest > std.math.maxInt(u32)) return self.failFast(pc_ptr[0].data, 0, spDepth(sp_ptr, stack_base), error.InvalidJump);
+                    const target_ip = compiled_code.resolveJumpDestSlice(compiled.jumpdests, @intCast(dest)) orelse
+                        return self.failFast(pc_ptr[0].data, 0, spDepth(sp_ptr, stack_base), error.InvalidJump);
+                    pc_ptr = ops_base + target_ip;
+                    continue :sw .begin_block;
                 },
                 .jumpi => {
-                    sp -= 2;
-                    const dest = stack_ptr[sp + 1];
-                    const cond = stack_ptr[sp];
-                    if (cond != 0) {
-                        if (dest > std.math.maxInt(u32)) {
-                            @branchHint(.unlikely);
-                            self.pc = ops[ip].aux;
-                            self.gas_remaining = 0;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
-                        }
-                        const target_ip = compiled_code.resolveJumpDestSlice(jumpdests, @intCast(dest)) orelse {
-                            @branchHint(.unlikely);
-                            self.pc = ops[ip].aux;
-                            self.gas_remaining = 0;
-                            self.stack.items.len = sp;
-                            return error.InvalidJump;
-                        };
-                        ip = target_ip;
-                    } else {
-                        ip += 1;
+                    sp_ptr -= 2;
+                    const dest = sp_ptr[1];
+                    if (sp_ptr[0] != 0) {
+                        if (dest > std.math.maxInt(u32)) return self.failFast(pc_ptr[0].data, 0, spDepth(sp_ptr, stack_base), error.InvalidJump);
+                        const target_ip = compiled_code.resolveJumpDestSlice(compiled.jumpdests, @intCast(dest)) orelse
+                            return self.failFast(pc_ptr[0].data, 0, spDepth(sp_ptr, stack_base), error.InvalidJump);
+                        pc_ptr = ops_base + target_ip;
+                        continue :sw .begin_block;
                     }
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .address_op => {
-                    stack_ptr[sp] = std.mem.readInt(u160, &self.address.bytes, .big);
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = std.mem.readInt(u160, &self.address.bytes, .big);
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .caller => {
-                    stack_ptr[sp] = std.mem.readInt(u160, &self.caller.bytes, .big);
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = std.mem.readInt(u160, &self.caller.bytes, .big);
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .callvalue => {
-                    stack_ptr[sp] = self.value;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = self.value;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .calldatasize => {
-                    stack_ptr[sp] = self.calldata.len;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = self.calldata.len;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .returndatasize => {
-                    stack_ptr[sp] = self.return_data.len;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = self.return_data.len;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .calldataload => {
-                    const off = stack_ptr[sp - 1];
+                    const off = (sp_ptr - 1)[0];
                     if (off +| 32 <= self.calldata.len) {
                         const o: usize = @intCast(off);
-                        stack_ptr[sp - 1] = std.mem.readInt(u256, self.calldata[o..][0..32], .big);
+                        (sp_ptr - 1)[0] = u256_math.readBe(self.calldata[o..][0..32]);
                     } else if (off >= self.calldata.len) {
-                        stack_ptr[sp - 1] = 0;
+                        (sp_ptr - 1)[0] = 0;
                     } else {
                         const o: usize = @intCast(off);
                         var word: [32]u8 = [_]u8{0} ** 32;
                         const avail = self.calldata.len - o;
                         @memcpy(word[0..avail], self.calldata[o..]);
-                        stack_ptr[sp - 1] = std.mem.readInt(u256, &word, .big);
+                        (sp_ptr - 1)[0] = u256_math.readBe(&word);
                     }
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .msize => {
-                    stack_ptr[sp] = self.memory_size;
-                    sp += 1;
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    sp_ptr[0] = self.memory_size;
+                    sp_ptr += 1;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mload => {
-                    if (sp >= 1 and gas >= GasConstants.GasFastestStep) {
-                        const off = stack_ptr[sp - 1];
-                        if (off <= self.memory_size and off + 32 <= self.memory_size) {
-                            gas -= GasConstants.GasFastestStep;
-                            const o: usize = @intCast(off);
-                            if (o + 32 <= self.memory.items.len) {
-                                stack_ptr[sp - 1] = std.mem.readInt(u256, self.memory.items[o..][0..32], .big);
-                            } else {
-                                var word: [32]u8 = [_]u8{0} ** 32;
-                                if (o < self.memory.items.len) {
-                                    const avail = self.memory.items.len - o;
-                                    @memcpy(word[0..avail], self.memory.items[o..]);
-                                }
-                                stack_ptr[sp - 1] = std.mem.readInt(u256, &word, .big);
-                            }
-                            ip += 1;
-                            continue :sw ops[ip].op;
-                        }
+                    const off = (sp_ptr - 1)[0];
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        (sp_ptr - 1)[0] = u256_math.readBe(self.memory.items[@intCast(off)..][0..32]);
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
                     }
-                    self.pc = ops[ip].aux;
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, 0x51);
-                    if (self.stopped or self.reverted) return .done;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x51, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mstore => {
-                    if (sp >= 2 and gas >= GasConstants.GasFastestStep) {
-                        const off = stack_ptr[sp - 1];
-                        if (off <= self.memory.items.len and off + 32 <= self.memory.items.len and off + 32 <= self.memory_size) {
-                            gas -= GasConstants.GasFastestStep;
-                            const o: usize = @intCast(off);
-                            std.mem.writeInt(u256, self.memory.items[o..][0..32], stack_ptr[sp - 2], .big);
-                            sp -= 2;
-                            ip += 1;
-                            continue :sw ops[ip].op;
-                        }
+                    const off = (sp_ptr - 1)[0];
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        u256_math.writeBe(self.memory.items[@intCast(off)..][0..32], (sp_ptr - 2)[0]);
+                        sp_ptr -= 2;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
                     }
-                    self.pc = ops[ip].aux;
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, 0x52);
-                    if (self.stopped or self.reverted) return .done;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x52, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mstore8 => {
-                    if (sp >= 2 and gas >= GasConstants.GasFastestStep) {
-                        const off = stack_ptr[sp - 1];
-                        if (off < self.memory.items.len and off < self.memory_size) {
-                            gas -= GasConstants.GasFastestStep;
-                            self.memory.items[@intCast(off)] = @truncate(stack_ptr[sp - 2]);
-                            sp -= 2;
-                            ip += 1;
-                            continue :sw ops[ip].op;
-                        }
+                    const off = (sp_ptr - 1)[0];
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (off < lim) {
+                        self.memory.items[@intCast(off)] = @truncate((sp_ptr - 2)[0]);
+                        sp_ptr -= 2;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
                     }
-                    self.pc = ops[ip].aux;
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, 0x53);
-                    if (self.stopped or self.reverted) return .done;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x53, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .add_mload => {
+                    const off = (sp_ptr - 1)[0] +% (sp_ptr - 2)[0];
+                    sp_ptr -= 1;
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        (sp_ptr - 1)[0] = u256_math.readBe(self.memory.items[@intCast(off)..][0..32]);
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
+                    }
+                    (sp_ptr - 1)[0] = off;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x51, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .add_mstore => {
+                    const off = (sp_ptr - 1)[0] +% (sp_ptr - 2)[0];
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        u256_math.writeBe(self.memory.items[@intCast(off)..][0..32], (sp_ptr - 3)[0]);
+                        sp_ptr -= 3;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
+                    }
+                    (sp_ptr - 2)[0] = off;
+                    sp_ptr -= 1;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x52, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .push_mload => {
+                    const off: usize = pc_ptr[0].a;
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        sp_ptr[0] = u256_math.readBe(self.memory.items[off..][0..32]);
+                        sp_ptr += 1;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
+                    }
+                    sp_ptr[0] = off;
+                    sp_ptr += 1;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x51, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .push_mstore => {
+                    const off: usize = pc_ptr[0].a;
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        u256_math.writeBe(self.memory.items[off..][0..32], (sp_ptr - 1)[0]);
+                        sp_ptr -= 1;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
+                    }
+                    sp_ptr[0] = off;
+                    sp_ptr += 1;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x52, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .dup2_mstore => {
+                    const off = (sp_ptr - 2)[0];
+                    const lim: usize = @min(self.memory.items.len, self.memory_size);
+                    if (lim >= 32 and off <= lim - 32) {
+                        u256_math.writeBe(self.memory.items[@intCast(off)..][0..32], (sp_ptr - 1)[0]);
+                        sp_ptr -= 1;
+                        pc_ptr += 1;
+                        continue :sw pc_ptr[0].op;
+                    }
+                    sp_ptr[0] = off;
+                    sp_ptr += 1;
+                    var st = SlowState{ .gas = gas, .sp = spDepth(sp_ptr, stack_base), .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    const act = try self.slowMemOp(pc_ptr[0], 0x52, &st);
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    switch (act) {
+                        .cont => {},
+                        .done => return .done,
+                        .deopt => return .deopt,
+                    }
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .mcopy => {
-                    if (sp >= 3) {
-                        const dst = stack_ptr[sp - 1];
-                        const src = stack_ptr[sp - 2];
-                        const size = stack_ptr[sp - 3];
+                    const depth = spDepth(sp_ptr, stack_base);
+                    if (depth >= 3) {
+                        const dst = (sp_ptr - 1)[0];
+                        const src = (sp_ptr - 2)[0];
+                        const size = (sp_ptr - 3)[0];
                         if (size == 0) {
                             if (gas >= GasConstants.GasFastestStep) {
                                 gas -= GasConstants.GasFastestStep;
-                                sp -= 3;
-                                ip += 1;
-                                continue :sw ops[ip].op;
+                                sp_ptr -= 3;
+                                pc_ptr += 1;
+                                continue :sw pc_ptr[0].op;
                             }
                         } else if (dst <= self.memory.items.len and src <= self.memory.items.len and size <= self.memory.items.len) {
                             const d: usize = @intCast(dst);
@@ -2233,8 +2211,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                             const end = @max(d + n, s + n);
                             if (end <= self.memory.items.len and end <= self.memory_size) {
                                 const words: u64 = @intCast((n + 31) >> 5);
-                                const cost_u64: u64 = GasConstants.GasFastestStep + words * GasConstants.CopyGas;
-                                const cost: i64 = @intCast(cost_u64);
+                                const cost: i64 = @intCast(GasConstants.GasFastestStep + words * GasConstants.CopyGas);
                                 if (gas >= cost) {
                                     gas -= cost;
                                     if (d < s) {
@@ -2242,73 +2219,153 @@ pub fn Frame(comptime config: EvmConfig) type {
                                     } else if (d > s) {
                                         std.mem.copyBackwards(u8, self.memory.items[d .. d + n], self.memory.items[s .. s + n]);
                                     }
-                                    sp -= 3;
-                                    ip += 1;
-                                    continue :sw ops[ip].op;
+                                    sp_ptr -= 3;
+                                    pc_ptr += 1;
+                                    continue :sw pc_ptr[0].op;
                                 }
                             }
                         }
                     }
-                    self.pc = ops[ip].aux;
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, 0x5e);
-                    if (self.stopped or self.reverted) return .done;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    var st = SlowState{ .gas = gas, .sp = depth, .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    if (try self.runSlowOp(pc_ptr[0].data, 0x5e, &st.gas, &st.sp, &st.stack_ptr, &st.stack_cap)) return .done;
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .keccak256 => {
-                    if (sp >= 2) {
-                        const off = stack_ptr[sp - 1];
-                        const size = stack_ptr[sp - 2];
+                    const depth = spDepth(sp_ptr, stack_base);
+                    if (depth >= 2) {
+                        const off = (sp_ptr - 1)[0];
+                        const size = (sp_ptr - 2)[0];
                         if (size == 0) {
                             if (gas >= GasConstants.Keccak256Gas) {
                                 gas -= GasConstants.Keccak256Gas;
-                                sp -= 1;
-                                stack_ptr[sp - 1] = 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470;
-                                ip += 1;
-                                continue :sw ops[ip].op;
+                                sp_ptr -= 1;
+                                (sp_ptr - 1)[0] = keccak_fast.EMPTY_HASH_WORD;
+                                pc_ptr += 1;
+                                continue :sw pc_ptr[0].op;
                             }
-                        } else if (off <= self.memory.items.len and size <= self.memory.items.len) {
-                            const o: usize = @intCast(off);
-                            const n: usize = @intCast(size);
-                            if (o + n <= self.memory.items.len and o + n <= self.memory_size) {
-                                const words: u64 = @intCast((n + 31) >> 5);
-                                const cost_u64: u64 = GasConstants.Keccak256Gas + words * GasConstants.Keccak256WordGas;
-                                const cost: i64 = @intCast(cost_u64);
-                                if (gas >= cost) {
-                                    gas -= cost;
-                                    const digest = primitives.Hash.keccak256(self.memory.items[o .. o + n]);
-                                    sp -= 1;
-                                    stack_ptr[sp - 1] = std.mem.readInt(u256, &digest, .big);
-                                    ip += 1;
-                                    continue :sw ops[ip].op;
+                        } else {
+                            const lim: usize = @min(self.memory.items.len, self.memory_size);
+                            if (off <= lim) {
+                                const o: usize = @intCast(off);
+                                if (size <= lim - o) {
+                                    const n: usize = @intCast(size);
+                                    const words: u64 = @intCast((n + 31) >> 5);
+                                    const cost: i64 = @intCast(GasConstants.Keccak256Gas + words * GasConstants.Keccak256WordGas);
+                                    if (gas >= cost) {
+                                        gas -= cost;
+                                        sp_ptr -= 1;
+                                        (sp_ptr - 1)[0] = keccak_fast.keccak256Word(self.memory.items[o .. o + n]);
+                                        pc_ptr += 1;
+                                        continue :sw pc_ptr[0].op;
+                                    }
                                 }
                             }
                         }
                     }
-                    self.pc = ops[ip].aux;
-                    self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    try Dispatcher.execute(self, 0x20);
-                    if (self.stopped or self.reverted) return .done;
-                    gas = self.gas_remaining;
-                    sp = self.stack.items.len;
-                    stack_ptr = self.stack.items.ptr;
-                    stack_cap = self.effectiveStackCap();
-                    ip += 1;
-                    continue :sw ops[ip].op;
+                    var st = SlowState{ .gas = gas, .sp = depth, .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    if (try self.runSlowOp(pc_ptr[0].data, 0x20, &st.gas, &st.sp, &st.stack_ptr, &st.stack_cap)) return .done;
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .sload => {
+                    const depth = spDepth(sp_ptr, stack_base);
+                    const evm = self.getEvm();
+                    if (depth >= 1 and self.canFastStorage(evm)) {
+                        const key = evm_mod.StorageKey{ .address = self.address.bytes, .slot = (sp_ptr - 1)[0] };
+                        if (gas >= GasConstants.ColdSloadCost) {
+                            const was_warm = try evm.access_list_manager.warmStorageSlot(key);
+                            gas -= if (was_warm) GasConstants.WarmStorageReadCost else GasConstants.ColdSloadCost;
+                            (sp_ptr - 1)[0] = evm.storage.storage.get(key) orelse 0;
+                            pc_ptr += 1;
+                            continue :sw pc_ptr[0].op;
+                        } else if (gas >= GasConstants.WarmStorageReadCost and evm.access_list_manager.warm_storage_slots.contains(key)) {
+                            gas -= GasConstants.WarmStorageReadCost;
+                            (sp_ptr - 1)[0] = evm.storage.storage.get(key) orelse 0;
+                            pc_ptr += 1;
+                            continue :sw pc_ptr[0].op;
+                        }
+                    }
+                    var st = SlowState{ .gas = gas, .sp = depth, .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    if (try self.runSlowOp(pc_ptr[0].data, 0x54, &st.gas, &st.sp, &st.stack_ptr, &st.stack_cap)) return .done;
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
+                },
+                .sstore => {
+                    const depth = spDepth(sp_ptr, stack_base);
+                    const evm = self.getEvm();
+                    if (!self.is_static and depth >= 2 and self.canFastStorage(evm) and self.hardfork.isAtLeast(.LONDON) and gas > GasConstants.SstoreSentryGas) {
+                        const slot = (sp_ptr - 1)[0];
+                        const val = (sp_ptr - 2)[0];
+                        const key = evm_mod.StorageKey{ .address = self.address.bytes, .slot = slot };
+                        const cur = evm.storage.storage.get(key) orelse 0;
+                        const orig = evm.storage.original_storage.get(key) orelse cur;
+                        const base_cost: i64 = if (cur == val)
+                            GasConstants.WarmStorageReadCost
+                        else if (orig == cur)
+                            (if (orig == 0) GasConstants.SstoreSetGas else GasConstants.SstoreResetGas - GasConstants.ColdSloadCost)
+                        else
+                            GasConstants.WarmStorageReadCost;
+                        const can_pay = if (gas >= GasConstants.SstoreSetGas + GasConstants.ColdSloadCost) blk: {
+                            const was_warm = try evm.access_list_manager.warmStorageSlot(key);
+                            gas -= base_cost + if (was_warm) @as(i64, 0) else GasConstants.ColdSloadCost;
+                            break :blk true;
+                        } else blk: {
+                            const is_warm = evm.access_list_manager.warm_storage_slots.contains(key);
+                            const total = base_cost + if (is_warm) @as(i64, 0) else GasConstants.ColdSloadCost;
+                            if (gas < total) break :blk false;
+                            if (!is_warm) _ = try evm.access_list_manager.warmStorageSlot(key);
+                            gas -= total;
+                            break :blk true;
+                        };
+                        if (can_pay) {
+                            if (cur != val) {
+                                if (orig != 0 and cur != 0 and val == 0) evm.gas_refund += GasConstants.SstoreRefundGas;
+                                if (orig != 0 and cur == 0) evm.gas_refund -= GasConstants.SstoreRefundGas;
+                                if (orig == val) {
+                                    evm.gas_refund += if (orig == 0)
+                                        (GasConstants.SstoreSetGas - GasConstants.WarmStorageReadCost)
+                                    else
+                                        (GasConstants.SstoreResetGas - GasConstants.ColdSloadCost - GasConstants.WarmStorageReadCost);
+                                }
+                            }
+                            try evm.storage.set(self.address, slot, val);
+                            sp_ptr -= 2;
+                            pc_ptr += 1;
+                            continue :sw pc_ptr[0].op;
+                        }
+                    }
+                    var st = SlowState{ .gas = gas, .sp = depth, .stack_ptr = stack_base, .stack_cap = stack_cap };
+                    if (try self.runSlowOp(pc_ptr[0].data, 0x55, &st.gas, &st.sp, &st.stack_ptr, &st.stack_cap)) return .done;
+                    gas = st.gas;
+                    stack_base = st.stack_ptr;
+                    sp_ptr = stack_base + st.sp;
+                    stack_cap = st.stack_cap;
+                    stack_cap_end = stack_base + stack_cap;
+                    pc_ptr += 1;
+                    continue :sw pc_ptr[0].op;
                 },
                 .fallback => {
-                    const raw_pc = ops[ip].aux;
+                    const raw_pc = pc_ptr[0].data;
                     self.pc = raw_pc;
                     self.gas_remaining = gas;
-                    self.stack.items.len = sp;
-                    ip_ptr.* = ip + 1;
+                    self.stack.items.len = spDepth(sp_ptr, stack_base);
+                    ip_ptr.* = ((@intFromPtr(pc_ptr) - @intFromPtr(ops_base)) >> 3) + 1;
                     return .{ .fallback = raw_pc };
                 },
             }
@@ -2321,11 +2378,10 @@ pub fn Frame(comptime config: EvmConfig) type {
                 (evm.tracer != null and evm.tracer.?.enabled) or
                 (comptime config.opcode_overrides.len > 0) or
                 (comptime config.loop_quota != null) or
-                @import("root_c.zig").jsOpcodeCallbacksEnabled();
+                @import("js_callbacks.zig").jsOpcodeCallbacksEnabled();
             if (observed) {
                 @branchHint(.unlikely);
                 while (!self.stopped and !self.reverted and self.pc < self.bytecode.len()) {
-                    // config.loop_quota bounds opcode steps per frame; null (the default) means unlimited.
                     if (config.loop_quota) |quota| {
                         if (self.iterations >= quota) return error.ExecutionTimeout;
                     }
@@ -2338,15 +2394,18 @@ pub fn Frame(comptime config: EvmConfig) type {
                 if (self.pc == 0 and !self.stopped and !self.reverted and !evm.async_active and
                     !hardfork_hooks.supportsAmsterdam(self.hardfork) and self.bytecode.code.len > 0)
                 {
-                    const compiled = try evm.code_cache.getOrCompile(evm.allocator, self.bytecode.code, self.hardfork);
-                    return self.executeCompiled(compiled);
+                    switch (evm.code_cache.lookupOrTrack(self.bytecode.code, self.hardfork)) {
+                        .hit => |compiled| return self.executeCompiled(compiled),
+                        .compile_now => |h| {
+                            const compiled = try evm.code_cache.compileAndInsert(evm.allocator, self.bytecode.code, self.hardfork, h);
+                            return self.executeCompiled(compiled);
+                        },
+                        .cold_skip => |h| return self.executeFast(h, null),
+                    }
                 }
-                return self.executeFast();
+                return self.executeFast(null, null);
             }
-            try self.bytecode.ensureAnalyzed();
-            while (!self.stopped and !self.reverted and self.pc < self.bytecode.len()) {
-                try self.step();
-            }
+            return self.executeFast(null, null);
         }
     };
 }

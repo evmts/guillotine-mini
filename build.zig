@@ -30,10 +30,33 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // Use primitives package exported modules (pre-configured with all C libs, include paths, etc.)
+    // Use primitives package exported modules, stripping unused Rust (`libcrypto_wrappers.a`)
+    // and `c-kzg-4844` archives: ECRECOVER uses pure-Zig secp256k1 + Keccak, and both
+    // EIP-2537 BLS12-381 and EIP-4844 KZG point evaluation run directly on `libblst.a`.
     const primitives_mod = primitives_dep.module("primitives");
     const crypto_mod = primitives_dep.module("crypto");
-    const precompiles_mod = primitives_dep.module("precompiles");
+    const voltaire_precompiles_mod = primitives_dep.module("precompiles");
+    stripUnusedVoltaireLibs(primitives_mod);
+    stripUnusedVoltaireLibs(crypto_mod);
+    stripUnusedVoltaireLibs(voltaire_precompiles_mod);
+    const blst_c_mod = b.createModule(.{
+        .root_source_file = b.path("src/precompiles/blst_c.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    blst_c_mod.linkLibrary(primitives_dep.artifact("blst"));
+    blst_c_mod.addIncludePath(primitives_dep.path("packages/voltaire-zig/lib/c-kzg-4844/blst/bindings"));
+    const precompiles_mod = b.createModule(.{
+        .root_source_file = b.path("src/precompiles/dispatch.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "voltaire", .module = primitives_mod },
+            .{ .name = "builtins", .module = voltaire_precompiles_mod },
+            .{ .name = "crypto", .module = crypto_mod },
+            .{ .name = "blst_c", .module = blst_c_mod },
+        },
+    });
     const evm_options = b.addOptions();
     evm_options.addOption(?[]const u8, "hardfork", b.option([]const u8, "hardfork", "Default EVM hardfork"));
     evm_options.addOption(?u16, "max_call_depth", b.option(u16, "max-call-depth", "EVM message call depth limit"));
@@ -653,6 +676,12 @@ pub fn build(b: *std.Build) void {
     const wasm_target = b.resolveTargetQuery(.{
         .cpu_arch = .wasm32,
         .os_tag = .wasi,
+        .cpu_features_add = std.Target.wasm.featureSet(&.{
+            .bulk_memory,
+            .sign_ext,
+            .mutable_globals,
+            .nontrapping_fptoint,
+        }),
     });
 
     // Get WASM-specific primitives modules from dependency
@@ -663,7 +692,28 @@ pub fn build(b: *std.Build) void {
 
     const wasm_primitives_mod = wasm_primitives_dep.module("primitives");
     const wasm_crypto_mod = wasm_primitives_dep.module("crypto");
-    const wasm_precompiles_mod = wasm_primitives_dep.module("precompiles");
+    const wasm_voltaire_precompiles_mod = wasm_primitives_dep.module("precompiles");
+    stripUnusedVoltaireLibs(wasm_primitives_mod);
+    stripUnusedVoltaireLibs(wasm_crypto_mod);
+    stripUnusedVoltaireLibs(wasm_voltaire_precompiles_mod);
+    const wasm_blst_c_mod = b.createModule(.{
+        .root_source_file = b.path("src/precompiles/blst_c.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+    });
+    wasm_blst_c_mod.linkLibrary(wasm_primitives_dep.artifact("blst"));
+    wasm_blst_c_mod.addIncludePath(wasm_primitives_dep.path("packages/voltaire-zig/lib/c-kzg-4844/blst/bindings"));
+    const wasm_precompiles_mod = b.createModule(.{
+        .root_source_file = b.path("src/precompiles/dispatch.zig"),
+        .target = wasm_target,
+        .optimize = .ReleaseSmall,
+        .imports = &.{
+            .{ .name = "voltaire", .module = wasm_primitives_mod },
+            .{ .name = "builtins", .module = wasm_voltaire_precompiles_mod },
+            .{ .name = "crypto", .module = wasm_crypto_mod },
+            .{ .name = "blst_c", .module = wasm_blst_c_mod },
+        },
+    });
 
     const external = b.createModule(.{
         .root_source_file = b.path("src/precompiles/wasm_host.zig"),
@@ -718,6 +768,9 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path("src/precompiles/wasm_module.zig"),
                 .target = wasm_target,
                 .optimize = .ReleaseSmall,
+                .strip = true,
+                .error_tracing = false,
+                .single_threaded = true,
                 .imports = &.{
                     .{ .name = "voltaire", .module = wasm_primitives_mod },
                     .{ .name = "builtins", .module = wasm_precompiles_mod },
@@ -728,10 +781,11 @@ pub fn build(b: *std.Build) void {
         addon.entry = .disabled;
         addon.wasi_exec_model = .reactor;
         addon.root_module.export_symbol_names = &.{ "address", "prepare", "execute", "output_ptr", "gas_used" };
+        const addon_binary = optimizeWasm(b, addon);
         const step = b.step(b.fmt("wasm-{s}", .{mod_name}), "Build this precompile reactor");
-        step.dependOn(&b.addInstallArtifact(addon, .{}).step);
-        modular_test.addArtifactArg(addon);
-        size_check.addArtifactArg(addon);
+        step.dependOn(&b.addInstallBinFile(addon_binary, b.fmt("{s}.wasm", .{mod_name})).step);
+        modular_test.addFileArg(addon_binary);
+        size_check.addFileArg(addon_binary);
         modular.dependOn(step);
     }
 
@@ -804,8 +858,7 @@ pub fn build(b: *std.Build) void {
 }
 
 fn optimizeWasm(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath {
-    exe.lto = .full;
-    const shrink = b.addSystemCommand(&.{ "wasm-opt", "-Oz", "--converge", "--enable-bulk-memory", "--enable-sign-ext", "--enable-nontrapping-float-to-int" });
+    const shrink = b.addSystemCommand(&.{ "wasm-opt", "-Oz", "--converge", "--low-memory-unused", "--enable-bulk-memory", "--enable-sign-ext", "--enable-nontrapping-float-to-int" });
     shrink.addArtifactArg(exe);
     shrink.addArg("-o");
     return shrink.addOutputFileArg(b.fmt("{s}.wasm", .{exe.name}));
@@ -975,15 +1028,27 @@ fn addSpecTests(
     return tests;
 }
 
-/// Voltaire's Rust archive (libcrypto_wrappers.a) references the platform
-/// unwinder (`_Unwind_*`), which Zig does not link implicitly. Link libgcc_s on
-/// Linux and libgcc_eh on Windows GNU. macOS gets the unwinder from libSystem;
-/// wasm32 has none and needs none.
-fn linkRustSupport(compile: *std.Build.Step.Compile) void {
-    const t = compile.rootModuleTarget();
-    switch (t.os.tag) {
-        .linux => compile.root_module.linkSystemLibrary("gcc_s", .{}),
-        .windows => if (t.abi.isGnu()) compile.root_module.linkSystemLibrary("gcc_eh", .{}),
-        else => {},
+/// Removes Voltaire's unused Rust (`libcrypto_wrappers.a`), `c-kzg-4844`, and
+/// `libgcc_s` link objects from exported modules. Guillotine-Mini runs ECRECOVER
+/// in pure Zig and runs EIP-2537 BLS12-381 + EIP-4844 KZG directly over `libblst.a`.
+fn stripUnusedVoltaireLibs(module: *std.Build.Module) void {
+    var keep: usize = 0;
+    for (module.link_objects.items) |item| {
+        const drop = switch (item) {
+            .static_path => true,
+            .other_step => |step| std.mem.eql(u8, step.name, "c-kzg-4844"),
+            .system_lib => |sys| std.mem.eql(u8, sys.name, "gcc_s") or std.mem.eql(u8, sys.name, "gcc_eh"),
+            else => false,
+        };
+        if (!drop) {
+            module.link_objects.items[keep] = item;
+            keep += 1;
+        }
     }
+    module.link_objects.items.len = keep;
+}
+
+/// No-op: `guillotine-mini` no longer links Voltaire's Rust `libcrypto_wrappers.a`.
+fn linkRustSupport(compile: *std.Build.Step.Compile) void {
+    _ = compile;
 }

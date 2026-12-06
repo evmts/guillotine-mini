@@ -218,6 +218,62 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
             }
         }
 
+        /// Execute only slow-path opcodes not handled by `Frame.executeFast`.
+        /// Avoids duplicating all pure stack/ALU/comparison/bitwise/PUSH/DUP/SWAP/JUMP
+        /// handlers between the fast loop and the fallback dispatcher.
+        pub noinline fn executeSlow(frame: *FrameType, opcode: u8) EvmError!void {
+            comptime frame_interface.checkFrameInterface(FrameType, config);
+            switch (opcode) {
+                0x0a => try ArithmeticHandlers.exp(frame),
+                0x1e => try BitwiseHandlers.clz(frame),
+                0x20 => try KeccakHandlers.sha3(frame),
+                0x31 => try ContextHandlers.balance(frame),
+                0x32 => try ContextHandlers.origin(frame),
+                0x37 => try ContextHandlers.calldatacopy(frame),
+                0x39 => try ContextHandlers.codecopy(frame),
+                0x3a => try ContextHandlers.gasprice(frame),
+                0x3b => try ContextHandlers.extcodesize(frame),
+                0x3c => try ContextHandlers.extcodecopy(frame),
+                0x3e => try ContextHandlers.returndatacopy(frame),
+                0x3f => try ContextHandlers.extcodehash(frame),
+                0x40 => try BlockHandlers.blockhash(frame),
+                0x41 => try BlockHandlers.coinbase(frame),
+                0x42 => try BlockHandlers.timestamp(frame),
+                0x43 => try BlockHandlers.number(frame),
+                0x44 => try BlockHandlers.difficulty(frame),
+                0x45 => try BlockHandlers.gaslimit(frame),
+                0x46 => try BlockHandlers.chainid(frame),
+                0x47 => try BlockHandlers.selfbalance(frame),
+                0x48 => try BlockHandlers.basefee(frame),
+                0x49 => try BlockHandlers.blobhash(frame),
+                0x4a => try BlockHandlers.blobbasefee(frame),
+                0x4b => try BlockHandlers.slotnum(frame),
+                0x51 => try MemoryHandlers.mload(frame),
+                0x52 => try MemoryHandlers.mstore(frame),
+                0x53 => try MemoryHandlers.mstore8(frame),
+                0x54 => try StorageHandlers.sload(frame),
+                0x55 => try StorageHandlers.sstore(frame),
+                0x5c => try StorageHandlers.tload(frame),
+                0x5d => try StorageHandlers.tstore(frame),
+                0x5e => try MemoryHandlers.mcopy(frame),
+                0xa0...0xa4 => try LogHandlers.log(frame, opcode),
+                0xaa, 0xb0...0xb5 => try FrameHandlers.exec(frame, opcode),
+                0xe6 => try StackHandlers.dupn(frame),
+                0xe7 => try StackHandlers.swapn(frame),
+                0xe8 => try StackHandlers.exchange(frame),
+                0xf0 => try SystemHandlers.create(frame),
+                0xf1 => try SystemHandlers.call(frame),
+                0xf2 => try SystemHandlers.callcode(frame),
+                0xf3 => try ControlFlowHandlers.ret(frame),
+                0xf4 => try SystemHandlers.delegatecall(frame),
+                0xf5 => try SystemHandlers.create2(frame),
+                0xfa => try SystemHandlers.staticcall(frame),
+                0xfd => try ControlFlowHandlers.revert(frame),
+                0xff => try SystemHandlers.selfdestruct(frame),
+                else => return error.InvalidOpcode,
+            }
+        }
+
         /// Get the handler module name for an opcode (for debugging/introspection)
         ///
         /// Returns the name of the handler module responsible for this opcode,

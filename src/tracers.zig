@@ -8,6 +8,8 @@ const primitives = @import("voltaire");
 const precompiles = @import("precompiles");
 const insp = @import("inspector.zig");
 const opcode_mod = @import("opcode.zig");
+const storage_mod = @import("storage.zig");
+const u256_math = @import("u256_math.zig");
 
 const Address = primitives.Address;
 const Hardfork = primitives.Hardfork;
@@ -45,7 +47,7 @@ fn hook(comptime T: type, comptime Event: type, comptime method: anytype) *const
 
 fn writeHex(json: *Stringify, bytes: []const u8) !void {
     try json.beginWriteRaw();
-    try json.writer.print("\"0x{x}\"", .{bytes});
+    try writeJsonHex(json.writer, bytes);
     json.endWriteRaw();
 }
 
@@ -76,6 +78,7 @@ fn writeQuantityField(json: *Stringify, field: []const u8, value: anytype) !void
 /// Writes `text` as a JSON string. Escapes quotes, backslashes and control
 /// characters; replaces invalid UTF-8 with U+FFFD so output is always valid.
 pub fn writeJsonString(writer: *std.Io.Writer, text: []const u8) !void {
+    const hex_digits = "0123456789abcdef";
     try writer.writeByte('"');
     var i: usize = 0;
     while (i < text.len) {
@@ -89,7 +92,9 @@ pub fn writeJsonString(writer: *std.Io.Writer, text: []const u8) !void {
                 '\t' => try writer.writeAll("\\t"),
                 0x08 => try writer.writeAll("\\b"),
                 0x0c => try writer.writeAll("\\f"),
-                0x00...0x07, 0x0b, 0x0e...0x1f => try writer.print("\\u{x:0>4}", .{byte}),
+                0x00...0x07, 0x0b, 0x0e...0x1f => try writer.writeAll(&.{
+                    '\\', 'u', '0', '0', hex_digits[byte >> 4], hex_digits[byte & 0x0f],
+                }),
                 else => try writer.writeByte(byte),
             }
             i += 1;
@@ -107,8 +112,42 @@ pub fn writeJsonString(writer: *std.Io.Writer, text: []const u8) !void {
     try writer.writeByte('"');
 }
 
-fn writeJsonHex(writer: *std.Io.Writer, bytes: []const u8) !void {
-    try writer.print("\"0x{x}\"", .{bytes});
+pub fn writeJsonHex(writer: *std.Io.Writer, bytes: []const u8) !void {
+    const hex_digits = "0123456789abcdef";
+    try writer.writeAll("\"0x");
+    for (bytes) |b| {
+        try writer.writeAll(&.{ hex_digits[b >> 4], hex_digits[b & 0x0f] });
+    }
+    try writer.writeByte('"');
+}
+
+pub fn writeJsonHexUint(writer: *std.Io.Writer, value: u256) !void {
+    const hex_digits = "0123456789abcdef";
+    var buf: [68]u8 = undefined;
+    buf[0] = '"';
+    buf[1] = '0';
+    buf[2] = 'x';
+    if (value == 0) {
+        buf[3] = '0';
+        buf[4] = '"';
+        try writer.writeAll(buf[0..5]);
+        return;
+    }
+    var digits: [64]u8 = undefined;
+    var count: usize = 0;
+    var v = value;
+    while (v != 0) : (v >>= 4) {
+        digits[count] = hex_digits[@as(usize, @intCast(v & 0xf))];
+        count += 1;
+    }
+    var idx: usize = 3;
+    while (count > 0) {
+        count -= 1;
+        buf[idx] = digits[count];
+        idx += 1;
+    }
+    buf[idx] = '"';
+    try writer.writeAll(buf[0 .. idx + 1]);
 }
 
 /// Streaming JSON object writer with no nesting limit. Callers write nested
@@ -145,13 +184,13 @@ const JsonObject = struct {
 
     fn quantity(self: *JsonObject, name: []const u8, value: anytype) !void {
         try self.key(name);
-        try self.writer.print("\"0x{x}\"", .{value});
+        try writeJsonHexUint(self.writer, @as(u256, value));
     }
 };
 
 fn wordBytes(value: u256) [32]u8 {
     var out: [32]u8 = undefined;
-    std.mem.writeInt(u256, &out, value, .big);
+    u256_math.writeBe(&out, value);
     return out;
 }
 
@@ -375,7 +414,7 @@ pub const CallTracer = struct {
     /// descendants are omitted, matching Geth's `clearFailedLogs`.
     /// Written directly rather than with `std.json.Stringify`, whose nesting
     /// limit (256) is below the EVM's 1024-frame call depth.
-    pub fn writeGethJson(self: *const CallTracer, writer: *std.Io.Writer) !void {
+    pub noinline fn writeGethJson(self: *const CallTracer, writer: *std.Io.Writer) !void {
         if (self.err) |e| return e;
         if (self.root_frame) |frame| {
             try self.writeGethFrame(writer, frame, false);
@@ -1088,19 +1127,23 @@ pub const AccessListInspector = struct {
     target: ?Address = null,
     coinbase: ?Address = null,
     hardfork: ?Hardfork = null,
-    addresses: std.AutoArrayHashMapUnmanaged(Address, void) = .{},
-    slots: std.AutoArrayHashMapUnmanaged(SlotKey, void) = .{},
+    addresses: storage_mod.AddressMapUnmanaged(void) = .{},
+    slots: storage_mod.SlotMap,
     /// Contracts created in this transaction; Geth never lists them.
-    created: std.AutoArrayHashMapUnmanaged(Address, void) = .{},
+    created: storage_mod.AddressMapUnmanaged(void) = .{},
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator, options: Options) AccessListInspector {
-        return .{ .allocator = allocator, .options = options };
+        return .{
+            .allocator = allocator,
+            .options = options,
+            .slots = storage_mod.SlotMap.init(allocator),
+        };
     }
 
     pub fn deinit(self: *AccessListInspector) void {
         self.addresses.deinit(self.allocator);
-        self.slots.deinit(self.allocator);
+        self.slots.deinit();
         self.created.deinit(self.allocator);
         self.* = undefined;
     }
@@ -1137,7 +1180,7 @@ pub const AccessListInspector = struct {
 
     fn access(self: *AccessListInspector, event: insp.AccessEvent) !void {
         if (event.slot) |slot| {
-            try self.slots.put(self.allocator, .{ .address = event.address.bytes, .slot = wordBytes(slot) }, {});
+            try self.slots.put(.{ .address = event.address.bytes, .slot = slot }, 0);
         } else {
             try self.addresses.put(self.allocator, event.address, {});
         }
@@ -1151,7 +1194,7 @@ pub const AccessListInspector = struct {
         return self.created.contains(address);
     }
 
-    fn slotLessThan(_: void, a: SlotKey, b: SlotKey) bool {
+    fn slotLessThan(a: SlotKey, b: SlotKey) bool {
         return switch (std.mem.order(u8, &a.address, &b.address)) {
             .lt => true,
             .gt => false,
@@ -1159,23 +1202,57 @@ pub const AccessListInspector = struct {
         };
     }
 
+    fn sortShell(comptime T: type, items: []T, comptime lessThan: fn (T, T) bool) void {
+        var gap = items.len / 2;
+        while (gap > 0) : (gap /= 2) {
+            var i = gap;
+            while (i < items.len) : (i += 1) {
+                const cur = items[i];
+                var j = i;
+                while (j >= gap and lessThan(cur, items[j - gap])) : (j -= gap) {
+                    items[j] = items[j - gap];
+                }
+                items[j] = cur;
+            }
+        }
+    }
+
+    fn addressLess(a: Address, b: Address) bool {
+        return addressLessThan({}, a, b);
+    }
+
     /// Sorted entries. Excluded accounts appear only when they have storage keys.
     /// Free with `freeAccessListEntries`.
     pub fn toOwnedEntries(self: *const AccessListInspector, allocator: Allocator) ![]AccessListEntry {
         if (self.err) |e| return e;
-        const slots = try allocator.dupe(SlotKey, self.slots.keys());
+        var slots = try allocator.alloc(SlotKey, self.slots.count());
         defer allocator.free(slots);
-        std.mem.sortUnstable(SlotKey, slots, {}, slotLessThan);
+        {
+            var it = self.slots.keyIterator();
+            var idx: usize = 0;
+            while (it.next()) |key| : (idx += 1) {
+                slots[idx] = .{ .address = key.address, .slot = wordBytes(key.slot) };
+            }
+        }
+        sortShell(SlotKey, slots, slotLessThan);
 
-        var addresses: std.AutoArrayHashMapUnmanaged(Address, void) = .{};
+        var addresses: storage_mod.AddressMapUnmanaged(void) = .{};
         defer addresses.deinit(allocator);
-        for (self.addresses.keys()) |address| {
-            if (!self.isExcluded(address)) try addresses.put(allocator, address, {});
+        {
+            var it = self.addresses.keyIterator();
+            while (it.next()) |address| {
+                if (!self.isExcluded(address.*)) try addresses.put(allocator, address.*, {});
+            }
         }
         for (slots) |slot| try addresses.put(allocator, .{ .bytes = slot.address }, {});
-        const sorted = try allocator.dupe(Address, addresses.keys());
+        var sorted = try allocator.alloc(Address, addresses.count());
         defer allocator.free(sorted);
-        std.mem.sortUnstable(Address, sorted, {}, addressLessThan);
+        {
+            var it = addresses.keyIterator();
+            var idx: usize = 0;
+            while (it.next()) |address| : (idx += 1) sorted[idx] = address.*;
+        }
+        sortShell(Address, sorted, addressLess);
 
         var entries: std.ArrayList(AccessListEntry) = .{};
         errdefer {
@@ -1195,21 +1272,22 @@ pub const AccessListInspector = struct {
     }
 
     /// EIP-2930 JSON: `[{"address": ..., "storageKeys": [...]}]`.
-    pub fn writeJson(self: *const AccessListInspector, writer: *std.Io.Writer) !void {
+    pub noinline fn writeJson(self: *const AccessListInspector, writer: *std.Io.Writer) !void {
         const entries = try self.toOwnedEntries(self.allocator);
         defer freeAccessListEntries(self.allocator, entries);
-        var json: Stringify = .{ .writer = writer };
-        try json.beginArray();
-        for (entries) |entry| {
-            try json.beginObject();
-            try writeAddressField(&json, "address", entry.address);
-            try json.objectField("storageKeys");
-            try json.beginArray();
-            for (entry.storage_keys) |key| try writeHex(&json, &key);
-            try json.endArray();
-            try json.endObject();
+        try writer.writeByte('[');
+        for (entries, 0..) |entry, i| {
+            if (i > 0) try writer.writeByte(',');
+            try writer.writeAll("{\"address\":");
+            try writeJsonHex(writer, &entry.address.bytes);
+            try writer.writeAll(",\"storageKeys\":[");
+            for (entry.storage_keys, 0..) |key, j| {
+                if (j > 0) try writer.writeByte(',');
+                try writeJsonHex(writer, &key);
+            }
+            try writer.writeAll("]}");
         }
-        try json.endArray();
+        try writer.writeByte(']');
     }
 };
 

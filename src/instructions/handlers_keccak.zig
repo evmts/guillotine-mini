@@ -3,6 +3,7 @@ const std = @import("std");
 const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
+const keccak_fast = @import("../keccak_fast.zig");
 
 /// Helper function to calculate word count (needed for gas calculation)
 inline fn wordCount(bytes: u64) u64 {
@@ -45,11 +46,9 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                 try frame.expandMemory(r.end);
                 // Zero-copy slice directly from contiguous EVM memory
                 const data = try frame.readMemorySlice(r.offset, r.len);
-                const hash_bytes = primitives.Hash.keccak256(data);
-                try frame.pushStack(std.mem.readInt(u256, &hash_bytes, .big));
+                try frame.pushStack(keccak_fast.keccak256Word(data));
             } else {
-                const empty_keccak: u256 = 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470;
-                try frame.pushStack(empty_keccak);
+                try frame.pushStack(keccak_fast.EMPTY_HASH_WORD);
             }
             frame.pc += 1;
         }

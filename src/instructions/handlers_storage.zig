@@ -46,7 +46,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             }
         }
         /// SLOAD opcode (0x54) - Load word from storage
-        pub fn sload(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn sload(frame: *FrameType) FrameType.EvmError!void {
             const evm = frame.getEvm();
             try ensureTopSlotLoaded(frame, evm, 1);
             const key = try frame.popStack();
@@ -63,7 +63,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// EIP-8038 / EIP-8037 Amsterdam SSTORE metering and refund logic.
-        fn sstoreAmsterdam(
+        noinline fn sstoreAmsterdam(
             frame: *FrameType,
             evm: anytype,
             key: u256,
@@ -109,7 +109,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// SSTORE opcode (0x55) - Save word to storage
-        pub fn sstore(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn sstore(frame: *FrameType) FrameType.EvmError!void {
             const evm = frame.getEvm();
 
             // EIP-214: SSTORE cannot modify state in static call context
@@ -117,140 +117,65 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
 
             if (frame.stack.items.len < 2) return error.StackUnderflow;
 
+            const is_istanbul = evm.hardfork.isAtLeast(.ISTANBUL);
             // EIP-2200 (Istanbul+): SSTORE requires more than GAS_CALL_STIPEND (2300) gas.
-            // Checked before any async slot request: the halt needs no storage data.
-            // An exceptional halt burns all remaining gas.
-            // EIP-8037: checks regular gas_remaining only (excludes state_gas_reservoir).
-            if (evm.hardfork.isAtLeast(.ISTANBUL)) {
-                if (frame.gas_remaining <= GasConstants.SstoreSentryGas) {
-                    // Charging one gas past the stipend records the attempted cost for
-                    // tracers and zeroes the remaining gas.
-                    if (config.charge_gas) return frame.consumeGas(GasConstants.SstoreSentryGas + 1);
-                    frame.gas_remaining = 0;
-                    return error.OutOfGas;
-                }
+            if (is_istanbul and frame.gas_remaining <= GasConstants.SstoreSentryGas) {
+                if (config.charge_gas) return frame.consumeGas(GasConstants.SstoreSentryGas + 1);
+                frame.gas_remaining = 0;
+                return error.OutOfGas;
             }
 
             try ensureTopSlotLoaded(frame, evm, 2);
 
             const key = try frame.popStack();
             const value = try frame.popStack();
-
-            // Get current value for gas calculation
             const current_value = try evm.storage.get(frame.address, key);
 
             if (hardfork_hooks.supportsAmsterdam(evm.hardfork)) {
                 return sstoreAmsterdam(frame, evm, key, value, current_value);
             }
 
-            // Calculate gas cost based on hardfork
-            const gas_cost = if (evm.hardfork.isAtLeast(.ISTANBUL)) blk: {
-                // EIP-2200 (Istanbul+): Complex storage gas metering with dirty tracking
-                const original_value = evm.storage.get_original(frame.address, key);
-
-                // EIP-2929 (Berlin+): Check if storage slot is cold and warm it
-                const access_cost = try evm.accessStorageSlot(frame.address, key);
-                const is_cold = access_cost == GasConstants.ColdSloadCost;
-
-                // Use EIP-2200/EIP-3529 logic with hardfork-aware gas costs
-                const is_berlin_or_later = evm.hardfork.isAtLeast(.BERLIN);
-                const is_istanbul_or_later = evm.hardfork.isAtLeast(.ISTANBUL);
-                break :blk GasConstants.sstoreGasCostWithHardfork(
+            const is_berlin = evm.hardfork.isAtLeast(.BERLIN);
+            const original_value = if (is_istanbul) evm.storage.get_original(frame.address, key) else 0;
+            const access_cost = try evm.accessStorageSlot(frame.address, key);
+            const gas_cost = if (is_istanbul)
+                GasConstants.sstoreGasCostWithHardfork(
                     current_value,
                     original_value,
                     value,
-                    is_cold,
-                    is_berlin_or_later,
-                    is_istanbul_or_later,
-                );
-            } else blk: {
-                _ = try evm.accessStorageSlot(frame.address, key);
-                // Pre-Istanbul (Constantinople, Petersburg): Simple storage gas rules
-                // If setting zero to non-zero: 20,000 gas
-                // Otherwise: 5,000 gas
-                break :blk if (current_value == 0 and value != 0)
-                    GasConstants.SstoreSetGas // 20,000
-                else
-                    GasConstants.SstoreResetGas; // 5,000
-            };
+                    access_cost == GasConstants.ColdSloadCost,
+                    is_berlin,
+                    true,
+                )
+            else if (current_value == 0 and value != 0)
+                GasConstants.SstoreSetGas
+            else
+                GasConstants.SstoreResetGas;
 
             try charge(frame, gas_cost);
 
-            // Refund logic (hardfork-dependent)
-            if (evm.hardfork.isAtLeast(.ISTANBUL) and evm.hardfork.isBefore(.LONDON)) {
-                // EIP-2200 (Istanbul-London): Complex net gas metering refund logic
-                const original_value = evm.storage.get_original(frame.address, key);
-
+            if (is_istanbul) {
                 if (current_value != value) {
-                    // Case 1: Clearing storage for the first time in the transaction
+                    const clear_refund: u64 = if (evm.hardfork.isAtLeast(.LONDON))
+                        GasConstants.SstoreRefundGas // 4,800 (EIP-3529)
+                    else
+                        15000; // EIP-2200
                     if (original_value != 0 and current_value != 0 and value == 0) {
-                        evm.add_refund(15000); // GAS_STORAGE_CLEAR_REFUND
+                        evm.add_refund(clear_refund);
                     }
-
-                    // Case 2: Reversing a previous clear (was cleared earlier, now non-zero)
                     if (original_value != 0 and current_value == 0) {
-                        // Subtract the refund that was given earlier
-                        subRefund(evm, 15000);
+                        subRefund(evm, clear_refund);
                     }
-
-                    // Case 3: Restoring to original value. The refunded amount differs between
-                    // Istanbul (GAS_SLOAD=800) and Berlin (EIP-2929: warm=100, cold=2100).
                     if (original_value == value) {
-                        if (original_value == 0) {
-                            // Originally empty, SET earlier (20000), now restored to 0.
-                            if (evm.hardfork.isAtLeast(.BERLIN)) {
-                                evm.add_refund(20000 - 100); // GAS_STORAGE_SET - GAS_WARM_ACCESS = 19900
-                            } else {
-                                evm.add_refund(20000 - 800); // GAS_STORAGE_SET - GAS_SLOAD = 19200 (Istanbul)
-                            }
-                        } else {
-                            // Originally non-empty, UPDATED earlier (5000), now restored.
-                            if (evm.hardfork.isAtLeast(.BERLIN)) {
-                                evm.add_refund(5000 - 2100 - 100); // UPDATE - COLD_SLOAD - WARM = 2800
-                            } else {
-                                evm.add_refund(5000 - 800); // GAS_STORAGE_UPDATE - GAS_SLOAD = 4200 (Istanbul)
-                            }
-                        }
+                        const restore_refund: u64 = if (original_value == 0)
+                            (if (is_berlin) 19900 else 19200)
+                        else
+                            (if (is_berlin) 2800 else 4200);
+                        evm.add_refund(restore_refund);
                     }
                 }
-            } else if (evm.hardfork.isAtLeast(.LONDON)) {
-                // EIP-3529 (London+): Refund logic matching Python cancun/vm/instructions/storage.py lines 106-124
-                // IMPORTANT: All three refund cases are independent checks (not else-if), matching Python
-                const original_value = evm.storage.get_original(frame.address, key);
-
-                // Refund Counter Calculation (only when value changes)
-                if (current_value != value) {
-                    // Case 1: Clearing storage for the first time in the transaction (line 107-109)
-                    if (original_value != 0 and current_value != 0 and value == 0) {
-                        evm.add_refund(GasConstants.SstoreRefundGas); // 4,800 (GAS_STORAGE_CLEAR_REFUND)
-                    }
-
-                    // Case 2: Reversing a previous clear (line 111-113)
-                    // This is a separate independent check, not else-if
-                    if (original_value != 0 and current_value == 0) {
-                        // Subtract the refund that was given earlier
-                        subRefund(evm, GasConstants.SstoreRefundGas);
-                    }
-
-                    // Case 3: Restoring to original value (line 115-124)
-                    // This is also a separate independent check, not else-if
-                    if (original_value == value) {
-                        if (original_value == 0) {
-                            // Slot was originally empty and was SET earlier (cost 20000)
-                            // Now restored to 0, refund: 20000 - 100 = 19900
-                            evm.add_refund(GasConstants.SstoreSetGas - GasConstants.WarmStorageReadCost);
-                        } else {
-                            // Slot was originally non-empty and was UPDATED earlier
-                            // Now restored to original, refund: 5000 - 2100 - 100 = 2800
-                            evm.add_refund(GasConstants.SstoreResetGas - GasConstants.ColdSloadCost - GasConstants.WarmStorageReadCost);
-                        }
-                    }
-                }
-            } else {
-                // Pre-Istanbul (Frontier-Constantinople-Petersburg): Simple clear refund
-                if (current_value != 0 and value == 0) {
-                    evm.add_refund(15000); // GAS_STORAGE_CLEAR_REFUND
-                }
+            } else if (current_value != 0 and value == 0) {
+                evm.add_refund(15000);
             }
 
             try evm.storage.set(frame.address, key, value);

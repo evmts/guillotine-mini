@@ -10,27 +10,20 @@ const AccessList = primitives.AccessList.AccessList;
 const gas_constants = primitives.GasConstants;
 const Allocator = std.mem.Allocator;
 const evm_mod = @import("evm.zig");
+const storage_mod = @import("storage.zig");
 const hardfork_hooks = @import("hardfork_hooks.zig");
-
-/// Context for hashing StorageKey in hash maps
-const StorageKeyContext = struct {
-    pub fn hash(_: @This(), key: StorageKey) u32 {
-        var hasher = std.hash.Wyhash.init(0);
-        key.hash(&hasher);
-        return @truncate(hasher.final());
-    }
-    pub fn eql(_: @This(), a: StorageKey, b: StorageKey, _: usize) bool {
-        return StorageKey.eql(a, b);
-    }
-};
+const u256_math = @import("u256_math.zig");
 
 /// Manages warm/cold access state for EIP-2929.
-/// Both maps are insertion-ordered `ArrayHashMap`s so nested-call snapshots are
-/// O(1) zero-allocation length checkpoints and reverts simply pop newly warmed entries.
+/// Reuses `AutoHashMap(Address, void)` and `storage.SlotMap` paired with linear
+/// insertion journals so nested-call snapshots are O(1) zero-allocation length
+/// checkpoints without instantiating duplicate `ArrayHashMap` types.
 pub const AccessListManager = struct {
     allocator: Allocator,
-    warm_addresses: std.AutoArrayHashMap(Address, void),
-    warm_storage_slots: std.ArrayHashMap(StorageKey, void, StorageKeyContext, false),
+    warm_addresses: storage_mod.AddressMap(void),
+    warm_storage_slots: storage_mod.SlotMap,
+    addr_journal: std.ArrayList(Address) = .empty,
+    slot_journal: std.ArrayList(StorageKey) = .empty,
     /// When set (Berlin+), active precompiles for this hardfork are implicitly warm in O(1)
     /// without inserting ~20 addresses into `warm_addresses` on every transaction.
     precompile_hardfork: ?primitives.Hardfork = null,
@@ -39,8 +32,10 @@ pub const AccessListManager = struct {
     pub fn init(allocator: Allocator) AccessListManager {
         return .{
             .allocator = allocator,
-            .warm_addresses = std.AutoArrayHashMap(Address, void).init(allocator),
-            .warm_storage_slots = std.ArrayHashMap(StorageKey, void, StorageKeyContext, false).init(allocator),
+            .warm_addresses = storage_mod.AddressMap(void).init(allocator),
+            .warm_storage_slots = storage_mod.SlotMap.init(allocator),
+            .addr_journal = .empty,
+            .slot_journal = .empty,
             .precompile_hardfork = null,
         };
     }
@@ -49,6 +44,8 @@ pub const AccessListManager = struct {
     pub fn deinit(self: *AccessListManager) void {
         self.warm_addresses.deinit();
         self.warm_storage_slots.deinit();
+        self.addr_journal.deinit(self.allocator);
+        self.slot_journal.deinit(self.allocator);
     }
 
     /// O(1) check whether `addr` is an implicitly-warm active precompile.
@@ -62,6 +59,29 @@ pub const AccessListManager = struct {
         return evm_mod.isPrecompileAddress(addr, hf);
     }
 
+    /// Mark `addr` warm (with rollback journal). Returns true if already warm.
+    pub inline fn warmAddress(self: *AccessListManager, addr: Address) !bool {
+        const entry = try self.warm_addresses.getOrPut(addr);
+        if (entry.found_existing) return true;
+        self.addr_journal.append(self.allocator, addr) catch |err| {
+            _ = self.warm_addresses.remove(addr);
+            return err;
+        };
+        return false;
+    }
+
+    /// Mark storage `key` warm (with rollback journal). Returns true if already warm.
+    pub inline fn warmStorageSlot(self: *AccessListManager, key: StorageKey) !bool {
+        const entry = try self.warm_storage_slots.getOrPut(key);
+        if (entry.found_existing) return true;
+        entry.value_ptr.* = 0;
+        self.slot_journal.append(self.allocator, key) catch |err| {
+            _ = self.warm_storage_slots.remove(key);
+            return err;
+        };
+        return false;
+    }
+
     /// Access an address and return gas cost (Berlin..Osaka: warm=100, cold=2600;
     /// Amsterdam EIP-8038: warm=100, cold=3000).
     pub fn access_address(self: *AccessListManager, addr: Address) !u64 {
@@ -70,8 +90,7 @@ pub const AccessListManager = struct {
         else
             &hardfork_hooks.GasSchedule.prague;
         if (self.isPrecompileWarm(addr)) return schedule.warm_access;
-        const entry = try self.warm_addresses.getOrPut(addr);
-        return if (entry.found_existing)
+        return if (try self.warmAddress(addr))
             schedule.warm_access
         else
             schedule.cold_account_access;
@@ -85,8 +104,7 @@ pub const AccessListManager = struct {
         else
             &hardfork_hooks.GasSchedule.prague;
         const key = StorageKey{ .address = addr.bytes, .slot = slot };
-        const entry = try self.warm_storage_slots.getOrPut(key);
-        return if (entry.found_existing)
+        return if (try self.warmStorageSlot(key))
             schedule.warm_access
         else
             schedule.cold_storage_access;
@@ -96,14 +114,14 @@ pub const AccessListManager = struct {
     pub fn pre_warm_addresses(self: *AccessListManager, addresses: []const Address) !void {
         for (addresses) |addr| {
             if (self.isPrecompileWarm(addr)) continue;
-            _ = try self.warm_addresses.getOrPut(addr);
+            _ = try self.warmAddress(addr);
         }
     }
 
     /// Pre-warm multiple storage slots (marks them as already accessed)
     pub fn pre_warm_storage_slots(self: *AccessListManager, slots: []const StorageKey) !void {
         for (slots) |slot| {
-            _ = try self.warm_storage_slots.getOrPut(slot);
+            _ = try self.warmStorageSlot(slot);
         }
     }
 
@@ -112,14 +130,14 @@ pub const AccessListManager = struct {
         for (access_list) |entry| {
             // Pre-warm address
             if (!self.isPrecompileWarm(entry.address)) {
-                _ = try self.warm_addresses.getOrPut(entry.address);
+                _ = try self.warmAddress(entry.address);
             }
 
             // Pre-warm storage keys (convert Hash to u256)
             for (entry.storage_keys) |key_hash| {
-                const slot = std.mem.readInt(u256, &key_hash, .big);
+                const slot = u256_math.readBe(&key_hash);
                 const key = StorageKey{ .address = entry.address.bytes, .slot = slot };
-                _ = try self.warm_storage_slots.getOrPut(key);
+                _ = try self.warmStorageSlot(key);
             }
         }
     }
@@ -146,6 +164,8 @@ pub const AccessListManager = struct {
     pub fn clear(self: *AccessListManager) void {
         self.warm_addresses.clearRetainingCapacity();
         self.warm_storage_slots.clearRetainingCapacity();
+        self.addr_journal.clearRetainingCapacity();
+        self.slot_journal.clearRetainingCapacity();
         self.precompile_hardfork = null;
     }
 
@@ -153,18 +173,18 @@ pub const AccessListManager = struct {
     /// Warm sets only grow during a call frame and are truncated back on revert.
     pub fn snapshot(self: *const AccessListManager) !AccessListSnapshot {
         return .{
-            .addresses_len = self.warm_addresses.count(),
-            .slots_len = self.warm_storage_slots.count(),
+            .addresses_len = self.addr_journal.items.len,
+            .slots_len = self.slot_journal.items.len,
         };
     }
 
     /// Restore from snapshot in O(k) time with zero allocations (k = newly warmed entries).
     pub fn restore(self: *AccessListManager, snap: AccessListSnapshot) !void {
-        while (self.warm_addresses.count() > snap.addresses_len) {
-            _ = self.warm_addresses.pop();
+        while (self.addr_journal.items.len > snap.addresses_len) {
+            _ = self.warm_addresses.remove(self.addr_journal.pop().?);
         }
-        while (self.warm_storage_slots.count() > snap.slots_len) {
-            _ = self.warm_storage_slots.pop();
+        while (self.slot_journal.items.len > snap.slots_len) {
+            _ = self.warm_storage_slots.remove(self.slot_journal.pop().?);
         }
     }
 };

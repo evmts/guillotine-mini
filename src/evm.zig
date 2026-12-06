@@ -25,6 +25,8 @@ const AccessListManager = access_list_manager_mod.AccessListManager;
 const AccessListSnapshot = access_list_manager_mod.AccessListSnapshot;
 const hardfork_hooks = @import("hardfork_hooks.zig");
 const OomLatch = @import("oom_latch.zig").OomLatch;
+const keccak_fast = @import("keccak_fast.zig");
+const u256_math = @import("u256_math.zig");
 
 pub const BalRecorder = hardfork_hooks.block_access_list.BalRecorder;
 pub const BlockAccessIndex = hardfork_hooks.block_access_list.BlockAccessIndex;
@@ -114,7 +116,9 @@ pub fn executePrecompile(
     // EIP-4844 point evaluation (0x0a) so direct native library callers work out
     // of the box without embedding the ~850 KiB trusted setup table into WASM.
     if (comptime !@import("builtin").target.cpu.arch.isWasm() and
-        @hasDecl(precompiles, "point_evaluation") and @hasDecl(crypto, "kzg_setup"))
+        @hasDecl(precompiles, "point_evaluation") and
+        !@hasDecl(precompiles, "kzg_builtin_setup") and
+        @hasDecl(crypto, "kzg_setup"))
     {
         if (hardfork.isAtLeast(.CANCUN) and address.bytes[19] == 0x0a and
             std.mem.allEqual(u8, address.bytes[0..19], 0) and !crypto.kzg_setup.isInitialized())
@@ -206,8 +210,8 @@ pub fn Evm(comptime config: EvmConfig) type {
     return struct {
         const Self = @This();
 
-        const AddressSet = std.AutoHashMap(primitives.Address, void);
-        const SlotMap = std.AutoHashMap(StorageKey, u256);
+        const AddressSet = storage_mod.AddressMap(void);
+        const SlotMap = storage_mod.SlotMap;
 
         /// EVM stack depth limit: a message at depth 1024 cannot call or create.
         pub const stack_depth_limit: usize = config.max_call_depth;
@@ -237,23 +241,15 @@ pub fn Evm(comptime config: EvmConfig) type {
 
         /// Revert point for one message (top-level call, nested call or create).
         ///
-        /// Storage is captured through `original_storage`: every slot written this transaction
-        /// has an entry there, so the snapshot costs O(slots written), not O(state). Balances,
-        /// nonces and code are copy-on-write through the `*_snapshot_stack` lists, which hold
-        /// pointers into this struct, so a live checkpoint must not move.
+        /// O(1) zero-allocation snapshot: state mutations append pre-images to
+        /// `storage.undo_log` while any checkpoint is open, and `revertToCheckpoint`
+        /// unwinds the journal back to `undo_len`.
         pub const Checkpoint = struct {
             refund: i64,
             logs_len: usize,
             touched_len: usize,
             access_list: AccessListSnapshot,
-            original_storage: SlotMap,
-            storage: SlotMap,
-            transient: SlotMap,
-            selfdestructed: AddressSet,
-            created: AddressSet,
-            balances: std.AutoHashMap(primitives.Address, u256),
-            nonces: std.AutoHashMap(primitives.Address, u64),
-            code: std.AutoHashMap(primitives.Address, []const u8),
+            undo_len: usize,
             bal_snapshot: ?BalRecorder.Snapshot = null,
         };
 
@@ -277,22 +273,22 @@ pub fn Evm(comptime config: EvmConfig) type {
         frames: std.ArrayList(FrameType),
         storage: Storage,
         // Explicitly seeded slots are also the baseline for injector-backed transactions.
-        storage_prestate: std.AutoHashMap(StorageKey, u256),
-        created_accounts: std.AutoHashMap(primitives.Address, void),
-        selfdestructed_accounts: std.AutoHashMap(primitives.Address, void), // EIP-6780: Track accounts marked for deletion
-        touched_accounts: std.AutoHashMap(primitives.Address, void), // EIP-161 (Spurious Dragon+): touched accounts, deleted at transaction end if empty
-        balances: std.AutoHashMap(primitives.Address, u256),
-        nonces: std.AutoHashMap(primitives.Address, u64),
-        code: std.AutoHashMap(primitives.Address, []const u8),
+        storage_prestate: SlotMap,
+        created_accounts: storage_mod.AddressMap(void),
+        selfdestructed_accounts: storage_mod.AddressMap(void), // EIP-6780: Track accounts marked for deletion
+        touched_accounts: storage_mod.AddressMap(void), // EIP-161 (Spurious Dragon+): touched accounts, deleted at transaction end if empty
+        balances: storage_mod.AddressMap(u256),
+        nonces: storage_mod.AddressMap(u64),
+        code: storage_mod.AddressMap([]const u8),
         access_list_manager: AccessListManager,
         /// Signed refund counter (EELS `refund_counter`). It may go negative mid-transaction;
         /// read the committed value through `get_effective_refund()`.
         gas_refund: i64,
-        // Stack of balance snapshots for nested calls (for SELFDESTRUCT revert handling)
-        // Each call pushes a snapshot, and on revert we restore from that snapshot
-        balance_snapshot_stack: std.ArrayList(*std.AutoHashMap(primitives.Address, u256)),
-        nonce_snapshot_stack: std.ArrayList(*std.AutoHashMap(primitives.Address, u64)),
-        code_snapshot_stack: std.ArrayList(*std.AutoHashMap(primitives.Address, []const u8)),
+        /// Pooled child-frame stack/memory buffers reused across nested CALL/CREATE frames.
+        reusable_stacks: [16]std.ArrayList(u256) = undefined,
+        reusable_stacks_len: u8 = 0,
+        reusable_mems: [16]std.ArrayList(u8) = undefined,
+        reusable_mems_len: u8 = 0,
         hardfork: Hardfork = Hardfork.DEFAULT,
         fork_transition: ?primitives.ForkTransition = null,
         origin: primitives.Address,
@@ -352,7 +348,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         async_restart_request: AsyncDataRequest = .none,
         /// Account fields the host supplied during the async transaction in flight
         /// (transaction-arena backed). Fetched fields are dropped when it ends.
-        async_known: std.AutoHashMap(AsyncKnownKey, void),
+        async_known: std.ArrayList(AsyncKnownKey),
         /// Code installed at the call target for one call, synchronous or async (see
         /// `installCallCodeView` and `installAsyncCodeView`).
         async_code_view: ?AsyncCodeView = null,
@@ -376,6 +372,9 @@ pub fn Evm(comptime config: EvmConfig) type {
         state_gas_used: u64 = 0,
         /// EIP-7928 (Amsterdam+): optional revert-aware Block-Level Access List recorder.
         bal_recorder: ?*BalRecorder = null,
+        /// When true, `executeTransaction` rolls back its root checkpoint on success
+        /// instead of committing state (used by `simulate()`).
+        revert_after_call: bool = false,
         /// EIP-7928 (Amsterdam+): block access index stamped onto BAL state changes.
         bal_index: BlockAccessIndex = hardfork_hooks.block_access_list.transactionIndex(0),
 
@@ -400,17 +399,18 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .frames = .empty,
                 .storage = Storage.init(allocator, h, null),
                 .storage_prestate = .init(allocator),
-                .created_accounts = std.AutoHashMap(primitives.Address, void).init(allocator),
-                .selfdestructed_accounts = std.AutoHashMap(primitives.Address, void).init(allocator),
-                .touched_accounts = std.AutoHashMap(primitives.Address, void).init(allocator),
-                .balances = std.AutoHashMap(primitives.Address, u256).init(allocator),
-                .nonces = std.AutoHashMap(primitives.Address, u64).init(allocator),
-                .code = std.AutoHashMap(primitives.Address, []const u8).init(allocator),
+                .created_accounts = storage_mod.AddressMap(void).init(allocator),
+                .selfdestructed_accounts = storage_mod.AddressMap(void).init(allocator),
+                .touched_accounts = storage_mod.AddressMap(void).init(allocator),
+                .balances = storage_mod.AddressMap(u256).init(allocator),
+                .nonces = storage_mod.AddressMap(u64).init(allocator),
+                .code = storage_mod.AddressMap([]const u8).init(allocator),
                 .access_list_manager = AccessListManager.init(allocator),
                 .gas_refund = 0,
-                .balance_snapshot_stack = .empty,
-                .nonce_snapshot_stack = .empty,
-                .code_snapshot_stack = .empty,
+                .reusable_stacks = undefined,
+                .reusable_stacks_len = 0,
+                .reusable_mems = undefined,
+                .reusable_mems_len = 0,
                 .hardfork = hardfork orelse config.hardfork,
                 .fork_transition = null,
                 .block_context = block_context orelse .{
@@ -446,7 +446,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .async_active = false,
                 .async_restart_pending = false,
                 .async_restart_request = .none,
-                .async_known = std.AutoHashMap(AsyncKnownKey, void).init(allocator),
+                .async_known = .empty,
                 .async_code_view = null,
                 .logs = .empty,
             };
@@ -462,14 +462,14 @@ pub fn Evm(comptime config: EvmConfig) type {
             const tx_alloc = self.tx_arena.allocator();
             self.storage = Storage.init(arena_alloc, h, null);
             self.storage_prestate = .init(arena_alloc);
-            self.balances = std.AutoHashMap(primitives.Address, u256).init(arena_alloc);
-            self.nonces = std.AutoHashMap(primitives.Address, u64).init(arena_alloc);
-            self.code = std.AutoHashMap(primitives.Address, []const u8).init(arena_alloc);
+            self.balances = storage_mod.AddressMap(u256).init(arena_alloc);
+            self.nonces = storage_mod.AddressMap(u64).init(arena_alloc);
+            self.code = storage_mod.AddressMap([]const u8).init(arena_alloc);
             self.created_accounts = AddressSet.init(tx_alloc);
             self.selfdestructed_accounts = AddressSet.init(tx_alloc);
             self.touched_accounts = AddressSet.init(tx_alloc);
-            self.access_list_manager = AccessListManager.init(tx_alloc);
-            self.async_known = std.AutoHashMap(AsyncKnownKey, void).init(tx_alloc);
+            self.access_list_manager = AccessListManager.init(arena_alloc);
+            self.async_known = .empty;
         }
 
         pub fn freePendingStateChanges(self: *Self) void {
@@ -529,6 +529,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.async_executor = null;
             self.releaseAsyncCodeView();
             self.freePendingStateChanges();
+            for (self.reusable_stacks[0..self.reusable_stacks_len]) |*s| s.deinit(self.allocator);
+            self.reusable_stacks_len = 0;
+            for (self.reusable_mems[0..self.reusable_mems_len]) |*m| m.deinit(self.allocator);
+            self.reusable_mems_len = 0;
             self.blob_hashes_owned.deinit(self.allocator);
             self.code_cache.deinit(self.allocator);
             self.tx_arena.deinit();
@@ -589,7 +593,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             try self.initTransactionStateInternal(blob_versioned_hashes, true);
         }
 
-        fn initTransactionStateInternal(self: *Self, blob_versioned_hashes: ?[]const [32]u8, reserve_frames: bool) !void {
+        noinline fn initTransactionStateInternal(self: *Self, blob_versioned_hashes: ?[]const [32]u8, reserve_frames: bool) !void {
             // A new transaction supersedes an async one still suspended or awaiting its commit
             // acknowledgement: its uncommitted writes are rolled back and it can no longer be
             // continued. Must run before the scratch arena (which holds its checkpoint) resets.
@@ -636,6 +640,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.storage.original_storage.clearRetainingCapacity();
             self.storage.transient.clearRetainingCapacity();
             self.storage.trace_slots.clearRetainingCapacity();
+            self.storage.undo_log.clear();
             if (self.host != null or injector != null) {
                 try self.storage.storage.ensureTotalCapacity(self.storage_prestate.count());
                 self.storage.storage.clearRetainingCapacity();
@@ -649,7 +654,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.gas_refund = 0;
             self.state_gas_reservoir = 0;
             self.state_gas_used = 0;
-            self.access_list_manager = AccessListManager.init(tx_alloc);
+            self.access_list_manager.clear();
             try self.preWarmPrecompiles();
 
             // Frames live in the long-lived arena so repeated calls on a reused Evm never
@@ -668,10 +673,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.selfdestructed_accounts = AddressSet.init(tx_alloc);
             self.touched_accounts = AddressSet.init(tx_alloc);
             self.touched_journal = .empty;
-            self.balance_snapshot_stack = .empty;
-            self.nonce_snapshot_stack = .empty;
-            self.code_snapshot_stack = .empty;
-            self.async_known = std.AutoHashMap(AsyncKnownKey, void).init(tx_alloc);
+            self.async_known = .empty;
         }
 
         // ---- Async (storage injector) account lookups -------------------------------------
@@ -719,9 +721,22 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.async_restart_request = .none;
         }
 
+        fn asyncKnownContains(self: *const Self, key: AsyncKnownKey) bool {
+            for (self.async_known.items) |k| {
+                if (k.field == key.field and std.mem.eql(u8, &k.address, &key.address)) return true;
+            }
+            return false;
+        }
+
+        fn markAsyncKnown(self: *Self, key: AsyncKnownKey) !void {
+            if (!self.asyncKnownContains(key)) {
+                try self.async_known.append(self.tx_arena.allocator(), key);
+            }
+        }
+
         fn noteAccountMiss(self: *Self, comptime field: AsyncAccountField, address: primitives.Address) void {
             if (!self.async_active or self.storage.storage_injector == null) return;
-            if (self.async_known.contains(.{ .field = field, .address = address.bytes })) return;
+            if (self.asyncKnownContains(.{ .field = field, .address = address.bytes })) return;
             if (field != .balance) {
                 // An account created by this transaction has exactly the nonce and code the
                 // transaction gave it.
@@ -731,7 +746,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 // An account whose code the embedder installed (or supplied for this call) is
                 // defined locally, nonce included. Code fetched from the host does not count.
                 const code_is_local = self.code.contains(address) and
-                    !self.async_known.contains(.{ .field = .code, .address = address.bytes });
+                    !self.asyncKnownContains(.{ .field = .code, .address = address.bytes });
                 if (code_is_local) return;
             }
             self.requestAsyncRestart(switch (field) {
@@ -744,18 +759,18 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Store a host reply for an account field. Fetched values are baseline state, not
         /// transaction writes, so they bypass the revert journal.
         pub fn supplyAsyncBalance(self: *Self, address: primitives.Address, balance: u256) !void {
-            try self.async_known.put(.{ .field = .balance, .address = address.bytes }, {});
+            try self.markAsyncKnown(.{ .field = .balance, .address = address.bytes });
             try self.balances.put(address, balance);
         }
 
         pub fn supplyAsyncNonce(self: *Self, address: primitives.Address, nonce: u64) !void {
-            try self.async_known.put(.{ .field = .nonce, .address = address.bytes }, {});
+            try self.markAsyncKnown(.{ .field = .nonce, .address = address.bytes });
             if (nonce != 0) try self.nonces.put(address, nonce);
         }
 
         /// `code` is copied into the transaction arena.
         pub fn supplyAsyncCode(self: *Self, address: primitives.Address, code: []const u8) !void {
-            try self.async_known.put(.{ .field = .code, .address = address.bytes }, {});
+            try self.markAsyncKnown(.{ .field = .code, .address = address.bytes });
             if (code.len != 0) try self.code.put(address, try self.tx_arena.allocator().dupe(u8, code));
         }
 
@@ -808,8 +823,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.async_active = false;
             self.clearAsyncRestart();
             self.releaseAsyncCodeView();
-            var it = self.async_known.keyIterator();
-            while (it.next()) |key| {
+            for (self.async_known.items) |key| {
                 const address = primitives.Address{ .bytes = key.address };
                 switch (key.field) {
                     .balance => _ = self.balances.remove(address),
@@ -1012,7 +1026,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
         /// EIP-7708 (Amsterdam+): append a system Transfer log to the revert-safe tx log list.
         /// Emits nothing for zero value or self-transfers (`from == to`).
-        pub fn emitEthTransferLog(
+        pub noinline fn emitEthTransferLog(
             self: *Self,
             from: primitives.Address,
             to: primitives.Address,
@@ -1032,7 +1046,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 @branchHint(.unlikely);
                 var raw_topics: [3][32]u8 = undefined;
                 for (topics_slice, 0..) |topic, idx| {
-                    std.mem.writeInt(u256, &raw_topics[idx], topic, .big);
+                    u256_math.writeBe(&raw_topics[idx], topic);
                 }
                 sink.onLog(.{
                     .frame_id = self.activeFrameId(),
@@ -1094,7 +1108,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
             if (self.tracer) |tracer| {
                 if (tracer.willCapture() and tracer.config.tracksStorage()) {
-                    try self.storage.trace_slots.put(.{ .address = frame.address.bytes, .slot = slot }, {});
+                    try self.storage.trace_slots.put(.{ .address = frame.address.bytes, .slot = slot }, 0);
                 }
             }
             if (self.balHook()) |*hook| {
@@ -1107,34 +1121,35 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
         }
 
-        /// Set balance with copy-on-write snapshot for revert handling
-        ///
-        /// This should be called instead of direct host.setBalance() when inside a frame.
-        /// Uses copy-on-write semantics to track balance changes for proper revert handling.
-        ///
-        /// IMPORTANT: Snapshots the balance in ALL active snapshots on the stack, not just the current one.
-        /// This ensures that parent frames can restore state when they revert, even if the balance
-        /// was modified in a nested call.
-        ///
-        /// Parameters:
-        ///   - addr: The address whose balance to modify
-        ///   - new_balance: The new balance value to set
-        ///
-        /// Returns: void
-        ///
-        /// Errors:
-        ///   - OutOfMemory: If snapshot allocation fails
+        /// Record `addr` as created in this transaction (EIP-6780), journaled for revert.
+        pub fn markCreated(self: *Self, addr: primitives.Address) !void {
+            const gop = try self.created_accounts.getOrPut(addr);
+            if (!gop.found_existing and self.storage.undo_log.depth > 0) {
+                try self.storage.undo_log.push(self.storage.allocator, .{ .created_added = addr });
+            }
+        }
+
+        /// Record `addr` as marked for self-destruction (EIP-6780), journaled for revert.
+        pub fn markSelfDestructed(self: *Self, addr: primitives.Address) !void {
+            const gop = try self.selfdestructed_accounts.getOrPut(addr);
+            if (!gop.found_existing and self.storage.undo_log.depth > 0) {
+                try self.storage.undo_log.push(self.storage.allocator, .{ .selfdestructed_added = addr });
+            }
+        }
+
+        /// Set balance with journaled pre-image for revert handling.
         pub fn setBalanceWithSnapshot(self: *Self, addr: primitives.Address, new_balance: u256) !void {
-            // Snapshot in ALL active snapshots (from outermost to innermost)
-            // This ensures parent frames can restore state even if modified in nested calls
-            for (self.balance_snapshot_stack.items) |snapshot| {
-                if (!snapshot.contains(addr)) {
-                    // Snapshot the current balance before modifying
-                    const current_balance = if (self.host) |h|
-                        h.getBalance(addr)
-                    else
-                        self.balances.get(addr) orelse 0;
-                    try snapshot.put(addr, current_balance);
+            if (self.storage.undo_log.depth > 0) {
+                if (self.host) |h| {
+                    try self.storage.undo_log.push(self.storage.allocator, .{
+                        .balance = .{ .addr = addr, .prev = h.getBalance(addr) },
+                    });
+                } else if (self.balances.get(addr)) |prev| {
+                    try self.storage.undo_log.push(self.storage.allocator, .{
+                        .balance = .{ .addr = addr, .prev = prev },
+                    });
+                } else {
+                    try self.storage.undo_log.push(self.storage.allocator, .{ .balance_absent = addr });
                 }
             }
 
@@ -1165,14 +1180,14 @@ pub fn Evm(comptime config: EvmConfig) type {
         }
 
         pub fn setNonceWithSnapshot(self: *Self, addr: primitives.Address, new_nonce: u64) !void {
-            for (self.nonce_snapshot_stack.items) |snapshot| {
-                if (!snapshot.contains(addr)) {
-                    const current_nonce = if (self.host) |h|
-                        h.getNonce(addr)
-                    else
-                        self.nonces.get(addr) orelse 0;
-                    try snapshot.put(addr, current_nonce);
-                }
+            if (self.storage.undo_log.depth > 0) {
+                const current_nonce = if (self.host) |h|
+                    h.getNonce(addr)
+                else
+                    self.nonces.get(addr) orelse 0;
+                try self.storage.undo_log.push(self.storage.allocator, .{
+                    .nonce = .{ .addr = addr, .prev = current_nonce },
+                });
             }
 
             const observer = self.inspector;
@@ -1204,19 +1219,19 @@ pub fn Evm(comptime config: EvmConfig) type {
         }
 
         pub fn setCodeWithSnapshot(self: *Self, addr: primitives.Address, new_code: []const u8) !void {
-            for (self.code_snapshot_stack.items) |snapshot| {
-                if (!snapshot.contains(addr)) {
-                    // Snapshot the account's own code. Following an EIP-7702 designator here
-                    // would restore the delegate's code into the delegating account.
-                    const current_code = self.get_raw_code(addr);
-                    // A host may free its slice when the code is replaced; hostless code slices
-                    // are immutable and long-lived.
-                    const current_copy = if (current_code.len > 0 and self.host != null)
-                        try self.arena.allocator().dupe(u8, current_code)
-                    else
-                        current_code;
-                    try snapshot.put(addr, current_copy);
-                }
+            if (self.storage.undo_log.depth > 0) {
+                // Snapshot the account's own code. Following an EIP-7702 designator here
+                // would restore the delegate's code into the delegating account.
+                const current_code = self.get_raw_code(addr);
+                // A host may free its slice when the code is replaced; hostless code slices
+                // are immutable and long-lived.
+                const current_copy = if (current_code.len > 0 and self.host != null)
+                    try self.arena.allocator().dupe(u8, current_code)
+                else
+                    current_code;
+                try self.storage.undo_log.push(self.storage.allocator, .{
+                    .code = .{ .addr = addr, .prev = current_copy },
+                });
             }
 
             const bal_changed = if (comptime config.enable_bal_recorder)
@@ -1504,8 +1519,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             const rlp_data = fbs.getWritten();
 
             // Compute keccak256 hash
-            var hash: [32]u8 = undefined;
-            std.crypto.hash.sha3.Keccak256.hash(rlp_data, &hash, .{});
+            const hash = keccak_fast.keccak256(rlp_data);
 
             // Take last 20 bytes as address
             var addr: primitives.Address = undefined;
@@ -1517,8 +1531,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn computeCreate2Address(self: *Self, sender: primitives.Address, salt: u256, init_code: []const u8) !primitives.Address {
             _ = self;
             // Compute keccak256(init_code)
-            var init_code_hash: [32]u8 = undefined;
-            std.crypto.hash.sha3.Keccak256.hash(init_code, &init_code_hash, .{});
+            const init_code_hash = keccak_fast.keccak256(init_code);
 
             // Compute keccak256(0xff ++ sender ++ salt ++ init_code_hash)
             var buffer: [85]u8 = undefined; // 1 + 20 + 32 + 32
@@ -1527,13 +1540,12 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Convert salt to bytes (big-endian)
             var salt_bytes: [32]u8 = undefined;
-            std.mem.writeInt(u256, &salt_bytes, salt, .big);
+            u256_math.writeBe(&salt_bytes, salt);
             @memcpy(buffer[21..53], &salt_bytes);
 
             @memcpy(buffer[53..85], &init_code_hash);
 
-            var hash: [32]u8 = undefined;
-            std.crypto.hash.sha3.Keccak256.hash(&buffer, &hash, .{});
+            const hash = keccak_fast.keccak256(&buffer);
 
             // Take last 20 bytes as address
             var addr: primitives.Address = undefined;
@@ -1632,7 +1644,15 @@ pub fn Evm(comptime config: EvmConfig) type {
             return self.callWithBytecodeOverride(params, null);
         }
 
-        pub fn callWithBytecodeOverride(
+        /// Execute a call and roll back all state changes on exit (zero-copy simulation).
+        pub fn simulate(self: *Self, params: CallParams) CallResult {
+            const prev = self.revert_after_call;
+            self.revert_after_call = true;
+            defer self.revert_after_call = prev;
+            return self.callWithBytecodeOverride(params, null);
+        }
+
+        pub noinline fn callWithBytecodeOverride(
             self: *Self,
             params: CallParams,
             bytecode: ?[]const u8,
@@ -1793,7 +1813,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 };
                 result.refund_counter = self.get_effective_refund();
                 result.created_address = created.address;
-                self.commitTransaction();
+                if (self.revert_after_call) self.revertBestEffort(&create_cp) else self.commitTransaction();
                 return result;
             }
 
@@ -1832,7 +1852,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             return result;
         }
 
-        fn executeTopMessage(self: *Self, params: CallParams, resolved: ResolvedCode, observed: ?ObservedFrame, execution_address: Address) CallResult {
+        noinline fn executeTopMessage(self: *Self, params: CallParams, resolved: ResolvedCode, observed: ?ObservedFrame, execution_address: Address) CallResult {
             const result_alloc = self.result_allocator orelse self.arena.allocator();
             const bytecode = resolved.code;
             const address = params.get_to().?;
@@ -1884,10 +1904,10 @@ pub fn Evm(comptime config: EvmConfig) type {
                         self.logs.items,
                     ) catch |err| return self.failAndRevertWithError(&cp, err);
                     result.refund_counter = self.get_effective_refund();
-                    self.commitTransaction();
+                    if (self.revert_after_call) self.revertBestEffort(&cp) else self.commitTransaction();
                     return result;
                 }
-                self.commitTransaction();
+                if (self.revert_after_call) self.revertBestEffort(&cp) else self.commitTransaction();
                 return CallResult{
                     .success = true,
                     .gas_left = gas_left,
@@ -1958,14 +1978,14 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return self.failAndRevertWithError(&cp, err);
             };
             result.refund_counter = self.get_effective_refund();
-            self.commitTransaction();
+            if (self.revert_after_call) self.revertBestEffort(&cp) else self.commitTransaction();
             return result;
         }
 
         /// End-of-transaction effects that apply only when the transaction succeeded:
         /// delete self-destructed accounts (EIP-6780) and touched empty accounts (EIP-161),
         /// then let the injector cache follow the committed storage writes. Never fails.
-        pub fn commitTransaction(self: *Self) void {
+        pub noinline fn commitTransaction(self: *Self) void {
             self.cleanup_selfdestructed_accounts_end_of_tx();
             self.cleanup_touched_empty_accounts_end_of_tx();
             self.storage.commitInjectorWrites();
@@ -1976,6 +1996,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn finishTransaction(self: *Self) void {
             self.access_list_manager.clear();
             self.storage.clear_transient();
+            self.storage.undo_log.clear();
             self.logs.clearRetainingCapacity();
             self.frames.clearRetainingCapacity();
             self.code_cache.reclaimEvicted(self.allocator);
@@ -2001,12 +2022,12 @@ pub fn Evm(comptime config: EvmConfig) type {
             gas: u64,
             is_standard: bool,
         ) PrecompileOutcome {
-            const root_c = @import("root_c.zig");
+            const js_callbacks = @import("js_callbacks.zig");
             var output_len: usize = 0;
             var output_ptr: [*]u8 = undefined;
             var js_gas_used: u64 = 0;
 
-            if (root_c.tryCallJsPrecompileHandler(
+            if (js_callbacks.tryCallJsPrecompileHandler(
                 &address.bytes,
                 input.ptr,
                 input.len,
@@ -2210,14 +2231,6 @@ pub fn Evm(comptime config: EvmConfig) type {
             _ = self.nonces.fetchRemove(addr);
         }
 
-        fn currentStorageValue(self: *Self, key: StorageKey) u256 {
-            if (self.storage.storage_injector != null) {
-                if (self.storage.storage.get(key)) |value| return value;
-            }
-            if (self.host) |h| return h.getStorage(primitives.Address{ .bytes = key.address }, key.slot);
-            return self.storage.storage.get(key) orelse 0;
-        }
-
         fn writeStorageRaw(self: *Self, key: StorageKey, value: u256) !void {
             if (self.host) |h| h.setStorage(primitives.Address{ .bytes = key.address }, key.slot, value);
             if (self.storage.storage_injector != null) {
@@ -2234,98 +2247,38 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
         }
 
-        /// Open a revert point. `cp` must stay at a fixed address until `releaseCheckpoint`.
-        pub fn takeCheckpoint(self: *Self, cp: *Checkpoint) !void {
-            const alloc = self.allocator;
-            const tx_alloc = self.tx_arena.allocator();
-
-            var access_list = try self.access_list_manager.snapshot();
-            errdefer access_list.deinit();
-
-            // Current value of every slot written so far in this transaction.
-            var storage_values = SlotMap.init(alloc);
-            errdefer storage_values.deinit();
-            if (self.storage.original_storage.count() > 0) {
-                var written_it = self.storage.original_storage.keyIterator();
-                while (written_it.next()) |key| {
-                    try storage_values.put(key.*, self.currentStorageValue(key.*));
-                }
-            }
-
-            var original_storage = if (self.storage.original_storage.count() > 0)
-                try self.storage.original_storage.cloneWithAllocator(alloc)
-            else
-                SlotMap.init(alloc);
-            errdefer original_storage.deinit();
-            var transient = if (self.storage.transient.count() > 0)
-                try self.storage.transient.cloneWithAllocator(alloc)
-            else
-                SlotMap.init(alloc);
-            errdefer transient.deinit();
-            var selfdestructed = if (self.selfdestructed_accounts.count() > 0)
-                try self.selfdestructed_accounts.cloneWithAllocator(alloc)
-            else
-                std.AutoHashMap(primitives.Address, void).init(alloc);
-            errdefer selfdestructed.deinit();
-            var created = if (self.created_accounts.count() > 0)
-                try self.created_accounts.cloneWithAllocator(alloc)
-            else
-                std.AutoHashMap(primitives.Address, void).init(alloc);
-            errdefer created.deinit();
-
+        /// Open an O(1) zero-allocation revert point. Checkpoints nest strictly.
+        pub noinline fn takeCheckpoint(self: *Self, cp: *Checkpoint) !void {
             cp.* = .{
                 .refund = self.gas_refund,
                 .logs_len = self.logs.items.len,
                 .touched_len = self.touched_journal.items.len,
-                .access_list = access_list,
-                .original_storage = original_storage,
-                .storage = storage_values,
-                .transient = transient,
-                .selfdestructed = selfdestructed,
-                .created = created,
-                .balances = std.AutoHashMap(primitives.Address, u256).init(alloc),
-                .nonces = std.AutoHashMap(primitives.Address, u64).init(alloc),
-                .code = std.AutoHashMap(primitives.Address, []const u8).init(alloc),
+                .access_list = try self.access_list_manager.snapshot(),
+                .undo_len = self.storage.undo_log.entries.items.len,
                 .bal_snapshot = if (comptime config.enable_bal_recorder)
                     (if (self.bal_recorder) |rec| rec.snapshot() else null)
                 else
                     null,
             };
-            errdefer {
-                cp.balances.deinit();
-                cp.nonces.deinit();
-                cp.code.deinit();
-            }
-
-            // Register the copy-on-write maps so nested writes record their pre-images here.
-            try self.balance_snapshot_stack.append(tx_alloc, &cp.balances);
-            errdefer _ = self.balance_snapshot_stack.pop();
-            try self.nonce_snapshot_stack.append(tx_alloc, &cp.nonces);
-            errdefer _ = self.nonce_snapshot_stack.pop();
-            try self.code_snapshot_stack.append(tx_alloc, &cp.code);
+            self.storage.undo_log.depth += 1;
         }
 
         /// Close a revert point (after commit or revert). Checkpoints nest strictly.
         pub fn releaseCheckpoint(self: *Self, cp: *Checkpoint) void {
-            _ = self.code_snapshot_stack.pop();
-            _ = self.nonce_snapshot_stack.pop();
-            _ = self.balance_snapshot_stack.pop();
-            cp.code.deinit();
-            cp.nonces.deinit();
-            cp.balances.deinit();
-            cp.created.deinit();
-            cp.selfdestructed.deinit();
-            cp.transient.deinit();
-            cp.storage.deinit();
-            cp.original_storage.deinit();
             cp.access_list.deinit();
+            if (self.storage.undo_log.depth > 0) {
+                self.storage.undo_log.depth -= 1;
+                if (self.storage.undo_log.depth == 0) {
+                    self.storage.undo_log.entries.clearRetainingCapacity();
+                }
+            }
         }
 
         /// Restore every piece of mutable state to what it was at `takeCheckpoint`:
         /// refund counter, logs, touched accounts, warm sets, storage, original storage,
         /// transient storage, self-destructed and created sets, balances, nonces and code.
         /// Per EELS `incorporate_child_on_error`, nothing of a failed message survives.
-        pub fn revertToCheckpoint(self: *Self, cp: *const Checkpoint) !void {
+        pub noinline fn revertToCheckpoint(self: *Self, cp: *const Checkpoint) !void {
             self.gas_refund = cp.refund;
             self.logs.shrinkRetainingCapacity(cp.logs_len);
 
@@ -2345,53 +2298,24 @@ pub fn Evm(comptime config: EvmConfig) type {
             // Warm addresses and slots (EIP-2929) propagate to the parent only on success.
             try self.access_list_manager.restore(cp.access_list);
 
-            // Storage. Slots first written after the checkpoint go back to their original
-            // value; slots written before it go back to the value captured at the checkpoint.
-            var written_it = self.storage.original_storage.iterator();
-            while (written_it.next()) |entry| {
-                const key = entry.key_ptr.*;
-                try self.writeStorageRaw(key, cp.storage.get(key) orelse entry.value_ptr.*);
-            }
-            // Drop original-value entries added after the checkpoint, so later SSTOREs price
-            // against the right original.
-            self.storage.original_storage.clearRetainingCapacity();
-            var original_it = cp.original_storage.iterator();
-            while (original_it.next()) |entry| {
-                try self.storage.original_storage.put(entry.key_ptr.*, entry.value_ptr.*);
-            }
-
-            // Transient storage (EIP-1153)
-            self.storage.clear_transient();
-            var transient_it = cp.transient.iterator();
-            while (transient_it.next()) |entry| {
-                try self.storage.transient.put(entry.key_ptr.*, entry.value_ptr.*);
-            }
-
-            // SELFDESTRUCT marks (EIP-6780) and same-transaction creation marks
-            self.selfdestructed_accounts.clearRetainingCapacity();
-            var selfdestruct_it = cp.selfdestructed.keyIterator();
-            while (selfdestruct_it.next()) |addr| {
-                try self.selfdestructed_accounts.put(addr.*, {});
-            }
-            self.created_accounts.clearRetainingCapacity();
-            var created_it = cp.created.keyIterator();
-            while (created_it.next()) |addr| {
-                try self.created_accounts.put(addr.*, {});
-            }
-
-            // Balances, nonces and code: write the recorded pre-images back, bypassing the
-            // journal (enclosing checkpoints already hold their own pre-images).
-            var balance_it = cp.balances.iterator();
-            while (balance_it.next()) |entry| {
-                try self.writeBalanceRaw(entry.key_ptr.*, entry.value_ptr.*);
-            }
-            var nonce_it = cp.nonces.iterator();
-            while (nonce_it.next()) |entry| {
-                try self.writeNonceRaw(entry.key_ptr.*, entry.value_ptr.*);
-            }
-            var code_it = cp.code.iterator();
-            while (code_it.next()) |entry| {
-                try self.writeCodeRaw(entry.key_ptr.*, entry.value_ptr.*, false);
+            // Unwind linear undo log in reverse order.
+            const entries = &self.storage.undo_log.entries;
+            while (entries.items.len > cp.undo_len) {
+                switch (entries.pop().?) {
+                    .storage => |e| try self.writeStorageRaw(e.key, e.prev),
+                    .original_added => |key| _ = self.storage.original_storage.remove(key),
+                    .transient => |e| if (e.prev == 0) {
+                        _ = self.storage.transient.remove(e.key);
+                    } else {
+                        try self.storage.transient.put(e.key, e.prev);
+                    },
+                    .balance => |e| try self.writeBalanceRaw(e.addr, e.prev),
+                    .balance_absent => |addr| _ = self.balances.remove(addr),
+                    .nonce => |e| try self.writeNonceRaw(e.addr, e.prev),
+                    .code => |e| try self.writeCodeRaw(e.addr, e.prev, false),
+                    .created_added => |addr| _ = self.created_accounts.remove(addr),
+                    .selfdestructed_added => |addr| _ = self.selfdestructed_accounts.remove(addr),
+                }
             }
 
             // EIP-7928: roll back BAL state mutations while preserving address accesses and
@@ -2400,6 +2324,65 @@ pub fn Evm(comptime config: EvmConfig) type {
                 if (self.bal_recorder) |rec| {
                     if (cp.bal_snapshot) |snap| try rec.rollback(snap);
                 }
+            }
+        }
+
+        fn acquireChildFrame(
+            self: *Self,
+            bytecode_raw: []const u8,
+            gas: i64,
+            caller: Address,
+            address: Address,
+            value: u256,
+            calldata: []const u8,
+            is_static: bool,
+        ) !FrameType {
+            var stack: std.ArrayList(u256) = if (self.reusable_stacks_len > 0) blk: {
+                self.reusable_stacks_len -= 1;
+                break :blk self.reusable_stacks[self.reusable_stacks_len];
+            } else blk: {
+                var s = std.ArrayList(u256){};
+                try s.ensureTotalCapacity(self.allocator, @min(config.stack_size, 32));
+                break :blk s;
+            };
+            stack.items.len = 0;
+            var mem: std.ArrayList(u8) = if (self.reusable_mems_len > 0) blk: {
+                self.reusable_mems_len -= 1;
+                break :blk self.reusable_mems[self.reusable_mems_len];
+            } else std.ArrayList(u8){};
+            mem.items.len = 0;
+            return FrameType.initWithBuffers(
+                self.allocator,
+                stack,
+                mem,
+                bytecode_raw,
+                gas,
+                caller,
+                address,
+                value,
+                calldata,
+                @as(*anyopaque, @ptrCast(self)),
+                self.hardfork,
+                is_static,
+            );
+        }
+
+        fn releaseChildFrame(self: *Self, frame: *FrameType) void {
+            if (frame.output.len > 0) frame.allocator.free(frame.output);
+            frame.bytecode.deinit();
+            if (self.reusable_stacks_len < self.reusable_stacks.len) {
+                frame.stack.items.len = 0;
+                self.reusable_stacks[self.reusable_stacks_len] = frame.stack;
+                self.reusable_stacks_len += 1;
+            } else {
+                frame.stack.deinit(self.allocator);
+            }
+            if (self.reusable_mems_len < self.reusable_mems.len and frame.memory.capacity > 0 and frame.memory.capacity <= 2 * 1024 * 1024) {
+                frame.memory.items.len = 0;
+                self.reusable_mems[self.reusable_mems_len] = frame.memory;
+                self.reusable_mems_len += 1;
+            } else {
+                frame.memory.deinit(self.allocator);
             }
         }
 
@@ -2422,7 +2405,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Async transactions: when the callee needs data the host has not supplied, the call
         /// reports failure, `async_restart_pending` is set and all frames stop; the result is
         /// discarded and the transaction replayed (see `requestAsyncRestart`).
-        pub fn inner_call(self: *Self, params: CallParams) CallResult {
+        pub noinline fn inner_call(self: *Self, params: CallParams) CallResult {
             const address = params.get_to().?;
             const resolved = self.resolveCallCode(address);
             const parent = self.getCurrentFrame();
@@ -2517,16 +2500,13 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.frames.items[idx].state_gas_reservoir
             else
                 self.state_gas_reservoir;
-            var child_frame = FrameType.initLazy(
-                self.allocator,
+            var child_frame = self.acquireChildFrame(
                 code,
                 frame_gas,
                 execution_caller,
                 execution_address,
                 value,
                 input,
-                @as(*anyopaque, @ptrCast(self)),
-                self.hardfork,
                 is_static,
             ) catch return self.failAndRevert(&cp);
             child_frame.state_gas_reservoir = initial_reservoir;
@@ -2535,7 +2515,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.attachFrame(observed, resolved.address);
             const frame_index = self.frames.items.len - 1;
             defer {
-                self.frames.items[frame_index].deinit();
+                self.releaseChildFrame(&self.frames.items[frame_index]);
                 self.frames.shrinkRetainingCapacity(frame_index);
             }
 
@@ -2845,7 +2825,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
 
             // EIP-6780: mark as created in this transaction before running init code.
-            try self.created_accounts.put(new_address, {});
+            try self.markCreated(new_address);
             // EIP-161 (Spurious Dragon): a new contract starts at nonce 1; earlier forks at 0.
             if (self.hardfork.isAtLeast(.SPURIOUS_DRAGON)) {
                 try self.setNonceWithSnapshot(new_address, 1);
@@ -2861,16 +2841,13 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (self.async_restart_pending) return error.NeedAsyncData;
             // Gas above i64::MAX cannot be spent; cap instead of trapping on the cast.
             const frame_gas = std.math.cast(i64, start_gas) orelse std.math.maxInt(i64);
-            var init_frame = try FrameType.initLazy(
-                self.allocator,
+            var init_frame = try self.acquireChildFrame(
                 init_code,
                 frame_gas,
                 caller,
                 new_address,
                 value,
                 &[_]u8{}, // no calldata for CREATE
-                @as(*anyopaque, @ptrCast(self)),
-                self.hardfork,
                 false, // creation is never static
             );
             init_frame.state_gas_reservoir = start_reservoir;
@@ -2882,7 +2859,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             const frame_index = self.frames.items.len - 1;
             const frame_outcome = blk: {
                 defer {
-                    self.frames.items[frame_index].deinit();
+                    self.releaseChildFrame(&self.frames.items[frame_index]);
                     self.frames.shrinkRetainingCapacity(frame_index);
                 }
 

@@ -352,41 +352,11 @@ pub const Tracer = struct {
     }
 
     fn writeHexQuotedInt(writer: *std.Io.Writer, value: u256) !void {
-        const alphabet = "0123456789abcdef";
-        var buf: [68]u8 = undefined;
-        buf[0] = '"';
-        buf[1] = '0';
-        buf[2] = 'x';
-        if (value == 0) {
-            buf[3] = '0';
-            buf[4] = '"';
-            try writer.writeAll(buf[0..5]);
-            return;
-        }
-        var digits: [64]u8 = undefined;
-        var count: usize = 0;
-        var v = value;
-        while (v != 0) : (v >>= 4) {
-            digits[count] = alphabet[@as(usize, @intCast(v & 0xf))];
-            count += 1;
-        }
-        var idx: usize = 3;
-        while (count > 0) {
-            count -= 1;
-            buf[idx] = digits[count];
-            idx += 1;
-        }
-        buf[idx] = '"';
-        try writer.writeAll(buf[0 .. idx + 1]);
+        return tracers.writeJsonHexUint(writer, value);
     }
 
     fn writeHexQuotedBytes(writer: *std.Io.Writer, bytes: []const u8) !void {
-        const alphabet = "0123456789abcdef";
-        try writer.writeAll("\"0x");
-        for (bytes) |byte| {
-            try writer.writeAll(&.{ alphabet[byte >> 4], alphabet[byte & 0x0f] });
-        }
-        try writer.writeByte('"');
+        return tracers.writeJsonHex(writer, bytes);
     }
 
     fn writeDecU64(writer: *std.Io.Writer, value: u64) !void {
@@ -476,7 +446,7 @@ pub const Tracer = struct {
     }
 
     /// Writes one JSON object per line without pulling in `std.json.Stringify`.
-    pub fn writeEip3155Jsonl(self: *const Tracer, writer: *std.Io.Writer, summary: ?TraceSummary) !void {
+    pub noinline fn writeEip3155Jsonl(self: *const Tracer, writer: *std.Io.Writer, summary: ?TraceSummary) !void {
         for (self.entries.items) |entry| {
             try writeEntryJsonl(entry, writer);
         }

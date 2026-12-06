@@ -62,20 +62,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             try charge(frame, GasConstants.GasFastStep);
             const top = try frame.popStack();
             const second = try frame.peekStack(0);
-            const MIN_SIGNED = @as(u256, 1) << 255;
-            const result = if (second == 0)
-                0
-            else if (top == MIN_SIGNED and second == std.math.maxInt(u256))
-                MIN_SIGNED
-            else blk: {
-                const top_neg = (top >> 255) != 0;
-                const sec_neg = (second >> 255) != 0;
-                const abs_top = if (top_neg) 0 -% top else top;
-                const abs_sec = if (sec_neg) 0 -% second else second;
-                const q = u256_math.div(abs_top, abs_sec);
-                break :blk if (top_neg != sec_neg) 0 -% q else q;
-            };
-            frame.setStackTop(result);
+            frame.setStackTop(u256_math.sdiv(top, second));
             frame.pc += 1;
         }
 
@@ -93,20 +80,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             try charge(frame, GasConstants.GasFastStep);
             const top = try frame.popStack();
             const second = try frame.peekStack(0);
-            const MIN_SIGNED = @as(u256, 1) << 255;
-            const result = if (second == 0)
-                0
-            else if (top == MIN_SIGNED and second == std.math.maxInt(u256))
-                0
-            else blk: {
-                const top_neg = (top >> 255) != 0;
-                const sec_neg = (second >> 255) != 0;
-                const abs_top = if (top_neg) 0 -% top else top;
-                const abs_sec = if (sec_neg) 0 -% second else second;
-                const r = u256_math.mod(abs_top, abs_sec);
-                break :blk if (top_neg) 0 -% r else r;
-            };
-            frame.setStackTop(result);
+            frame.setStackTop(u256_math.smod(top, second));
             frame.pc += 1;
         }
 
@@ -131,7 +105,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// EXP opcode (0x0a) - Exponential operation
-        pub fn exp(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn exp(frame: *FrameType) FrameType.EvmError!void {
             const base = try frame.popStack();
             const exponent = try frame.peekStack(0);
 
@@ -142,23 +116,10 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             else
                 (@as(u64, 256 - @clz(exponent)) + 7) >> 3;
             // EIP-160 (Spurious Dragon) raised the EXP per-byte cost from 10 to 50.
-            const EXP_BYTE_COST: u64 = if (frame.hardfork.isAtLeast(.SPURIOUS_DRAGON)) 50 else 10;
-            const dynamic_gas = EXP_BYTE_COST * byte_len;
-            try charge(frame, GasConstants.GasSlowStep + dynamic_gas);
+            const exp_byte_cost: u64 = if (frame.hardfork.isAtLeast(.SPURIOUS_DRAGON)) 50 else 10;
+            try charge(frame, GasConstants.GasSlowStep + exp_byte_cost * byte_len);
 
-            // Compute result (wrapping on overflow)
-            var result: u256 = 1;
-            var b = base;
-            var e = exponent;
-            while (e > 0) {
-                if (e & 1 == 1) {
-                    result = result *% b;
-                }
-                b = b *% b;
-                e >>= 1;
-            }
-
-            frame.setStackTop(result);
+            frame.setStackTop(u256_math.exp(base, exponent));
             frame.pc += 1;
         }
 
@@ -167,26 +128,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             try charge(frame, GasConstants.GasFastStep);
             const byte_index = try frame.popStack();
             const value = try frame.peekStack(0);
-
-            // If byte_index >= 31, no sign extension needed
-            const result = if (byte_index >= 31) value else blk: {
-                const bit_index = @as(u8, @truncate(byte_index * 8 + 7));
-                const sign_bit = @as(u256, 1) << @as(u8, bit_index);
-                const mask = sign_bit - 1;
-
-                // Check if sign bit is set
-                const is_negative = (value & sign_bit) != 0;
-
-                if (is_negative) {
-                    // Sign extend with 1s
-                    break :blk value | ~mask;
-                } else {
-                    // Zero extend (clear upper bits)
-                    break :blk value & mask;
-                }
-            };
-
-            frame.setStackTop(result);
+            frame.setStackTop(u256_math.signextend(byte_index, value));
             frame.pc += 1;
         }
     };

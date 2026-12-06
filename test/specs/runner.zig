@@ -182,13 +182,9 @@ fn taylorExponential(factor: u256, numerator: u256, denominator: u256) u256 {
     return output / denominator;
 }
 
-/// Initialize Voltaire's embedded KZG trusted setup (idempotent and thread-safe).
-/// Required before executing the EIP-4844 point evaluation precompile (0x0a).
-pub fn initKzgTrustedSetup() !void {
-    if (!primitives.crypto.kzg_setup.isInitialized()) {
-        try primitives.crypto.kzg_setup.init();
-    }
-}
+/// No-op: EIP-4844 point evaluation (`src/precompiles/dispatch.zig`) embeds the
+/// canonical 96-byte `[\tau]_2` G2 point directly over `libblst.a` with zero setup.
+pub fn initKzgTrustedSetup() !void {}
 
 /// EIP-4844 (Cancun) and EIP-7691 (Prague, Osaka) blob base fee update fraction.
 fn blobBaseFeeUpdateFraction(hf: ?Hardfork) u256 {

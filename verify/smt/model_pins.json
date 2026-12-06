@@ -2,17 +2,17 @@
   "addmod_reduced_sum.smt2": [
     {
       "path": "src/u256_math.zig",
-      "start": "pub inline fn addmod(",
+      "start": "pub noinline fn addmod(",
       "end": "/// Exact 256x256",
-      "sha256": "e89041cf2af69c7a1f774b24cb3a903783530fdc0d07b32f119077bd4ae7d7d6"
+      "sha256": "b37115d1d499ffe7c44041acd4fe17e226e04b27af0c798fb863e3db6a21d9a9"
     }
   ],
   "blob_index.smt2": [
     {
       "path": "src/instructions/handlers_block.zig",
-      "start": "        pub fn blobhash(",
+      "start": "        pub noinline fn blobhash(",
       "end": "        /// BLOBBASEFEE opcode",
-      "sha256": "9807a952914f8c641266fd1671c053c5be040cc02de8ff41d88f0faceb64e3ce"
+      "sha256": "3f1bba733fa96bf01a77d1d9ae995471b19a6c581b28317f82557a7ea30291ea"
     }
   ],
   "byte_matches_spec.smt2": [
@@ -35,8 +35,8 @@
     {
       "path": "src/instructions/handlers_system.zig",
       "start": "            const forwarded_gas: u64 = if (evm.hardfork.isBefore(.TANGERINE_WHISTLE)) blk: {",
-      "end": "            };",
-      "sha256": "88a3f662944d982ec59e022effb07456113336fc253df73191d5b1accd498b9e"
+      "end": "            // The stipend is free to the caller.",
+      "sha256": "7612763d3e013e91179f6fc5ccca74c47e22e9666a8ac5e4767d74790bfeccd0"
     },
     {
       "path": "src/instructions/handlers_system.zig",
@@ -48,17 +48,17 @@
   "eip3529_clear_refund_potential.smt2": [
     {
       "path": "src/instructions/handlers_storage.zig",
-      "start": "            } else if (evm.hardfork.isAtLeast(.LONDON)) {",
-      "end": "                // Pre-Istanbul (Frontier-Constantinople-Petersburg): Simple clear refund",
-      "sha256": "cbaab8a3c57863890374ef33aefab551ced7fc035bd04b667683382773ef57b9"
+      "start": "                    const clear_refund: u64 = if (evm.hardfork.isAtLeast(.LONDON))",
+      "end": "            } else if (current_value != 0 and value == 0) {",
+      "sha256": "2fe7f276f105a3ce315c8736937d7d5b05ca731ed83b26767d986829fdb42b68"
     }
   ],
   "exp_byte_length.smt2": [
     {
       "path": "src/instructions/handlers_arithmetic.zig",
-      "start": "        pub fn exp(",
+      "start": "        pub noinline fn exp(",
       "end": "        /// SIGNEXTEND opcode",
-      "sha256": "8c83bbc871a9ec55ae2965869f0e2352a852495c43d395c806aeac1a57411dde"
+      "sha256": "82d2b9e3ac5d707acbdb509eff4c7982ca456b874b356506ac0bf68c302045d0"
     }
   ],
   "limb_roundtrip.smt2": [
@@ -96,9 +96,9 @@
   "mul_limb_step_no_overflow.smt2": [
     {
       "path": "src/u256_math.zig",
-      "start": "inline fn mulFull256(",
+      "start": "fn mulFull256(",
       "end": "/// Fast (a * b) % m",
-      "sha256": "f3a11887f5f29cecd97261d24c9cc36159e14bd116f04c06858a45fbdc9de8d3"
+      "sha256": "d414c38cedceb8eb34cf81eed53069453d155d40a322535f85df72c35d875769"
     }
   ],
   "opcode_mask_bijection.smt2": [
@@ -143,10 +143,10 @@
   ],
   "signextend_matches_spec.smt2": [
     {
-      "path": "src/instructions/handlers_arithmetic.zig",
-      "start": "        pub fn signextend(",
-      "end": "    };\n}",
-      "sha256": "267bc9017b7d9cfda62865b844716e658a4afdeafc7d792854f3edeb51b1abba"
+      "path": "src/u256_math.zig",
+      "start": "pub noinline fn signextend(",
+      "end": "/// EVM wrapping 256-bit exponentiation",
+      "sha256": "9fb49f28dc1eb174f8e3d4da36eab1274f06d733737874a78ceb26442eb6f959"
     }
   ],
   "stack_index.smt2": [
@@ -170,7 +170,7 @@
       "path": "src/access_list_manager.zig",
       "start": "    pub fn access_storage_slot(",
       "end": "    /// Pre-warm multiple addresses",
-      "sha256": "a661e2d1c07962b8ad9fdc7a19c5ada4120f43ca8fca07e97ad28dafadb96093"
+      "sha256": "b0758e1487d3099df5bde1fb4462d862d1b1a6948d810e0fac3c4c4d636c06f7"
     }
   ],
   "word_aligned_size_bounds.smt2": [

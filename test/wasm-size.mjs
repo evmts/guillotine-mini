@@ -5,29 +5,29 @@ import { basename } from 'node:path'
 // Raw shipped bytes, before HTTP transfer compression.
 const budgets = new Map([
   // 51 C ABI exports (incl. SVG/folded flamegraphs + revert decoder) + Frontier..Amsterdam EIPs.
-  ['guillotine_mini_core.wasm', 240_000],
-  // Includes the pinned Voltaire crypto implementation in the monolithic reactor.
-  ['guillotine_mini.wasm', 605_000],
+  ['guillotine_mini_core.wasm', 185_000],
+  // Monolithic WASI reactor with pure-Zig crypto + libblst BLS12-381 & EIP-4844 KZG.
+  ['guillotine_mini.wasm', 435_000],
   // Per-address ceilings keep the lightweight contracts independently small.
-  // Voltaire's secp256k1 recovery module ships 51,930 bytes.
-  ['precompile-01.wasm', 54_000],
+  ['precompile-01.wasm', 50_000],
   ['precompile-02.wasm', 10_000],
-  ['precompile-03.wasm', 5_000],
-  ['precompile-04.wasm', 3_200],
-  ['precompile-05.wasm', 32_000],
-  ['precompile-06.wasm', 25_000],
-  ['precompile-07.wasm', 33_000],
-  ['precompile-08.wasm', 64_000],
-  ['precompile-09.wasm', 5_000],
-  ['precompile-0a.wasm', 10_000],
-  ['precompile-0b.wasm', 102_000],
-  ['precompile-0c.wasm', 130_000],
-  ['precompile-0d.wasm', 52_000],
-  ['precompile-0e.wasm', 100_000],
-  ['precompile-0f.wasm', 33_000],
-  ['precompile-10.wasm', 19_000],
-  ['precompile-11.wasm', 23_000],
-  ['precompile-100.wasm', 43_000],
+  ['precompile-03.wasm', 4_500],
+  ['precompile-04.wasm', 3_000],
+  ['precompile-05.wasm', 27_000],
+  ['precompile-06.wasm', 24_000],
+  ['precompile-07.wasm', 32_000],
+  ['precompile-08.wasm', 56_000],
+  ['precompile-09.wasm', 4_500],
+  // Real EIP-4844 KZG point evaluation over libblst with canonical 96-byte [tau]_2.
+  ['precompile-0a.wasm', 38_000],
+  ['precompile-0b.wasm', 12_000],
+  ['precompile-0c.wasm', 26_000],
+  ['precompile-0d.wasm', 13_000],
+  ['precompile-0e.wasm', 28_000],
+  ['precompile-0f.wasm', 23_000],
+  ['precompile-10.wasm', 17_000],
+  ['precompile-11.wasm', 19_000],
+  ['precompile-100.wasm', 40_000],
 ])
 
 for (const path of process.argv.slice(2)) {

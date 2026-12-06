@@ -146,7 +146,7 @@ pub const FlamegraphCollector = struct {
         try map.put(self.allocator, owned_key, gas);
     }
 
-    fn writeU64(writer: *std.Io.Writer, value: u64) !void {
+    noinline fn writeU64(writer: *std.Io.Writer, value: u64) !void {
         var buf: [20]u8 = undefined;
         var v = value;
         var i: usize = buf.len;
@@ -340,7 +340,7 @@ pub const FlamegraphCollector = struct {
 
     /// Writes standard Brendan Gregg / `inferno` / `speedscope` collapsed-stack
     /// text format (`path1;path2;... <gas>\n`), deterministically sorted by path.
-    pub fn writeFoldedStacks(self: *const FlamegraphCollector, writer: *std.Io.Writer, include_opcodes: bool) !void {
+    pub noinline fn writeFoldedStacks(self: *const FlamegraphCollector, writer: *std.Io.Writer, include_opcodes: bool) !void {
         if (self.err) |e| return e;
         const samples = try self.sortedSamples(self.allocator, include_opcodes);
         defer self.allocator.free(samples);
@@ -407,7 +407,7 @@ pub const FlamegraphCollector = struct {
 
     /// Writes a self-contained interactive SVG flamegraph with proportional
     /// frame bars, `<title>` hover tooltips, category coloring, and XML escaping.
-    pub fn writeSvg(
+    pub noinline fn writeSvg(
         self: *const FlamegraphCollector,
         writer: *std.Io.Writer,
         title: []const u8,
@@ -461,7 +461,7 @@ pub const FlamegraphCollector = struct {
 
     /// Formats a non-negative float with two decimal places using integer math
     /// so WASM builds avoid pulling in `std.fmt.float` formatting tables.
-    fn writeFixed2(writer: *std.Io.Writer, value: f64) !void {
+    noinline fn writeFixed2(writer: *std.Io.Writer, value: f64) !void {
         const scaled: u64 = if (value <= 0.0) 0 else @intFromFloat(@round(value * 100.0));
         try writeU64(writer, scaled / 100);
         try writer.writeByte('.');
@@ -571,43 +571,30 @@ pub const FlamegraphCollector = struct {
 
     fn colorForLabel(name: []const u8, depth: usize) []const u8 {
         if (depth == 0) return "#d97706";
-        if (std.mem.startsWith(u8, name, "CALL:") or std.mem.startsWith(u8, name, "CALLCODE:")) return "#60a5fa";
-        if (std.mem.startsWith(u8, name, "STATICCALL:")) return "#38bdf8";
-        if (std.mem.startsWith(u8, name, "DELEGATECALL:")) return "#818cf8";
-        if (std.mem.startsWith(u8, name, "CREATE:") or std.mem.startsWith(u8, name, "CREATE2:")) return "#a78bfa";
-        if (std.mem.startsWith(u8, name, "PRECOMPILE:")) return "#2dd4bf";
+        const prefixes = [_]struct { []const u8, []const u8 }{
+            .{ "CALL:", "#60a5fa" },
+            .{ "CALLCODE:", "#60a5fa" },
+            .{ "STATICCALL:", "#38bdf8" },
+            .{ "DELEGATECALL:", "#818cf8" },
+            .{ "CREATE:", "#a78bfa" },
+            .{ "CREATE2:", "#a78bfa" },
+            .{ "PRECOMPILE:", "#2dd4bf" },
+            .{ "LOG", "#c084fc" },
+        };
+        for (prefixes) |p| if (std.mem.startsWith(u8, name, p[0])) return p[1];
 
-        if (std.mem.eql(u8, name, "SLOAD") or std.mem.eql(u8, name, "SSTORE") or
-            std.mem.eql(u8, name, "TLOAD") or std.mem.eql(u8, name, "TSTORE"))
-        {
-            return "#f87171";
-        }
-        if (std.mem.eql(u8, name, "MLOAD") or std.mem.eql(u8, name, "MSTORE") or
-            std.mem.eql(u8, name, "MSTORE8") or std.mem.eql(u8, name, "MCOPY") or
-            std.mem.eql(u8, name, "CALLDATACOPY") or std.mem.eql(u8, name, "CODECOPY") or
-            std.mem.eql(u8, name, "RETURNDATACOPY") or std.mem.eql(u8, name, "EXTCODECOPY"))
-        {
-            return "#fb923c";
-        }
-        if (std.mem.eql(u8, name, "KECCAK256") or std.mem.startsWith(u8, name, "LOG")) {
-            return "#c084fc";
-        }
-        if (std.mem.eql(u8, name, "CALL") or std.mem.eql(u8, name, "STATICCALL") or
-            std.mem.eql(u8, name, "DELEGATECALL") or std.mem.eql(u8, name, "CALLCODE") or
-            std.mem.eql(u8, name, "CREATE") or std.mem.eql(u8, name, "CREATE2") or
-            std.mem.eql(u8, name, "SELFDESTRUCT"))
-        {
-            return "#34d399";
-        }
-        if (std.mem.eql(u8, name, "REVERT") or std.mem.eql(u8, name, "INVALID")) {
-            return "#ef4444";
-        }
-        if (std.mem.eql(u8, name, "JUMP") or std.mem.eql(u8, name, "JUMPI") or
-            std.mem.eql(u8, name, "JUMPDEST") or std.mem.eql(u8, name, "RETURN") or
-            std.mem.eql(u8, name, "STOP"))
-        {
-            return "#4ade80";
-        }
+        const exacts = [_]struct { []const u8, []const u8 }{
+            .{ "SLOAD", "#f87171" },        .{ "SSTORE", "#f87171" },         .{ "TLOAD", "#f87171" },
+            .{ "TSTORE", "#f87171" },       .{ "MLOAD", "#fb923c" },          .{ "MSTORE", "#fb923c" },
+            .{ "MSTORE8", "#fb923c" },      .{ "MCOPY", "#fb923c" },          .{ "CALLDATACOPY", "#fb923c" },
+            .{ "CODECOPY", "#fb923c" },     .{ "RETURNDATACOPY", "#fb923c" }, .{ "EXTCODECOPY", "#fb923c" },
+            .{ "KECCAK256", "#c084fc" },    .{ "CALL", "#34d399" },           .{ "STATICCALL", "#34d399" },
+            .{ "DELEGATECALL", "#34d399" }, .{ "CALLCODE", "#34d399" },       .{ "CREATE", "#34d399" },
+            .{ "CREATE2", "#34d399" },      .{ "SELFDESTRUCT", "#34d399" },   .{ "REVERT", "#ef4444" },
+            .{ "INVALID", "#ef4444" },      .{ "JUMP", "#4ade80" },           .{ "JUMPI", "#4ade80" },
+            .{ "JUMPDEST", "#4ade80" },     .{ "RETURN", "#4ade80" },         .{ "STOP", "#4ade80" },
+        };
+        for (exacts) |e| if (std.mem.eql(u8, name, e[0])) return e[1];
         return "#fbbf24";
     }
 };

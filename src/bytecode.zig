@@ -2,6 +2,7 @@
 /// This module provides abstractions for working with EVM bytecode,
 /// including jump destination analysis and bytecode traversal.
 const std = @import("std");
+const u256_math = @import("u256_math.zig");
 
 /// Represents analyzed bytecode with pre-validated jump destinations stored in a packed bitset.
 /// Contracts up to 512 bytes use inline storage with zero heap allocations.
@@ -110,11 +111,11 @@ pub const Bytecode = struct {
                 8 => std.mem.readInt(u64, self.code[start..][0..8], .big),
                 16 => std.mem.readInt(u128, self.code[start..][0..16], .big),
                 20 => std.mem.readInt(u160, self.code[start..][0..20], .big),
-                32 => std.mem.readInt(u256, self.code[start..][0..32], .big),
+                32 => u256_math.readBe(self.code[start..][0..32]),
                 else => blk: {
                     var buf: [32]u8 = [_]u8{0} ** 32;
                     @memcpy(buf[32 - n .. 32], self.code[start .. start + n]);
-                    break :blk std.mem.readInt(u256, &buf, .big);
+                    break :blk u256_math.readBe(&buf);
                 },
             };
         }
@@ -126,7 +127,7 @@ pub const Bytecode = struct {
             const copy_len = @min(avail, n);
             @memcpy(buf[32 - n .. 32 - n + copy_len], self.code[start .. start + copy_len]);
         }
-        return std.mem.readInt(u256, &buf, .big);
+        return u256_math.readBe(&buf);
     }
 };
 

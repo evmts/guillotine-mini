@@ -32,7 +32,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// MLOAD opcode (0x51) - Load word from memory
-        pub fn mload(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn mload(frame: *FrameType) FrameType.EvmError!void {
             const offset = try frame.popStack();
             // An offset past the u32 memory model is an exceptional halt (OutOfGas, gas burned).
             const range = (try frame.memoryRange(offset, 32)).?;
@@ -45,7 +45,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// MSTORE opcode (0x52) - Save word to memory
-        pub fn mstore(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn mstore(frame: *FrameType) FrameType.EvmError!void {
             const offset = try frame.popStack();
             const value = try frame.popStack();
             const range = (try frame.memoryRange(offset, 32)).?;
@@ -56,7 +56,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// MSTORE8 opcode (0x53) - Save byte to memory
-        pub fn mstore8(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn mstore8(frame: *FrameType) FrameType.EvmError!void {
             const offset = try frame.popStack();
             const value = try frame.popStack();
             const range = (try frame.memoryRange(offset, 1)).?;
@@ -75,7 +75,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         }
 
         /// MCOPY opcode (0x5e) - Copy memory (EIP-5656, Cancun+)
-        pub fn mcopy(frame: *FrameType) FrameType.EvmError!void {
+        pub noinline fn mcopy(frame: *FrameType) FrameType.EvmError!void {
             const evm = frame.getEvm();
             // EIP-5656: MCOPY was introduced in Cancun hardfork
             if (evm.hardfork.isBefore(.CANCUN)) return error.InvalidOpcode;

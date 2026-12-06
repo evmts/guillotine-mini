@@ -3,6 +3,8 @@
 const std = @import("std");
 const primitives = @import("voltaire");
 const Address = primitives.Address.Address;
+const storage_mod = @import("storage.zig");
+const StorageKey = storage_mod.StorageKey;
 
 /// Simple LRU cache.
 ///
@@ -11,6 +13,13 @@ const Address = primitives.Address.Address;
 /// `clear` and `deinit`. A slice returned by `get` is borrowed and stays valid
 /// only until the next mutation of the cache.
 pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) type {
+    const MapType = if (K == StorageKey)
+        storage_mod.SlotMap
+    else if (K == Address)
+        storage_mod.AddressMap(u64)
+    else
+        std.AutoHashMap(K, u64);
+    const StoredPtr = if (K == StorageKey) u256 else u64;
     return struct {
         const Self = @This();
 
@@ -24,7 +33,7 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
             next: ?*Node,
         };
 
-        map: std.AutoHashMap(K, *Node),
+        map: MapType,
         head: ?*Node,
         tail: ?*Node,
         allocator: std.mem.Allocator,
@@ -34,9 +43,17 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
         hits: u64,
         misses: u64,
 
+        inline fn encodeNode(node: *Node) StoredPtr {
+            return @as(StoredPtr, @intFromPtr(node));
+        }
+
+        inline fn decodeNode(raw: StoredPtr) *Node {
+            return @ptrFromInt(@as(usize, @intCast(raw)));
+        }
+
         pub fn init(allocator: std.mem.Allocator) !Self {
             return Self{
-                .map = std.AutoHashMap(K, *Node).init(allocator),
+                .map = MapType.init(allocator),
                 .head = null,
                 .tail = null,
                 .allocator = allocator,
@@ -52,12 +69,13 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
         }
 
         pub fn peek(self: *const Self, key: K) ?V {
-            const node = self.map.get(key) orelse return null;
-            return node.value;
+            const raw = self.map.get(key) orelse return null;
+            return decodeNode(raw).value;
         }
 
         pub fn get(self: *Self, key: K) ?V {
-            if (self.map.get(key)) |node| {
+            if (self.map.get(key)) |raw| {
+                const node = decodeNode(raw);
                 self.hits += 1;
                 self.moveToFront(node);
                 return node.value;
@@ -72,7 +90,8 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
             errdefer self.freeValue(stored);
 
             // Update existing entry
-            if (self.map.get(key)) |node| {
+            if (self.map.get(key)) |raw| {
+                const node = decodeNode(raw);
                 self.freeValue(node.value);
                 node.value = stored;
                 self.moveToFront(node);
@@ -96,7 +115,7 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
             self.head = node;
             if (self.tail == null) self.tail = node;
 
-            self.map.putAssumeCapacity(key, node);
+            self.map.putAssumeCapacity(key, encodeNode(node));
             self.size += 1;
         }
 
@@ -168,10 +187,6 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
     };
 }
 
-// Import StorageKey from evm.zig to avoid duplication
-const evm_module = @import("evm.zig");
-const StorageKey = evm_module.StorageKey;
-
 /// Writer that discards its input and counts the bytes. Sizes a buffer for
 /// `StorageInjector.writeChanges` without allocating.
 pub const CountingWriter = struct {
@@ -220,11 +235,19 @@ fn writeAddressHex(writer: anytype, bytes: []const u8) !void {
 }
 
 fn writeHexQuantity(writer: anytype, value: u256) !void {
-    var word: [32]u8 = undefined;
-    std.mem.writeInt(u256, &word, value, .big);
-    const hex = std.fmt.bytesToHex(word, .lower);
-    const digits = std.mem.trimStart(u8, &hex, "0");
-    try writer.writeAll(if (digits.len == 0) "0" else digits);
+    if (value == 0) {
+        try writer.writeAll("0");
+        return;
+    }
+    const alphabet = "0123456789abcdef";
+    var buf: [64]u8 = undefined;
+    var i: usize = buf.len;
+    var v = value;
+    while (v != 0) : (v >>= 4) {
+        i -= 1;
+        buf[i] = alphabet[@as(usize, @intCast(v & 0xf))];
+    }
+    try writer.writeAll(buf[i..]);
 }
 
 /// Storage Injector - manages LRU cache and dirty tracking for async storage
@@ -248,20 +271,20 @@ pub const StorageInjector = struct {
     nonce_cache: LruCache(Address, u64, 256),
 
     // Dirty tracking (for change dump)
-    dirty_storage: std.AutoHashMap(StorageKey, void),
-    dirty_balances: std.AutoHashMap(Address, void),
-    dirty_nonces: std.AutoHashMap(Address, void),
-    dirty_codes: std.AutoHashMap(Address, void),
+    dirty_storage: storage_mod.SlotMap,
+    dirty_balances: storage_mod.AddressMap(void),
+    dirty_nonces: storage_mod.AddressMap(void),
+    dirty_codes: storage_mod.AddressMap(void),
 
     // Account state the host already holds, captured at transaction start and
     // extended by continuation replies. dumpChanges() diffs the EVM account
     // maps against it, so balance/nonce/code mutations are reported even when
     // the mutating code path never called a mark*Dirty function.
     baseline_active: bool = false,
-    baseline_balances: std.AutoHashMap(Address, u256),
-    baseline_nonces: std.AutoHashMap(Address, u64),
+    baseline_balances: storage_mod.AddressMap(u256),
+    baseline_nonces: storage_mod.AddressMap(u64),
     /// Address -> content hash of the code the host holds.
-    baseline_codes: std.AutoHashMap(Address, u64),
+    baseline_codes: storage_mod.AddressMap(u64),
 
     pub fn init(allocator: std.mem.Allocator) !StorageInjector {
         return StorageInjector{
@@ -270,13 +293,13 @@ pub const StorageInjector = struct {
             .balance_cache = try LruCache(Address, u256, 256).init(allocator),
             .code_cache = try LruCache(Address, []const u8, 128).init(allocator),
             .nonce_cache = try LruCache(Address, u64, 256).init(allocator),
-            .dirty_storage = std.AutoHashMap(StorageKey, void).init(allocator),
-            .dirty_balances = std.AutoHashMap(Address, void).init(allocator),
-            .dirty_nonces = std.AutoHashMap(Address, void).init(allocator),
-            .dirty_codes = std.AutoHashMap(Address, void).init(allocator),
-            .baseline_balances = std.AutoHashMap(Address, u256).init(allocator),
-            .baseline_nonces = std.AutoHashMap(Address, u64).init(allocator),
-            .baseline_codes = std.AutoHashMap(Address, u64).init(allocator),
+            .dirty_storage = storage_mod.SlotMap.init(allocator),
+            .dirty_balances = storage_mod.AddressMap(void).init(allocator),
+            .dirty_nonces = storage_mod.AddressMap(void).init(allocator),
+            .dirty_codes = storage_mod.AddressMap(void).init(allocator),
+            .baseline_balances = storage_mod.AddressMap(u256).init(allocator),
+            .baseline_nonces = storage_mod.AddressMap(u64).init(allocator),
+            .baseline_codes = storage_mod.AddressMap(u64).init(allocator),
         };
     }
 
@@ -300,7 +323,7 @@ pub const StorageInjector = struct {
     /// `Storage.set`). The written value stays in the EVM's storage overlay.
     pub fn markStorageDirty(self: *StorageInjector, address: Address, slot: u256) !void {
         const key = StorageKey{ .address = address.bytes, .slot = slot };
-        try self.dirty_storage.put(key, {});
+        try self.dirty_storage.put(key, 0);
     }
 
     /// Fold one committed storage write into the fetch cache, so a later
@@ -991,7 +1014,7 @@ test "LruCache - failed insertion leaves map, list and size consistent" {
                     var listed: usize = 0;
                     var node = cache.head;
                     while (node) |n| : (node = n.next) {
-                        try testing.expect(cache.map.get(n.key).? == n);
+                        try testing.expect(@TypeOf(cache).decodeNode(cache.map.get(n.key).?) == n);
                         listed += 1;
                     }
                     try testing.expectEqual(cache.size, listed);

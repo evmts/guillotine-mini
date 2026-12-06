@@ -2,6 +2,7 @@
 //! duration of the callback. Mutation events include writes in reverted frames.
 const std = @import("std");
 const primitives = @import("voltaire");
+const u256_math = @import("u256_math.zig");
 const Address = primitives.Address;
 const Hardfork = primitives.Hardfork;
 
@@ -319,26 +320,63 @@ pub const Panic = struct {
 };
 
 pub const RevertDecoder = struct {
-    pub fn decode(data: []const u8) ?DecodedRevert {
+    fn isValidUtf8(bytes: []const u8) bool {
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const b = bytes[i];
+            if (b < 0x80) {
+                i += 1;
+            } else if (b >= 0xC2 and b <= 0xDF) {
+                if (i + 2 > bytes.len or (bytes[i + 1] & 0xC0) != 0x80) return false;
+                i += 2;
+            } else if (b >= 0xE0 and b <= 0xEF) {
+                if (i + 3 > bytes.len or (bytes[i + 2] & 0xC0) != 0x80) return false;
+                const b1 = bytes[i + 1];
+                if (b == 0xE0) {
+                    if (b1 < 0xA0 or b1 > 0xBF) return false;
+                } else if (b == 0xED) {
+                    if (b1 < 0x80 or b1 > 0x9F) return false;
+                } else if ((b1 & 0xC0) != 0x80) return false;
+                i += 3;
+            } else if (b >= 0xF0 and b <= 0xF4) {
+                if (i + 4 > bytes.len or (bytes[i + 2] & 0xC0) != 0x80 or (bytes[i + 3] & 0xC0) != 0x80) return false;
+                const b1 = bytes[i + 1];
+                if (b == 0xF0) {
+                    if (b1 < 0x90 or b1 > 0xBF) return false;
+                } else if (b == 0xF4) {
+                    if (b1 < 0x80 or b1 > 0x8F) return false;
+                } else if ((b1 & 0xC0) != 0x80) return false;
+                i += 4;
+            } else return false;
+        }
+        return true;
+    }
+
+    fn readUsizeWord(bytes: *const [32]u8) ?usize {
+        for (bytes[0..28]) |b| if (b != 0) return null;
+        return std.mem.readInt(u32, bytes[28..32], .big);
+    }
+
+    pub noinline fn decode(data: []const u8) ?DecodedRevert {
         if (data.len < 4) return null;
         const payload = data[4..];
         switch (std.mem.readInt(u32, data[0..4], .big)) {
             0x08c379a0 => {
                 if (payload.len < 32) return null;
-                const offset = std.math.cast(usize, std.mem.readInt(u256, payload[0..32], .big)) orelse return null;
+                const offset = readUsizeWord(payload[0..32]) orelse return null;
                 if (offset < 32 or offset % 32 != 0 or offset > payload.len - 32) return null;
-                const len = std.math.cast(usize, std.mem.readInt(u256, payload[offset..][0..32], .big)) orelse return null;
+                const len = readUsizeWord(payload[offset..][0..32]) orelse return null;
                 const contents = payload[offset + 32 ..];
                 const padded_len = std.math.add(usize, len, (32 - len % 32) % 32) catch return null;
                 if (padded_len > contents.len) return null;
                 // Solidity strings are UTF-8; anything else is not a readable reason.
-                if (!std.unicode.utf8ValidateSlice(contents[0..len])) return null;
+                if (!isValidUtf8(contents[0..len])) return null;
                 return .{ .reason = contents[0..len] };
             },
             0x4e487b71 => {
                 if (payload.len < 32) return null;
-                const code = std.mem.readInt(u256, payload[0..32], .big);
-                return .{ .panic = .{ .code = code, .description = switch (code) {
+                const code = u256_math.readBe(payload[0..32]);
+                const desc: ?[]const u8 = if (code <= 0x51) switch (@as(u8, @truncate(code))) {
                     0x00 => "generic compiler panic",
                     0x01 => "assertion failed",
                     0x11 => "arithmetic underflow or overflow",
@@ -350,7 +388,8 @@ pub const RevertDecoder = struct {
                     0x41 => "memory allocation overflow",
                     0x51 => "call to an uninitialized internal function",
                     else => null,
-                } } };
+                } else null;
+                return .{ .panic = .{ .code = code, .description = desc } };
             },
             else => return null,
         }
@@ -359,10 +398,35 @@ pub const RevertDecoder = struct {
     pub fn formatAlloc(allocator: std.mem.Allocator, data: []const u8) !?[]u8 {
         return switch (decode(data) orelse return null) {
             .reason => |reason| try allocator.dupe(u8, reason),
-            .panic => |panic| if (panic.description) |description|
-                try std.fmt.allocPrint(allocator, "panic 0x{x}: {s}", .{ panic.code, description })
-            else
-                try std.fmt.allocPrint(allocator, "panic 0x{x}", .{panic.code}),
+            .panic => |panic| blk: {
+                const hex_digits = "0123456789abcdef";
+                var hex_buf: [66]u8 = undefined;
+                hex_buf[0] = '0';
+                hex_buf[1] = 'x';
+                var len: usize = 3;
+                if (panic.code == 0) {
+                    hex_buf[2] = '0';
+                } else {
+                    var digits: [64]u8 = undefined;
+                    var count: usize = 0;
+                    var v = panic.code;
+                    while (v != 0) : (v >>= 4) {
+                        digits[count] = hex_digits[@as(usize, @intCast(v & 0xf))];
+                        count += 1;
+                    }
+                    len = 2;
+                    while (count > 0) {
+                        count -= 1;
+                        hex_buf[len] = digits[count];
+                        len += 1;
+                    }
+                }
+                const code_hex = hex_buf[0..len];
+                if (panic.description) |description| {
+                    break :blk try std.mem.concat(allocator, u8, &.{ "panic ", code_hex, ": ", description });
+                }
+                break :blk try std.mem.concat(allocator, u8, &.{ "panic ", code_hex });
+            },
         };
     }
 };

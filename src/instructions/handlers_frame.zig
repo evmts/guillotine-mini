@@ -7,6 +7,7 @@ const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
 const FrameTxState = @import("../frame_tx_state.zig").FrameTxState;
+const u256_math = @import("../u256_math.zig");
 
 pub fn Handlers(FrameType: type) type {
     return HandlersWithConfig(FrameType, .{});
@@ -61,7 +62,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                         var buf = [_]u8{0} ** 32;
                         const avail = @min(32, data.len - off);
                         @memcpy(buf[0..avail], data[off .. off + avail]);
-                        word = std.mem.readInt(u256, &buf, .big);
+                        word = u256_math.readBe(&buf);
                     }
                     try frame.pushStack(word);
                 },
@@ -71,7 +72,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                     const length = try frame.popStack();
                     var param_word: [32]u8 = undefined;
                     const src: []const u8 = if (op == 0xB2) blk: {
-                        std.mem.writeInt(u256, &param_word, frame_tx.readTxParam(a), .big);
+                        u256_math.writeBe(&param_word, frame_tx.readTxParam(a));
                         break :blk &param_word;
                     } else frame_tx.readFrameData(a);
                     const range = try frame.memoryRange(dest_offset, length);

@@ -16,6 +16,95 @@ pub const StorageSlotKey = StorageKey;
 /// Re-export AsyncDataRequest from async_executor.
 pub const AsyncDataRequest = async_executor.AsyncDataRequest;
 
+/// Fast multiply-xorshift hash context for `(Address, u256)` storage keys.
+/// Replaces 52-byte Wyhash on every SLOAD/SSTORE and checks `slot` first on equality.
+pub const FastStorageKeyContext = struct {
+    pub fn hash(_: @This(), key: StorageSlotKey) u64 {
+        const a0 = std.mem.readInt(u64, key.address[0..8], .little);
+        const a1 = std.mem.readInt(u64, key.address[8..16], .little);
+        const a2: u64 = std.mem.readInt(u32, key.address[16..20], .little);
+        const s0: u64 = @truncate(key.slot);
+        const s1: u64 = @truncate(key.slot >> 64);
+        const s2: u64 = @truncate(key.slot >> 128);
+        const s3: u64 = @truncate(key.slot >> 192);
+        var h = (a0 ^ s0) *% 0x9e3779b97f4a7c15;
+        h = (h ^ a1 ^ s1 ^ s3) *% 0xbf58476d1ce4e5b9;
+        h = (h ^ a2 ^ s2) *% 0x94d049bb133111eb;
+        return h ^ (h >> 31);
+    }
+
+    pub fn eql(_: @This(), a: StorageSlotKey, b: StorageSlotKey) bool {
+        return a.slot == b.slot and std.mem.eql(u8, &a.address, &b.address);
+    }
+};
+
+/// Hash map keyed by `(Address, u256)` using `FastStorageKeyContext`.
+pub const SlotMap = std.HashMap(StorageSlotKey, u256, FastStorageKeyContext, std.hash_map.default_max_load_percentage);
+
+/// Shared out-of-line 20-byte address hash (SplitMix64 fold) avoiding per-map Wyhash bloat.
+pub noinline fn hashAddress(addr: primitives.Address) u64 {
+    const a = std.mem.readInt(u64, addr.bytes[0..8], .little);
+    const b = std.mem.readInt(u64, addr.bytes[8..16], .little);
+    const c: u64 = std.mem.readInt(u32, addr.bytes[16..20], .little);
+    var h: u64 = (a ^ (b *% 0x9e3779b97f4a7c15)) ^ (c *% 0xbf58476d1ce4e5b9);
+    h ^= h >> 30;
+    h *%= 0xbf58476d1ce4e5b9;
+    return h ^ (h >> 27);
+}
+
+/// Shared hash context for 20-byte `Address` maps (faster and much smaller than inlined Wyhash).
+pub const FastAddressContext = struct {
+    pub fn hash(_: @This(), key: primitives.Address) u64 {
+        return hashAddress(key);
+    }
+
+    pub fn eql(_: @This(), a: primitives.Address, b: primitives.Address) bool {
+        return std.mem.eql(u8, &a.bytes, &b.bytes);
+    }
+};
+
+pub fn AddressMap(comptime V: type) type {
+    return std.HashMap(primitives.Address, V, FastAddressContext, std.hash_map.default_max_load_percentage);
+}
+
+pub fn AddressMapUnmanaged(comptime V: type) type {
+    return std.HashMapUnmanaged(primitives.Address, V, FastAddressContext, std.hash_map.default_max_load_percentage);
+}
+
+/// Single state mutation pre-image recorded for O(1) nested-call checkpoint revert.
+pub const UndoEntry = union(enum) {
+    storage: struct { key: StorageSlotKey, prev: u256 },
+    original_added: StorageSlotKey,
+    transient: struct { key: StorageSlotKey, prev: u256 },
+    balance: struct { addr: primitives.Address, prev: u256 },
+    balance_absent: primitives.Address,
+    nonce: struct { addr: primitives.Address, prev: u64 },
+    code: struct { addr: primitives.Address, prev: []const u8 },
+    created_added: primitives.Address,
+    selfdestructed_added: primitives.Address,
+};
+
+/// Linear undo journal owned by `Storage` (value field, zero self-pointers).
+/// Active whenever `depth > 0` (at least one `Evm.Checkpoint` is open).
+pub const UndoLog = struct {
+    entries: std.ArrayListUnmanaged(UndoEntry) = .empty,
+    depth: u32 = 0,
+
+    pub fn push(self: *UndoLog, allocator: std.mem.Allocator, entry: UndoEntry) !void {
+        try self.entries.append(allocator, entry);
+    }
+
+    pub fn clear(self: *UndoLog) void {
+        self.entries.clearRetainingCapacity();
+        self.depth = 0;
+    }
+
+    pub fn deinit(self: *UndoLog, allocator: std.mem.Allocator) void {
+        self.entries.deinit(allocator);
+        self.depth = 0;
+    }
+};
+
 /// Storage manager - handles all storage operations for the EVM
 ///
 /// Async (storage injector) mode:
@@ -29,13 +118,15 @@ pub const AsyncDataRequest = async_executor.AsyncDataRequest;
 ///   only for slots the overlay does not hold.
 pub const Storage = struct {
     /// Persistent storage (current transaction state)
-    storage: std.AutoHashMap(StorageSlotKey, u256),
+    storage: SlotMap,
     /// Original storage values (snapshot at transaction start)
-    original_storage: std.AutoHashMap(StorageSlotKey, u256),
+    original_storage: SlotMap,
     /// Transient storage (EIP-1153, cleared at transaction boundaries)
-    transient: std.AutoHashMap(StorageSlotKey, u256),
+    transient: SlotMap,
     /// Slots observed by the struct logger during this transaction.
-    trace_slots: std.AutoHashMap(StorageSlotKey, void),
+    trace_slots: SlotMap,
+    /// Linear undo journal for O(1) nested-call checkpoint/revert.
+    undo_log: UndoLog = .{},
     /// Host interface (optional, for external state backends)
     host: ?host.HostInterface,
     /// Storage injector for async data fetching
@@ -53,10 +144,11 @@ pub const Storage = struct {
     ///   - injector: Optional storage injector for async data fetching
     pub fn init(allocator: std.mem.Allocator, h: ?host.HostInterface, injector: ?*storage_injector.StorageInjector) Storage {
         return Storage{
-            .storage = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
-            .original_storage = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
-            .transient = std.AutoHashMap(StorageSlotKey, u256).init(allocator),
-            .trace_slots = .init(allocator),
+            .storage = SlotMap.init(allocator),
+            .original_storage = SlotMap.init(allocator),
+            .transient = SlotMap.init(allocator),
+            .trace_slots = SlotMap.init(allocator),
+            .undo_log = .{},
             .host = h,
             .storage_injector = injector,
             .async_data_request = .none,
@@ -70,6 +162,7 @@ pub const Storage = struct {
         self.original_storage.deinit();
         self.transient.deinit();
         self.trace_slots.deinit();
+        self.undo_log.deinit(self.allocator);
     }
 
     /// Clear injector cache (call at transaction start)
@@ -177,10 +270,17 @@ pub const Storage = struct {
     ///   - OutOfMemory: If tracking allocation fails
     pub fn set(self: *Storage, address: primitives.Address, slot: u256, value: u256) !void {
         const key = StorageSlotKey{ .address = address.bytes, .slot = slot };
+        const logging = self.undo_log.depth > 0;
+        const need_orig = !self.original_storage.contains(key);
+        const prev: u256 = if (need_orig or logging) (self.peek(address, slot) orelse 0) else 0;
 
-        // Track original value on first write in transaction
-        if (!self.original_storage.contains(key)) {
-            try self.original_storage.put(key, self.peek(address, slot) orelse 0);
+        // Track original value on first write in transaction.
+        if (need_orig) {
+            if (logging) try self.undo_log.entries.ensureUnusedCapacity(self.allocator, 2);
+            try self.original_storage.put(key, prev);
+            if (logging) self.undo_log.entries.appendAssumeCapacity(.{ .original_added = key });
+        } else if (logging) {
+            try self.undo_log.entries.ensureUnusedCapacity(self.allocator, 1);
         }
 
         if (self.storage_injector) |injector| {
@@ -193,11 +293,15 @@ pub const Storage = struct {
             // nothing to undo there (R3-001).
             self.storage.putAssumeCapacity(key, value);
             if (self.host) |h| h.setStorage(address, slot, value);
+            if (logging) self.undo_log.entries.appendAssumeCapacity(.{ .storage = .{ .key = key, .prev = prev } });
             return;
         }
 
         if (self.host) |h| {
             h.setStorage(address, slot, value);
+            if (logging and prev != value) {
+                self.undo_log.entries.appendAssumeCapacity(.{ .storage = .{ .key = key, .prev = prev } });
+            }
             return;
         }
 
@@ -206,6 +310,9 @@ pub const Storage = struct {
             _ = self.storage.remove(key);
         } else {
             try self.storage.put(key, value);
+        }
+        if (logging and prev != value) {
+            self.undo_log.entries.appendAssumeCapacity(.{ .storage = .{ .key = key, .prev = prev } });
         }
     }
 
@@ -232,10 +339,16 @@ pub const Storage = struct {
     /// Set transient storage value (EIP-1153). Setting to 0 deletes the slot.
     pub fn set_transient(self: *Storage, address: primitives.Address, slot: u256, value: u256) !void {
         const key = StorageSlotKey{ .address = address.bytes, .slot = slot };
+        const logging = self.undo_log.depth > 0;
+        const prev: u256 = if (logging) (self.transient.get(key) orelse 0) else 0;
+        if (logging and prev != value) try self.undo_log.entries.ensureUnusedCapacity(self.allocator, 1);
         if (value == 0) {
             _ = self.transient.remove(key);
         } else {
             try self.transient.put(key, value);
+        }
+        if (logging and prev != value) {
+            self.undo_log.entries.appendAssumeCapacity(.{ .transient = .{ .key = key, .prev = prev } });
         }
     }
 

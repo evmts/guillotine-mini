@@ -7,6 +7,7 @@
 const std = @import("std");
 const primitives = @import("voltaire");
 const Address = primitives.Address.Address;
+const u256_math = @import("u256_math.zig");
 
 pub const MAX_FRAMES: usize = 64;
 pub const MAX_VERIFY_GAS: u64 = 5_000_000;
@@ -110,7 +111,7 @@ pub const FrameTxState = struct {
             0x05 => self.max_fee_per_blob_gas,
             0x06 => @as(u256, self.frames.len),
             0x07 => @as(u256, self.current_frame_index),
-            0x08 => std.mem.readInt(u256, &self.signing_hash, .big),
+            0x08 => u256_math.readBe(&self.signing_hash),
             0x09 => (@as(u256, @intFromBool(self.payment_approved)) << 1) |
                 @as(u256, @intFromBool(self.execution_approved)),
             0x0a => @as(u256, self.claims.len),
