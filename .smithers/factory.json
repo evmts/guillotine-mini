@@ -325,7 +325,7 @@
       "summary": "Daily upstream voltaire pin drift check, WASM size budget (<= 240,000 B), Lean 0-sorry, and *.zig.md companion doc parity.",
       "featured": true,
       "kind": "ts",
-      "path": ".smithers/workflows/deps-rebuild.ts",
+      "path": ".smithers/flows/deps-rebuild/flow.ts",
       "capabilities": [
         "sandbox:job"
       ],
@@ -503,7 +503,7 @@
       "summary": "Daily repository gardening across companion docs, wiki/home parity, Lean 0-sorry, TS SDK, and Uphill checks.",
       "featured": false,
       "kind": "ts",
-      "path": ".smithers/workflows/gardening.ts",
+      "path": ".smithers/flows/gardening/flow.ts",
       "capabilities": [
         "sandbox:job"
       ],
