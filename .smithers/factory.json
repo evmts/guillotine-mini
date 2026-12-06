@@ -325,7 +325,99 @@
       "summary": "Daily upstream voltaire pin drift check, WASM size budget (<= 240,000 B), Lean 0-sorry, and *.zig.md companion doc parity.",
       "featured": true,
       "kind": "ts",
-      "path": ".smithers/flows/deps-rebuild/flow.ts",
+      "path": ".smithers/workflows/deps-rebuild.ts",
+      "capabilities": [
+        "sandbox:job"
+      ],
+      "model": null,
+      "modelInvocable": true,
+      "inputSchema": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "run": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "repo",
+            "sha",
+            "ref",
+            "event"
+          ],
+          "additionalProperties": true
+        },
+        "definitions": {}
+      },
+      "flows": []
+    },
+    {
+      "id": "microarch-audit",
+      "description": "Run CPU cache-pressure ladders, branch-prediction pairs, hot-struct layout gates, observability lint, and agent evals.",
+      "summary": "CPU cache-pressure ladders (L1/L2/L3), branch-prediction sensitivity pairs, hot-struct layout gates, observability lint, and agent evals.",
+      "featured": true,
+      "kind": "ts",
+      "path": ".smithers/flows/microarch-audit/flow.ts",
+      "capabilities": [
+        "sandbox:job"
+      ],
+      "model": null,
+      "modelInvocable": true,
+      "inputSchema": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "run": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "sha": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "repo",
+            "sha",
+            "ref",
+            "event"
+          ],
+          "additionalProperties": true
+        },
+        "definitions": {}
+      },
+      "flows": []
+    },
+    {
+      "id": "opt-loop",
+      "description": "Repeatable hypothesis -> microarch/static LLVM-MCA profile -> statistical gate optimization loop for guillotine-mini.",
+      "summary": "Repeatable hypothesis -> microarch/LLVM-MCA profile -> statistical Mann-Whitney U gate optimization loop.",
+      "featured": true,
+      "kind": "ts",
+      "path": ".smithers/flows/opt-loop/flow.ts",
       "capabilities": [
         "sandbox:job"
       ],
@@ -503,7 +595,7 @@
       "summary": "Daily repository gardening across companion docs, wiki/home parity, Lean 0-sorry, TS SDK, and Uphill checks.",
       "featured": false,
       "kind": "ts",
-      "path": ".smithers/flows/gardening/flow.ts",
+      "path": ".smithers/workflows/gardening.ts",
       "capabilities": [
         "sandbox:job"
       ],
@@ -792,6 +884,25 @@
         "on": "manual",
         "flow": "deps-rebuild",
         "title": "Run Daily voltaire pin, WASM budget, and Lean check"
+      },
+      {
+        "on": "cron",
+        "flow": "microarch-audit",
+        "title": "Daily microarchitecture cache/branch regression audit",
+        "cron": "15 5 * * *",
+        "timezone": "America/Los_Angeles",
+        "overlap": "skip",
+        "catchUp": "none"
+      },
+      {
+        "on": "manual",
+        "flow": "microarch-audit",
+        "title": "Run microarchitecture cache/branch regression audit"
+      },
+      {
+        "on": "manual",
+        "flow": "opt-loop",
+        "title": "Run guided microarch/LLVM-MCA optimization loop"
       }
     ]
   }

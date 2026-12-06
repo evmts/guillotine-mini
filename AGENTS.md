@@ -72,4 +72,21 @@ Read and maintain `.smithers/wiki/`:
 - `.smithers/wiki/Factory-and-Operations.md`
 - `.smithers/wiki/Backpressure-and-Quality.md`
 
+## 7. Agent DevX, Microarchitecture Telemetry & Evals
+
+Bootstrap the exact Zig `0.15.2` + LLVM/PMU environment and verify cache-pressure, branch-prediction, and observability gates:
+
+```sh
+bash scripts/agent-env.sh --doctor                               # Verify Zig 0.15.2, smthrs, llvm-mca, xctrace/perf
+node scripts/observability-lint.mjs --stats                      # CI concurrency, Smithers cache hygiene, docs drift
+bash scripts/agent-env.sh -- zig build test-microarch            # Hot-struct cache-line gates & PMU unit tests
+bash scripts/agent-env.sh -- zig build bench-microarch -Doptimize=ReleaseFast -- --check-invariants --json .bench-results/microarch.json
+node scripts/arch-profile.mjs static --binary ./zig-out/bin/bench_microarch --cpu apple-m3
+node scripts/arch-profile.mjs compare <base.json> <cand.json>    # Mann-Whitney U + 95% bootstrap CI
+node scripts/bench-gen.mjs --seed 1337 --count 12                # Deterministic procedural EVM stress generator
+node evals/validate-suite.mjs && node evals/runner.mjs --self-check
+```
+
+Smithers Coding Factory flows (`microarch-audit` and `opt-loop`) encode the repeatable profiling and optimization loop (`.smithers/prompts/opt-loop.md`).
+
 See `CLAUDE.md` for deep EVM debugging workflows (7-checkpoint spec-fix method, `scripts/isolate-test.ts`, Lean 4 oracle, and hardfork invariants).

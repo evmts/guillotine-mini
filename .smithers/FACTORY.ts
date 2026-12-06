@@ -106,6 +106,18 @@ export const depsRebuildFlow = S.Flow({
   summary: "Daily upstream voltaire pin drift check, WASM size budget (<= 240,000 B), Lean 0-sorry, and *.zig.md companion doc parity.",
 })
 
+export const microarchAuditFlow = S.Flow({
+  flow: "microarch-audit",
+  featured: true,
+  summary: "CPU cache-pressure ladders (L1/L2/L3), branch-prediction sensitivity pairs, hot-struct layout gates, observability lint, and agent evals.",
+})
+
+export const optLoopFlow = S.Flow({
+  flow: "opt-loop",
+  featured: true,
+  summary: "Repeatable hypothesis -> microarch/LLVM-MCA profile -> statistical Mann-Whitney U gate optimization loop.",
+})
+
 export const factory = S.Factory({
   summary: "Spec-first Zig EVM with C/WASM ABI, Lean 4 oracle, shared Smithers Cloud cache, and Lighthouse backpressure.",
   flows: [
@@ -122,6 +134,8 @@ export const factory = S.Factory({
     releaseFlow,
     gardeningFlow,
     depsRebuildFlow,
+    microarchAuditFlow,
+    optLoopFlow,
   ],
   on: {
     "issue.labeled:todo": {
@@ -170,6 +184,21 @@ export const factory = S.Factory({
       "deps-rebuild",
       { _tag: "Manual" },
       "Run Daily voltaire pin, WASM budget, and Lean check"
+    ),
+    "microarch-audit-daily": bind(
+      "microarch-audit",
+      { _tag: "Cron", cron: "15 5 * * *", timezone: "America/Los_Angeles", overlap: "skip", catchUp: "none" },
+      "Daily microarchitecture cache/branch regression audit"
+    ),
+    "microarch-audit-manual": bind(
+      "microarch-audit",
+      { _tag: "Manual" },
+      "Run microarchitecture cache/branch regression audit"
+    ),
+    "opt-loop-manual": bind(
+      "opt-loop",
+      { _tag: "Manual" },
+      "Run guided microarch/LLVM-MCA optimization loop"
     ),
   },
   github: S.Github.Policy({

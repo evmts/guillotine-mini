@@ -3,7 +3,7 @@ import { Package as srcPkg } from "./src/PACKAGE.ts"
 import { Package as tsUtilsPkg } from "./src/utils/PACKAGE.ts"
 import { Package as tsSdkPkg } from "./ts/PACKAGE.ts"
 
-const { bench_utils, bytecode_srcs, storage_srcs, frame_srcs, evm_srcs, ffi_srcs } = srcPkg
+const { bench_utils, bytecode_srcs, storage_srcs, frame_srcs, evm_srcs, ffi_srcs, microarch_srcs } = srcPkg
 const { test: tsUtilsTest } = tsUtilsPkg
 const { test: tsSdkTest } = tsSdkPkg
 
@@ -168,6 +168,31 @@ const test_wasm = S.Shell.Test({
   sandbox: "none",
 })
 
+const bench_microarch = S.Shell.Test({
+  bin: S.Host.bin("sh"),
+  tools: [S.Host.bin("zig")],
+  args: [".smithers/run-zig.sh", "build", "bench-microarch", "-Doptimize=ReleaseFast", "--", "--iterations=15", "--warmup=3", "--check-invariants"],
+  env: { BENCH_JSON_OUT: ".bench-results/microarch.json" },
+  data: [S.file("//.smithers/run-zig.sh"), build_files, microarch_srcs],
+  exclusive: true,
+  sandbox: "none",
+})
+
+const test_microarch = S.Shell.Test({
+  bin: S.Host.bin("sh"),
+  tools: [S.Host.bin("zig")],
+  args: [".smithers/run-zig.sh", "build", "test-microarch"],
+  data: [S.file("//.smithers/run-zig.sh"), build_files, microarch_srcs],
+  sandbox: "none",
+})
+
+const observability_lint = S.Shell.Test({
+  bin: S.Host.bin("node"),
+  args: ["scripts/observability-lint.mjs", "--stats"],
+  data: [S.file("scripts/observability-lint.mjs"), S.file("AGENTS.md"), S.file("PACKAGE.ts"), S.file("build.zig"), microarch_srcs, misc_files],
+  sandbox: "none",
+})
+
 const bench_summary = S.Shell.Run({
   bin: S.Host.bin("bun"),
   args: ["scripts/bench-summary.ts"],
@@ -178,6 +203,8 @@ const bench_summary = S.Shell.Run({
 const test_all = S.Suite({
   tests: [
     test_unit,
+    test_microarch,
+    observability_lint,
     test_spec_runner,
     test_trace,
     test_wasm,
@@ -199,8 +226,11 @@ export const Package = S.Package({
     bench_evm_core,
     bench_ffi,
     bench_wasm,
+    bench_microarch,
     spec_runner_srcs,
     test_unit,
+    test_microarch,
+    observability_lint,
     test_spec_runner,
     test_trace,
     test_wasm,

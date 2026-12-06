@@ -1,0 +1,5 @@
+{"id":"gm-cache-knee","category":"microarch","prompt":"Compare baseline and regressed guillotine-mini microarch JSON and diagnose L3 cache knee degradation.","checker":"checkers/cache-knee.mjs"}
+{"id":"gm-branch-penalty","category":"microarch","prompt":"Diagnose branch-prediction penalty on predictable vs chaotic EVM JUMPI microarch probes.","checker":"checkers/branch-penalty.mjs"}
+{"id":"gm-static-icache","category":"microarch","prompt":"Audit AArch64 hot-symbol disassembly for I-cache code footprint growth and stack spill regressions.","checker":"checkers/static-icache.mjs"}
+{"id":"gm-procedural-gen","category":"benchmark-gen","prompt":"Verify deterministic seeded procedural EVM stress bytecode generation across all 6 families.","checker":"checkers/procedural-gen.mjs"}
+{"id":"gm-observability-env","category":"devx","prompt":"Verify observability linter catches missing CI concurrency and agent-env resolves Zig 0.15.2.","checker":"checkers/observability-env.mjs"}

@@ -77,7 +77,11 @@ const ffi_srcs = S.Filegroup({
 })
 
 const bench_utils = S.Filegroup({
-  srcs: [S.file("bench_utils.zig")],
+  srcs: [S.file("bench_utils.zig"), S.file("pmu.zig")],
+})
+
+const microarch_srcs = S.Filegroup({
+  srcs: [S.file("pmu.zig"), S.file("bench_microarch.zig"), evm_srcs],
 })
 
 const docs_srcs = S.Filegroup({
@@ -92,6 +96,7 @@ export const Package = S.Package({
     frame_srcs,
     evm_srcs,
     ffi_srcs,
+    microarch_srcs,
     docs_srcs,
   },
 })

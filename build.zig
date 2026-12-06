@@ -281,8 +281,42 @@ pub fn build(b: *std.Build) void {
     const bench_ffi_step = b.step("bench-ffi", "Run C-FFI / WASM bridge benchmarks");
     bench_ffi_step.dependOn(&run_bench_ffi.step);
 
+    const pmu_mod = b.addModule("pmu", .{
+        .root_source_file = b.path("src/pmu.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const bench_microarch_mod = b.addModule("bench_microarch", .{
+        .root_source_file = b.path("src/bench_microarch.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "pmu", .module = pmu_mod },
+            .{ .name = "voltaire", .module = primitives_mod },
+            .{ .name = "evm", .module = mod },
+        },
+    });
+    const bench_microarch_exe = b.addExecutable(.{ .name = "bench_microarch", .root_module = bench_microarch_mod });
+    linkRustSupport(bench_microarch_exe);
+    const install_bench_microarch = b.addInstallArtifact(bench_microarch_exe, .{});
+    const run_bench_microarch = b.addRunArtifact(bench_microarch_exe);
+    if (b.args) |args| run_bench_microarch.addArgs(args);
+    b.step("bench-microarch", "Run CPU cache-pressure & branch-prediction microarch benchmarks").dependOn(&run_bench_microarch.step);
+    b.step("bench-microarch-build", "Build bench_microarch executable").dependOn(&install_bench_microarch.step);
+
+    const pmu_tests = b.addTest(.{ .name = "pmu-tests", .root_module = pmu_mod });
+    const run_pmu_tests = b.addRunArtifact(pmu_tests);
+    const microarch_tests = b.addTest(.{ .name = "microarch-tests", .root_module = bench_microarch_mod });
+    linkRustSupport(microarch_tests);
+    const run_microarch_tests = b.addRunArtifact(microarch_tests);
+    const test_microarch_step = b.step("test-microarch", "Run PMU and microarchitecture layout/invariant tests");
+    test_microarch_step.dependOn(&run_pmu_tests.step);
+    test_microarch_step.dependOn(&run_microarch_tests.step);
+
     const check_bench_evm_step = b.step("check-bench-evm", "Compile and link EVM benchmarks");
     check_bench_evm_step.dependOn(&bench_evm_core_exe.step);
+    check_bench_evm_step.dependOn(&bench_microarch_exe.step);
 
     // Aggregate Zig benchmark step
     const bench_all_step = b.step("bench", "Run all core EVM Zig benchmarks");
