@@ -16,7 +16,7 @@ fn resetFrame(frame: *FrameType) void {
 }
 
 fn benchBinaryOp(frame: *FrameType, opcode: u8, a: u256, b: u256, iters: usize) !u64 {
-    var timer = try std.time.Timer.start();
+    const timer = bench.Timer.start();
     var acc: u256 = 0;
     for (0..iters) |i| {
         frame.stack.items.len = 0;
@@ -32,7 +32,7 @@ fn benchBinaryOp(frame: *FrameType, opcode: u8, a: u256, b: u256, iters: usize) 
 }
 
 fn benchUnaryOp(frame: *FrameType, opcode: u8, a: u256, iters: usize) !u64 {
-    var timer = try std.time.Timer.start();
+    const timer = bench.Timer.start();
     var acc: u256 = 0;
     for (0..iters) |i| {
         frame.stack.items.len = 0;
@@ -46,7 +46,7 @@ fn benchUnaryOp(frame: *FrameType, opcode: u8, a: u256, iters: usize) !u64 {
     return timer.read();
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
@@ -89,7 +89,7 @@ pub fn main() !void {
     try suite.record(bench.make_result("EXP (0x0a, base=3, exp=200)", 100_000, try benchBinaryOp(&frame, 0x0a, 3, 200, 100_000)));
     {
         const iters: usize = 200_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var acc: u256 = 0;
         for (0..iters) |i| {
             frame.stack.items.len = 0;
@@ -117,7 +117,7 @@ pub fn main() !void {
 
     suite.section("Stack Opcodes");
     {
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var acc: u256 = 0;
         for (0..N) |_| {
             frame.stack.items.len = 0;
@@ -148,7 +148,7 @@ pub fn main() !void {
     {
         const mem_n: usize = 100_000;
         resetFrame(&frame);
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         for (0..mem_n) |i| {
             frame.stack.items.len = 0;
             frame.pc = 0;
@@ -207,7 +207,7 @@ pub fn main() !void {
         _ = try evm.accessStorageSlot(target, 1);
         try evm.storage.set(target, 1, 123);
 
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var acc: u256 = 0;
         for (0..s_n) |_| {
             frame.stack.items.len = 0;
@@ -285,5 +285,5 @@ pub fn main() !void {
         try suite.record(bench.make_result("LOG2 64B data (0xa2)", log_n, timer.read()));
     }
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

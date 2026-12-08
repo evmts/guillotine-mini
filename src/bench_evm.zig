@@ -188,7 +188,7 @@ fn runContract(allocator: std.mem.Allocator, code: []const u8, extra_target: ?st
                 evm.setTracer(&tracer);
             }
             defer evm.tracer = null;
-            var timer = try std.time.Timer.start();
+            const timer = bench.Timer.start();
             const res = evm.call(.{ .call = .{
                 .caller = caller,
                 .to = contract,
@@ -216,7 +216,7 @@ fn runContract(allocator: std.mem.Allocator, code: []const u8, extra_target: ?st
     return total_ns;
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
@@ -251,7 +251,7 @@ pub fn main() !void {
         rev[67] = 12;
         @memcpy(rev[68..80], "insufficient");
         const iters: usize = 500_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var sink: usize = 0;
         for (0..iters) |_| {
             if (RevertDecoder.decode(&rev)) |d| {
@@ -276,7 +276,7 @@ pub fn main() !void {
             defer evm.deinit();
             const precompile_id = makeAddr(0x04);
             const iters: usize = 20_000;
-            var timer = try std.time.Timer.start();
+            const timer = bench.Timer.start();
             var sink: usize = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = precompile_id, .input = &payload, .gas = 1_000_000 } });
@@ -296,7 +296,7 @@ pub fn main() !void {
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(&payload, &digest, .{});
             const iters: usize = 10_000;
-            var timer = try std.time.Timer.start();
+            const timer = bench.Timer.start();
             var sink: usize = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = precompile_sha, .input = &payload, .gas = 1_000_000 } });
@@ -317,7 +317,7 @@ pub fn main() !void {
             p256_addr.bytes[19] = 0x00;
             const p256_input = @as([160]u8, @splat(0x11));
             const iters: usize = 2_000;
-            var timer = try std.time.Timer.start();
+            const timer = bench.Timer.start();
             var sink: u64 = 0;
             for (0..iters) |_| {
                 const res = evm.call(.{ .staticcall = .{ .caller = caller, .to = p256_addr, .input = &p256_input, .gas = 1_000_000 } });
@@ -330,5 +330,5 @@ pub fn main() !void {
         }
     }
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

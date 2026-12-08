@@ -13,7 +13,7 @@ fn makeAddr(i: usize) Address {
     return .{ .bytes = bytes };
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
@@ -30,7 +30,7 @@ pub fn main() !void {
         defer storage.deinit();
 
         const n: usize = 100_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         for (0..n) |i| {
             try storage.set(addr, @intCast(i & 4095), @intCast(i + 1));
         }
@@ -67,7 +67,7 @@ pub fn main() !void {
         defer alm.deinit();
 
         const cold_n: usize = 50_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var gas_acc: u64 = 0;
         for (0..cold_n) |i| {
             gas_acc +%= try alm.access_storage_slot(addr, @intCast(i));
@@ -96,7 +96,7 @@ pub fn main() !void {
         }
 
         const iters: usize = if (warm_count <= 128) 2_000 else 200;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         for (0..iters) |iter| {
             var snap = try alm.snapshot();
             // Simulate child call touching 4 slots then reverting
@@ -110,5 +110,5 @@ pub fn main() !void {
         try suite.record(bench.make_result(label, iters, timer.read()));
     }
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

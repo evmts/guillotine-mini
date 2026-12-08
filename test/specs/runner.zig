@@ -21,11 +21,14 @@ pub const TestTodo = error.TestTodo;
 // and are not core EVM execution tests. They're disabled by default but can be enabled
 // via the INCLUDE_ENGINE_TESTS environment variable for comprehensive testing.
 pub const Config = struct {
-    include_engine_tests: bool,
+    include_engine_tests: bool = false,
+    trace_on_failure: bool = true,
 
-    pub fn fromEnv() Config {
-        const include_engine = @import("builtin").is_test and std.testing.environ.containsConstant("INCLUDE_ENGINE_TESTS");
-        return .{ .include_engine_tests = include_engine };
+    pub fn fromEnv(environ: std.process.Environ) Config {
+        return .{
+            .include_engine_tests = environ.containsConstant("INCLUDE_ENGINE_TESTS"),
+            .trace_on_failure = !environ.containsConstant("SPEC_NO_TRACE_DIFF"),
+        };
     }
 };
 
@@ -503,9 +506,20 @@ pub fn runJsonTestWithPath(allocator: std.mem.Allocator, test_case: std.json.Val
 }
 
 pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.json.Value, test_file_path: ?[]const u8, test_name: ?[]const u8) !void {
-    // Load configuration
-    const config = Config.fromEnv();
+    const is_test = @import("builtin").is_test;
+    const io = if (is_test) std.testing.io else std.Io.Threaded.global_single_threaded.io();
+    const config: Config = if (is_test) .fromEnv(std.testing.environ) else .{};
+    return runJsonTestWithConfig(allocator, io, config, test_case, test_file_path, test_name);
+}
 
+pub fn runJsonTestWithConfig(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    config: Config,
+    test_case: std.json.Value,
+    test_file_path: ?[]const u8,
+    test_name: ?[]const u8,
+) !void {
     // Check if this is an Engine API format test (blockchain_test_engine)
     const is_engine_test = blk: {
         // Check for engineNewPayloads field (primary indicator)
@@ -556,7 +570,7 @@ pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.j
                     continue;
                 }
                 std.debug.print("fork {s} failed: {s}\n", .{ hardforkToString(hf), @errorName(err) });
-                generateTraceDiffOnFailure(allocator, test_case, test_file_path, test_name) catch |trace_err| {
+                generateTraceDiffOnFailure(allocator, io, config, test_case, test_file_path) catch |trace_err| {
                     std.debug.print("Warning: Failed to generate trace diff for failed test: {}\n", .{trace_err});
                 };
                 return err;
@@ -570,7 +584,7 @@ pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.j
     // No fork-keyed post section - use original logic
     runJsonTestImpl(allocator, test_case, null) catch |err| {
         if (err == error.SkipZigTest) return err;
-        generateTraceDiffOnFailure(allocator, test_case, test_file_path, test_name) catch |trace_err| {
+        generateTraceDiffOnFailure(allocator, io, config, test_case, test_file_path) catch |trace_err| {
             std.debug.print("Warning: Failed to generate trace diff for failed test: {}\n", .{trace_err});
         };
         return err;
@@ -823,11 +837,14 @@ test "reference trace parser preserves stack, return data and faults" {
     try std.testing.expectEqualStrings("execution reverted", entry.error_msg.?);
 }
 
-fn generateTraceDiffOnFailure(allocator: std.mem.Allocator, test_case: std.json.Value, opt_test_file_path: ?[]const u8, opt_test_name: ?[]const u8) !void {
-    _ = opt_test_name; // Currently unused parameter
-
-    const io = if (@import("builtin").is_test) std.testing.io else std.Io.Threaded.global_single_threaded.io();
-    if (@import("builtin").is_test and std.testing.environ.containsConstant("SPEC_NO_TRACE_DIFF")) return;
+fn generateTraceDiffOnFailure(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    config: Config,
+    test_case: std.json.Value,
+    opt_test_file_path: ?[]const u8,
+) !void {
+    if (!config.trace_on_failure) return;
     const reference_runner = "execution-specs/.venv/bin/ethereum-spec-evm";
     std.Io.Dir.cwd().access(io, reference_runner, .{}) catch return;
 
