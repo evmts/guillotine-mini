@@ -707,7 +707,22 @@ pub fn build(b: *std.Build) void {
     });
     const wasm_lib = addWasmEvm(b, "guillotine_mini", wasm_target, evm_options_mod, wasm_primitives_mod, wasm_crypto_mod, wasm_precompiles_mod);
     const core = addWasmEvm(b, "guillotine_mini_core", wasm_target, evm_options_mod, wasm_primitives_mod, wasm_crypto_mod, external);
-    const core_binary = optimizeWasm(b, core);
+    // Reorder the optimized core to shorten encoded references without changing its features.
+    const core_trim = b.addSystemCommand(&.{
+        "wasm-opt",
+        "--low-memory-unused",
+        "--enable-bulk-memory",
+        "--enable-sign-ext",
+        "--enable-nontrapping-float-to-int",
+        "--reorder-functions",
+        "--reorder-globals",
+        "--reorder-locals",
+        "-Oz",
+        "--converge",
+    });
+    core_trim.addFileArg(optimizeWasm(b, core));
+    core_trim.addArg("-o");
+    const core_binary = core_trim.addOutputFileArg("guillotine_mini_core.wasm");
     const full_binary = optimizeWasm(b, wasm_lib);
 
     const wasm_step = b.step("wasm", "Build the WASI reactor library");

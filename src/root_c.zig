@@ -18,6 +18,13 @@ const builtin = @import("builtin");
 const js_callbacks = @import("js_callbacks.zig");
 const is_wasm = builtin.target.cpu.arch == .wasm32 or builtin.target.cpu.arch == .wasm64;
 
+pub const std_options_debug_threaded_io: ?*std.Io.Threaded =
+    if (builtin.os.tag == .wasi) null else std.Io.Threaded.global_single_threaded;
+pub const std_options_debug_io: std.Io = if (builtin.os.tag == .wasi)
+    @import("precompiles/wasm_debug_io.zig").io
+else
+    std.Io.Threaded.global_single_threaded.io();
+
 /// Enable calls to the JS opcode handler for this WASM instance.
 export fn evm_set_js_opcode_callbacks_enabled(enabled: bool) void {
     js_callbacks.setJsOpcodeCallbacksEnabled(enabled);
