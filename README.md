@@ -31,33 +31,42 @@
 
 ## Quick Start
 
-### TypeScript / JavaScript (Browser, Cloudflare Workers, Bun, Deno, Node)
+### TypeScript / JavaScript
 
 ```bash
-npm install @tevm/guillotine-mini
+bun add @tevm/guillotine-mini     # or: npm install @tevm/guillotine-mini
 ```
 
 ```ts
-import { createEvm, encodeCalldata } from "@tevm/guillotine-mini";
+import { readFileSync } from "node:fs";
+import { createEvm } from "@tevm/guillotine-mini";
 
-// Works in browsers, Cloudflare Workers, Deno, Bun, and Node with zero dependencies
-using evm = await createEvm({
-  wasm: await fetch("/wasm/guillotine_mini.wasm"),
-  hardfork: "osaka",
-});
+// The package ships the WASM. Resolve it from the package and pass the bytes.
+const wasm = readFileSync(new URL(import.meta.resolve("@tevm/guillotine-mini/wasm")));
+using evm = await createEvm({ wasm, hardfork: "osaka" });
 
 // PUSH1 42, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
-const result = evm.execute({
-  bytecode: "0x602a5f5260205ff3",
-  gas: 100_000n,
-});
-console.log(result.outputHex, result.gasUsed); // 0x0000...002a, 18n
-
-// Capture an interactive SVG gas flamegraph + EIP-3155 trace
-const { svg } = evm.executeWithFlamegraph({ bytecode: "0x602a5f5260205ff3" });
+const result = evm.callSync({ bytecode: "0x602a5f5260205ff3", gas: 100_000n });
+console.log(result.success); // => true
+console.log(BigInt(result.outputHex)); // => 42n
+console.log(result.gasUsed, result.gasRemaining); // => 16n 99984n
 ```
 
-See [ts/](ts/) for the zero-dependency SDK (`GuillotineEvm`, modular precompiles, async JSON-RPC state forking) and [cloudflare/evm-worker.ts](cloudflare/evm-worker.ts) for the edge `eth_call` / `eth_estimateGas` / `debug_traceCall` Worker.
+`createEvm` also accepts a `WebAssembly.Module`, a `Response` or a URL, so a browser or a Cloudflare Worker passes `await fetch("/wasm/guillotine_mini.wasm")`. `await evm.flamegraphSvg({ bytecode })` returns an SVG gas flamegraph and `await evm.trace({ bytecode })` returns the EIP-3155 steps.
+
+The package ships TypeScript sources and prebuilt WASM. Bun and bundlers such as esbuild import it directly. Node without a bundler stops at `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`: bundle first, or call the WASM C ABI as [examples/skill/node-raw-abi.mjs](examples/skill/node-raw-abi.mjs) does.
+
+See [examples/skill/](examples/skill/) for seven runnable examples (accounts and storage, tracing, reverts, modular precompiles, on-demand state), [ts/](ts/) for the zero-dependency SDK and [cloudflare/evm-worker.ts](cloudflare/evm-worker.ts) for the edge `eth_call` / `eth_estimateGas` / `debug_traceCall` Worker.
+
+### Coding agents
+
+```bash
+npx skills add evmts/guillotine-mini --skill guillotine-mini
+```
+
+[skills/guillotine-mini/SKILL.md](skills/guillotine-mini/SKILL.md) teaches an agent to run bytecode with the TypeScript SDK: loading the WASM, calls, accounts and storage, traces, reverts, modular precompiles and the plain Node path. `node --test test/skill.test.mjs` runs every example in it. The docs site serves the same file at [mini.tevm.sh/SKILL.md](https://mini.tevm.sh/SKILL.md), and npm releases after 0.2.0 include it.
+
+Guillotine Mini has no MCP server. It is a library that runs inside the caller's process, so an agent calls it from code. The `.mcp.json` in this repository is the maintainers' Smithers project server.
 
 ### Zig Dependency (`zig fetch --save`)
 

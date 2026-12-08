@@ -71,6 +71,8 @@ jobs:
         run: zig build test-wasm --summary all
       - name: Run WASM example
         run: node examples/wasm.mjs
+      - name: Run the agent skill examples against the built WASM
+        run: node --test test/skill.test.mjs
       - uses: actions/upload-artifact@v6
         with:
           name: guillotine-mini-wasm

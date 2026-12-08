@@ -10,8 +10,10 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **`MEMORY.md` and `zig build check-memory-audit`**: ownership registry for 356 production scopes with a drift check.
 - **Havoc fuzzing (`src/havoc_fuzz_test.zig`)**: allocation-failure sweep and one-shot injection over generated programs, plus threaded parity against a sequential oracle.
 - **Benchmark parity gates**: native and WASM benchmarks check every result and report median, p95, p99 and IQR for interleaved cold and warm rounds.
+- **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
+- **README TypeScript example**: it imported `encodeCalldata` and called `evm.execute` and `evm.executeWithFlamegraph`, none of which the SDK has, and reported 18 gas for bytecode that uses 16. It now shows `callSync`, runs in CI, and says that Node needs a bundler or the WASM C ABI.
 - **Allocation failure inside nested `CALL`/`CREATE`**: a refused allocation in a child frame was reported as a failed child, so the parent continued and the transaction could succeed with a different result. `src/oom_latch.zig` records the failure and every commit point now rolls back with `OutOfMemory`.
 - **`POP` exception order**: stack underflow is checked before the base gas charge, as in EELS.
 - **Partial-transfer leaks on allocation failure** in `compiled_code.zig` and `call_result.zig`.
