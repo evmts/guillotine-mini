@@ -1,4 +1,4 @@
-//! Cross-architecture hardware PMU and OS resource counter collector for guillotine-mini (Zig 0.15.2).
+//! Cross-architecture hardware PMU and OS resource counter collector for guillotine-mini (Zig 0.17.1).
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -77,19 +77,21 @@ const RusageSnapshot = struct {
 };
 
 fn readRusage() RusageSnapshot {
-    if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
-        if (comptime @hasDecl(std.posix, "getrusage")) {
-            const ru = std.posix.getrusage(std.posix.rusage.SELF);
-            return .{
-                .minflt = @intCast(ru.minflt),
-                .majflt = @intCast(ru.majflt),
-                .nvcsw = @intCast(ru.nvcsw),
-                .nivcsw = @intCast(ru.nivcsw),
-                .available = true,
-            };
-        }
-    }
-    return .{};
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) return .{};
+    var ru: std.c.rusage = undefined;
+    if (comptime builtin.link_libc) {
+        if (std.c.getrusage(std.c.rusage.SELF, &ru) != 0) return .{};
+    } else if (comptime builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        if (linux.errno(linux.getrusage(linux.rusage.SELF, &ru)) != .SUCCESS) return .{};
+    } else return .{};
+    return .{
+        .minflt = @intCast(ru.minflt),
+        .majflt = @intCast(ru.majflt),
+        .nvcsw = @intCast(ru.nvcsw),
+        .nivcsw = @intCast(ru.nivcsw),
+        .available = true,
+    };
 }
 
 fn diffPos(after: i64, before: i64) u64 {

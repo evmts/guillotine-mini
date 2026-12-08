@@ -87,7 +87,7 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/pkg/guillotine-mini"
-          tar --exclude=.git --exclude=.jj --exclude=.zig-cache --exclude=zig-out --exclude=node_modules --exclude=docs/node_modules --exclude=execution-specs --exclude=ethereum-tests --exclude=execution-spec-tests -cf - . | tar -xf - -C "$tmp/pkg/guillotine-mini"
+          tar --exclude=.git --exclude=.jj --exclude=.zig-cache --exclude=zig-pkg --exclude=zig-out --exclude=node_modules --exclude=docs/node_modules --exclude=execution-specs --exclude=ethereum-tests --exclude=execution-spec-tests -cf - . | tar -xf - -C "$tmp/pkg/guillotine-mini"
           tar -czf "$tmp/guillotine-mini.tar.gz" -C "$tmp/pkg" guillotine-mini
           mkdir -p "$tmp/consumer"
           cd "$tmp/consumer"

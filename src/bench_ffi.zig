@@ -24,7 +24,7 @@ extern fn evm_execute(handle: ?*EvmHandle) bool;
 extern fn evm_get_gas_used(handle: ?*EvmHandle) i64;
 extern fn evm_get_output(handle: ?*EvmHandle, buffer: [*]u8, buffer_len: usize) usize;
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
@@ -43,7 +43,7 @@ pub fn main() !void {
     suite.section("C-FFI Lifecycle & Execution");
     {
         const iters: usize = 5_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var sink: i64 = 0;
         for (0..iters) |_| {
             const handle = evm_create(hardfork.ptr, hardfork.len, 0) orelse unreachable;
@@ -65,7 +65,7 @@ pub fn main() !void {
 
         const iters: usize = 10_000;
         var out_buf: [64]u8 = undefined;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var sink: usize = 0;
         for (0..iters) |_| {
             _ = evm_execute(handle);
@@ -76,5 +76,5 @@ pub fn main() !void {
         try suite.record(bench.make_result("FFI reused-handle evm_execute + evm_get_output", iters, timer.read()));
     }
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

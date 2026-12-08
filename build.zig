@@ -308,6 +308,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "bench_utils", .module = bench_utils_mod },
             .{ .name = "pmu", .module = pmu_mod },
             .{ .name = "voltaire", .module = primitives_mod },
             .{ .name = "evm", .module = mod },
@@ -875,6 +876,8 @@ fn addWasmEvm(
     wasm_lib.entry = .disabled;
     wasm_lib.wasi_exec_model = .reactor;
     wasm_lib.export_table = true;
+    // LTO reduces the modular core while preserving its public function table.
+    if (std.mem.eql(u8, name, "guillotine_mini_core")) wasm_lib.lto = .full;
 
     // Export all functions starting with evm_
     wasm_lib.root_module.export_symbol_names = &.{

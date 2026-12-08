@@ -104,7 +104,7 @@ pub const Suite = enum(u3) {
         };
     }
 };
-const SUITE_COUNT = @typeInfo(Suite).@"enum".fields.len;
+const SUITE_COUNT = @typeInfo(Suite).@"enum".field_names.len;
 const ALL_SUITES: u8 = (1 << SUITE_COUNT) - 1;
 
 pub const Options = struct {
@@ -153,9 +153,9 @@ fn isTruthy(v: []const u8) bool {
 }
 
 /// Parse flags, then apply environment overrides. Returned strings live in `arena`.
-pub fn loadOptions(arena: Allocator) !Options {
+pub fn loadOptions(arena: Allocator, process_init: std.process.Init) !Options {
     var opts: Options = .{};
-    const args = try std.process.argsAlloc(arena);
+    const args = try process_init.minimal.args.toSlice(arena);
     for (args[1..]) |arg| {
         if (std.mem.startsWith(u8, arg, "--seed=")) {
             opts.seed = try parseU64(arg["--seed=".len..]);
@@ -180,21 +180,21 @@ pub fn loadOptions(arena: Allocator) !Options {
             opts.oracle_path = arg;
         }
     }
-    if (envOwned(arena, "LEAN_SPEC_BIN")) |v| opts.oracle_path = v;
-    if (envOwned(arena, "LEAN_DIFF_SEED")) |v| opts.seed = try parseU64(v);
-    if (envOwned(arena, "LEAN_DIFF_SCALE")) |v| opts.scale = @intCast(try parseU64(v));
-    if (envOwned(arena, "LEAN_DIFF_SUITES")) |v| opts.suites = try parseSuites(v);
-    if (envOwned(arena, "LEAN_DIFF_MAX_REPORT")) |v| opts.max_report = @intCast(try parseU64(v));
-    if (envOwned(arena, "LEAN_DIFF_REQUIRE")) |v| opts.require_oracle = isTruthy(v);
-    if (envOwned(arena, "LEAN_DIFF_ZIG_ONLY")) |v| opts.zig_only = isTruthy(v);
-    if (envOwned(arena, "LEAN_DIFF_REPLAY")) |v| opts.replay_path = v;
-    if (envOwned(arena, "LEAN_DIFF_HALT_EQUIV")) |v| opts.halt_equiv = isTruthy(v);
+    if (envValue(process_init.environ_map, "LEAN_SPEC_BIN")) |v| opts.oracle_path = v;
+    if (envValue(process_init.environ_map, "LEAN_DIFF_SEED")) |v| opts.seed = try parseU64(v);
+    if (envValue(process_init.environ_map, "LEAN_DIFF_SCALE")) |v| opts.scale = @intCast(try parseU64(v));
+    if (envValue(process_init.environ_map, "LEAN_DIFF_SUITES")) |v| opts.suites = try parseSuites(v);
+    if (envValue(process_init.environ_map, "LEAN_DIFF_MAX_REPORT")) |v| opts.max_report = @intCast(try parseU64(v));
+    if (envValue(process_init.environ_map, "LEAN_DIFF_REQUIRE")) |v| opts.require_oracle = isTruthy(v);
+    if (envValue(process_init.environ_map, "LEAN_DIFF_ZIG_ONLY")) |v| opts.zig_only = isTruthy(v);
+    if (envValue(process_init.environ_map, "LEAN_DIFF_REPLAY")) |v| opts.replay_path = v;
+    if (envValue(process_init.environ_map, "LEAN_DIFF_HALT_EQUIV")) |v| opts.halt_equiv = isTruthy(v);
     if (opts.scale == 0) opts.scale = 1;
     return opts;
 }
 
-fn envOwned(arena: Allocator, key: []const u8) ?[]const u8 {
-    const v = std.process.getEnvVarOwned(arena, key) catch return null;
+fn envValue(env: *const std.process.Environ.Map, key: []const u8) ?[]const u8 {
+    const v = env.get(key) orelse return null;
     if (v.len == 0) return null;
     return v;
 }
@@ -205,25 +205,25 @@ fn envOwned(arena: Allocator, key: []const u8) ?[]const u8 {
 
 pub const Oracle = struct {
     child: std.process.Child,
-    argv: [1][]const u8,
+    io: std.Io,
     read_buf: []u8,
-    reader: std.fs.File.Reader,
+    reader: std.Io.File.Reader,
     gpa: Allocator,
 
     /// Spawn the oracle with piped stdin/stdout; stderr is inherited for diagnostics.
-    pub fn start(gpa: Allocator, path: []const u8) !*Oracle {
+    pub fn start(gpa: Allocator, io: std.Io, path: []const u8) !*Oracle {
         const self = try gpa.create(Oracle);
         errdefer gpa.destroy(self);
         self.gpa = gpa;
         self.read_buf = try gpa.alloc(u8, 8 << 20);
         errdefer gpa.free(self.read_buf);
-        self.argv = .{path};
-        self.child = std.process.Child.init(&self.argv, gpa);
-        self.child.stdin_behavior = .Pipe;
-        self.child.stdout_behavior = .Pipe;
-        self.child.stderr_behavior = .Inherit;
-        try self.child.spawn();
-        self.reader = self.child.stdout.?.readerStreaming(self.read_buf);
+        self.io = io;
+        self.child = try std.process.spawn(io, .{
+            .argv = &.{path},
+            .stdin = .pipe,
+            .stdout = .pipe,
+        });
+        self.reader = self.child.stdout.?.readerStreaming(io, self.read_buf);
         return self;
     }
 
@@ -231,10 +231,10 @@ pub const Oracle = struct {
     /// The returned slice is valid until the next `query`.
     pub fn query(self: *Oracle, line: []const u8) ![]const u8 {
         const stdin = self.child.stdin orelse return error.OracleClosed;
-        try stdin.writeAll(line);
-        try stdin.writeAll("\n");
+        try stdin.writeStreamingAll(self.io, line);
+        try stdin.writeStreamingAll(self.io, "\n");
         const resp = (try self.reader.interface.takeDelimiter('\n')) orelse return error.OracleClosed;
-        return std.mem.trimRight(u8, resp, "\r");
+        return std.mem.trimEnd(u8, resp, "\r");
     }
 
     /// Send QUIT, close stdin, reap the child, and free everything.
@@ -245,13 +245,14 @@ pub const Oracle = struct {
             gpa.destroy(self);
         }
         if (self.child.stdin) |stdin| {
-            stdin.writeAll("QUIT\n") catch |err| {
+            stdin.writeStreamingAll(self.io, "QUIT\n") catch |err| {
                 std.debug.print("lean-diff: QUIT write failed: {s}\n", .{@errorName(err)});
             };
-            stdin.close();
+            stdin.close(self.io);
             self.child.stdin = null;
         }
-        return self.child.wait();
+        defer self.child.kill(self.io);
+        return self.child.wait(self.io);
     }
 };
 
@@ -1284,8 +1285,8 @@ pub fn replayLine(h: *Harness, line: []const u8) !void {
     _ = try execVector(h, try parseFork(fields[1]), try std.fmt.parseInt(u64, fields[2], 10), code, calldata);
 }
 
-pub fn runReplay(h: *Harness, path: []const u8) !void {
-    const data = try std.fs.cwd().readFileAlloc(h.gpa, path, 1 << 30);
+pub fn runReplay(io: std.Io, h: *Harness, path: []const u8) !void {
+    const data = try std.Io.Dir.cwd().readFileAlloc(io, path, h.gpa, .limited(1 << 30));
     defer h.gpa.free(data);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |raw| {
@@ -1303,7 +1304,7 @@ pub fn runReplay(h: *Harness, path: []const u8) !void {
 // Driver
 // ---------------------------------------------------------------------------
 
-pub fn runSuites(h: *Harness) !void {
+pub fn runSuites(io: std.Io, h: *Harness) !void {
     const enabled = h.opts.suites;
     inline for (.{
         .{ Suite.word, runWord },
@@ -1314,17 +1315,17 @@ pub fn runSuites(h: *Harness) !void {
         .{ Suite.exec, runExec },
     }) |entry| {
         if (enabled & (@as(u8, 1) << @backingInt(entry[0])) != 0) {
-            var timer = try std.time.Timer.start();
+            const started = std.Io.Clock.awake.now(io);
             try entry[1](h);
             const st = h.stats[@backingInt(entry[0])];
             std.debug.print("lean-diff: suite {s:<10} vectors={d:>6} mismatches={d:>5} halt-reason-only={d:>4} ({d} ms)\n", .{
-                @tagName(entry[0]), st.vectors, st.mismatches, st.halt_reason_only, timer.read() / std.time.ns_per_ms,
+                @tagName(entry[0]), st.vectors, st.mismatches, st.halt_reason_only, started.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds(),
             });
         }
     }
 }
 
-pub fn main() !u8 {
+pub fn main(init: std.process.Init) !u8 {
     var dbg: std.heap.DebugAllocator(.{}) = .init;
     defer if (dbg.deinit() == .leak) {
         std.debug.print("lean-diff: memory leak detected\n", .{});
@@ -1333,11 +1334,11 @@ pub fn main() !u8 {
     const gpa = dbg.allocator();
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    const opts = try loadOptions(arena_state.allocator());
+    const opts = try loadOptions(arena_state.allocator(), init);
 
     var oracle: ?*Oracle = null;
     if (!opts.zig_only) {
-        std.fs.cwd().access(opts.oracle_path, .{}) catch {
+        std.Io.Dir.cwd().access(init.io, opts.oracle_path, .{}) catch {
             if (opts.require_oracle) {
                 std.debug.print("lean-diff: FAIL: Lean oracle not found at {s} (LEAN_DIFF_REQUIRE=1)\n", .{opts.oracle_path});
                 return 2;
@@ -1345,7 +1346,7 @@ pub fn main() !u8 {
             std.debug.print("lean-diff: SKIP: Lean oracle not found at {s}; build it with `lake build` in spec/lean or set LEAN_SPEC_BIN\n", .{opts.oracle_path});
             return 0;
         };
-        oracle = try Oracle.start(gpa, opts.oracle_path);
+        oracle = try Oracle.start(gpa, init.io, opts.oracle_path);
     }
 
     std.debug.print("lean-diff: oracle={s} seed=0x{x} scale={d} suites=0x{x}\n", .{
@@ -1353,11 +1354,11 @@ pub fn main() !u8 {
     });
     var h = Harness.init(gpa, opts, oracle);
     defer h.deinit();
-    const run_result = if (opts.replay_path) |path| runReplay(&h, path) else runSuites(&h);
+    const run_result = if (opts.replay_path) |path| runReplay(init.io, &h, path) else runSuites(init.io, &h);
     if (oracle) |o| {
         const term = try o.stop();
         switch (term) {
-            .Exited => |code| if (code != 0) {
+            .exited => |code| if (code != 0) {
                 std.debug.print("lean-diff: oracle exited with code {d}\n", .{code});
                 return 1;
             },
@@ -1505,7 +1506,7 @@ test "replay parses every protocol command" {
 test "zig-only smoke over every suite is leak-free" {
     var h = Harness.init(testing.allocator, .{ .zig_only = true, .max_per_suite = 150 }, null);
     defer h.deinit();
-    try runSuites(&h);
+    try runSuites(testing.io, &h);
     for (h.stats) |st| try testing.expect(st.vectors >= 150);
     try testing.expectEqual(@as(u64, 0), h.totalMismatches());
 }

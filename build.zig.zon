@@ -33,7 +33,7 @@
     // internet connectivity.
     .dependencies = .{
         .voltaire = .{
-            .url = "git+https://github.com/evmts/voltaire#12406a640506740b137dbb65197026601ff88f5b",
+            .url = "https://github.com/evmts/voltaire/archive/12406a640506740b137dbb65197026601ff88f5b.tar.gz",
             .hash = "voltaire-0.5.0-cewj2dcwBwHXB67DjFXDm2UjTLz3g5YVqNj8nWSXuyRq",
         },
     },

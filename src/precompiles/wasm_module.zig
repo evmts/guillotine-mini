@@ -48,7 +48,7 @@ export fn execute(fork_id: u32, gas: u64) i32 {
         else => @compileError("unknown precompile address"),
     };
     const args = .{ arena.allocator(), bytes, gas };
-    result = (if (@typeInfo(@TypeOf(run)).@"fn".params.len == 4)
+    result = (if (@typeInfo(@TypeOf(run)).@"fn".param_types.len == 4)
         @call(.auto, run, args ++ .{fork})
     else
         @call(.auto, run, args)) catch |err| return abi.encode(err);

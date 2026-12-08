@@ -223,6 +223,15 @@ pub const FixedWriter = struct {
     }
 };
 
+const ListWriter = struct {
+    allocator: std.mem.Allocator,
+    list: std.ArrayList(u8) = .empty,
+
+    pub fn writeAll(self: *ListWriter, bytes: []const u8) error{OutOfMemory}!void {
+        try self.list.appendSlice(self.allocator, bytes);
+    }
+};
+
 fn writeAddressHex(writer: anytype, bytes: []const u8) !void {
     const alphabet = "0123456789abcdef";
     for (bytes) |byte| try writer.writeAll(&.{ alphabet[byte >> 4], alphabet[byte & 15] });
@@ -529,10 +538,10 @@ pub const StorageInjector = struct {
         // Fold account mutations into the dirty sets before serializing.
         try self.markChangedAccounts(evm);
 
-        var buffer: std.Io.Writer.Allocating = .init(self.allocator);
-        defer buffer.deinit();
-        self.writeChanges(evm, &buffer.writer) catch return error.OutOfMemory;
-        return buffer.toOwnedSlice();
+        var buffer: ListWriter = .{ .allocator = self.allocator };
+        defer buffer.list.deinit(self.allocator);
+        try self.writeChanges(evm, &buffer);
+        return buffer.list.toOwnedSlice(self.allocator);
     }
 
     /// Serialize the dirty sets as the commit JSON. Allocates nothing itself and
