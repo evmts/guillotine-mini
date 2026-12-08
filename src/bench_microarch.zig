@@ -9,6 +9,7 @@
 //! Emits machine-readable JSON (`guillotine-mini-microarch.v1`) compatible with `scripts/arch-profile.mjs compare`.
 
 const std = @import("std");
+const bench = @import("bench_utils");
 const builtin = @import("builtin");
 const pmu = @import("pmu");
 const primitives = @import("voltaire");
@@ -97,7 +98,7 @@ fn xorshift64(state: *u64) u64 {
 }
 
 fn makeAddr(seed: u64) Address {
-    var bytes: [20]u8 = [_]u8{0} ** 20;
+    var bytes: [20]u8 = @as([20]u8, @splat(0));
     std.mem.writeInt(u64, bytes[12..20], seed, .big);
     return .{ .bytes = bytes };
 }
@@ -116,7 +117,7 @@ fn buildJumpdestCode(allocator: std.mem.Allocator, size: usize) ![]u8 {
 }
 
 fn buildJumpiBytecode(allocator: std.mem.Allocator, steps: usize, chaotic: bool) ![]u8 {
-    var code = std.ArrayList(u8){};
+    var code: std.ArrayList(u8) = .empty;
     errdefer code.deinit(allocator);
 
     var rng: u64 = 0x9e3779b97f4a7c15;
@@ -154,7 +155,7 @@ fn buildJumpiBytecode(allocator: std.mem.Allocator, steps: usize, chaotic: bool)
 }
 
 fn buildDispatchBytecode(allocator: std.mem.Allocator, steps: usize, polymorphic: bool) ![]u8 {
-    var code = std.ArrayList(u8){};
+    var code: std.ArrayList(u8) = .empty;
     errdefer code.deinit(allocator);
 
     // Seed stack with two non-zero values
@@ -261,7 +262,7 @@ fn measureCase(
 
     for (0..iterations) |idx| {
         collector.start();
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         const sink = try body(ctx);
         const elapsed = timer.read();
         const pmu_s = collector.stop();
@@ -345,7 +346,7 @@ fn computeDerivedPairs(allocator: std.mem.Allocator, results: []const CaseResult
         .{ .name = "evm_dispatch_btb_penalty", .kind = "btb_penalty", .base = "branch/evm_dispatch_monomorphic", .stress = "branch/evm_dispatch_polymorphic" },
     };
 
-    var out = std.ArrayList(DerivedPair){};
+    var out: std.ArrayList(DerivedPair) = .empty;
     errdefer out.deinit(allocator);
     for (specs) |s| {
         const b = findCase(results, s.base) orelse continue;
@@ -364,17 +365,19 @@ fn computeDerivedPairs(allocator: std.mem.Allocator, results: []const CaseResult
 }
 
 fn writeJsonReport(
+    io: std.Io,
     allocator: std.mem.Allocator,
     path: []const u8,
     results: []const CaseResult,
     pairs: []const DerivedPair,
 ) !void {
-    if (std.fs.path.dirname(path)) |dir| {
-        std.fs.cwd().makePath(dir) catch {};
+    const cwd = std.Io.Dir.cwd();
+    if (std.Io.Dir.path.dirname(path)) |dir| {
+        if (dir.len != 0) try cwd.createDirPath(io, dir);
     }
-    var buf = std.ArrayList(u8){};
-    defer buf.deinit(allocator);
-    const w = buf.writer(allocator);
+    var buf: std.Io.Writer.Allocating = .init(allocator);
+    defer buf.deinit();
+    const w = &buf.writer;
 
     try w.print(
         "{{\n  \"schema\": \"guillotine-mini-microarch.v1\",\n  \"arch\": \"{s}\",\n  \"os\": \"{s}\",\n  \"cpu_model\": \"{s}\",\n  \"optimize\": \"{s}\",\n  \"zig_version\": \"{s}\",\n",
@@ -428,13 +431,11 @@ fn writeJsonReport(
     }
     try w.writeAll("  ]\n}\n");
 
-    const file = try std.fs.cwd().createFile(path, .{ .truncate = true });
-    defer file.close();
-    try file.writeAll(buf.items);
+    try cwd.writeFile(io, .{ .sub_path = path, .data = buf.written() });
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -444,8 +445,7 @@ pub fn main() !void {
     var json_out: ?[]const u8 = null;
     var check_invariants: bool = false;
 
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -465,16 +465,13 @@ pub fn main() !void {
         }
     }
 
-    var env_json: ?[]u8 = null;
-    defer if (env_json) |v| allocator.free(v);
     if (json_out == null) {
-        env_json = std.process.getEnvVarOwned(allocator, "BENCH_JSON_OUT") catch null;
-        if (env_json) |v| {
-            if (v.len > 0) json_out = v;
+        if (init.environ_map.get("BENCH_JSON_OUT")) |value| {
+            if (value.len > 0) json_out = value;
         }
     }
 
-    var results = std.ArrayList(CaseResult){};
+    var results: std.ArrayList(CaseResult) = .empty;
     defer {
         for (results.items) |*r| r.deinit(allocator);
         results.deinit(allocator);
@@ -762,7 +759,7 @@ pub fn main() !void {
     defer allocator.free(pairs);
 
     var stdout_buf: [8192]u8 = undefined;
-    var stdout_w = std.fs.File.stdout().writer(&stdout_buf);
+    var stdout_w = std.Io.File.stdout().writer(init.io, &stdout_buf);
     const out = &stdout_w.interface;
 
     try out.print(
@@ -799,7 +796,7 @@ pub fn main() !void {
     try out.flush();
 
     if (json_out) |p| {
-        try writeJsonReport(allocator, p, results.items, pairs);
+        try writeJsonReport(init.io, allocator, p, results.items, pairs);
     }
 
     if (check_invariants) {

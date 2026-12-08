@@ -30,22 +30,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    // Use primitives package exported modules, stripping unused Rust (`libcrypto_wrappers.a`)
-    // and `c-kzg-4844` archives: ECRECOVER uses pure-Zig secp256k1 + Keccak, and both
-    // EIP-2537 BLS12-381 and EIP-4844 KZG point evaluation run directly on `libblst.a`.
+    // Voltaire builds without the optional Rust wrappers by default. Reuse its
+    // BLST bindings for both BLS12-381 and KZG point evaluation.
     const primitives_mod = primitives_dep.module("primitives");
     const crypto_mod = primitives_dep.module("crypto");
     const voltaire_precompiles_mod = primitives_dep.module("precompiles");
-    stripUnusedVoltaireLibs(primitives_mod);
-    stripUnusedVoltaireLibs(crypto_mod);
-    stripUnusedVoltaireLibs(voltaire_precompiles_mod);
-    const blst_c_mod = b.createModule(.{
-        .root_source_file = b.path("src/precompiles/blst_c.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    blst_c_mod.linkLibrary(primitives_dep.artifact("blst"));
-    blst_c_mod.addIncludePath(primitives_dep.path("packages/voltaire-zig/lib/c-kzg-4844/blst/bindings"));
+    const blst_c_mod = addBlstBindings(b, primitives_dep, target, optimize);
     const precompiles_mod = b.createModule(.{
         .root_source_file = b.path("src/precompiles/dispatch.zig"),
         .target = target,
@@ -144,7 +134,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(utils_test_step);
 
     // Keep the public "evm" name as an alias so both imports share the same types.
-    b.modules.put("evm", mod) catch @panic("OOM");
+    b.modules.put(b.allocator, "evm", mod) catch @panic("OOM");
 
     const examples = b.addExecutable(.{
         .name = "guillotine-examples",
@@ -164,9 +154,9 @@ pub fn build(b: *std.Build) void {
     const run_examples = b.step("run-examples", "Run all Zig examples");
     const example_catalog = comptime std.meta.declarations(@import("examples/catalog.zig"));
     inline for (example_catalog) |example| {
-        const run_step = &b.top_level_steps.get("run-" ++ example.name).?.step;
+        const run_step = &b.top_level_steps.get("run-" ++ example).?.step;
         run_examples.dependOn(run_step);
-        b.step("run-example-" ++ example.name, "Run the " ++ example.name ++ " example").dependOn(run_step);
+        b.step("run-example-" ++ example, "Run the " ++ example ++ " example").dependOn(run_step);
     }
     @import("test/differential/build_steps.zig").registerLeanDiff(b, target, optimize, mod, primitives_mod);
 
@@ -318,6 +308,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "bench_utils", .module = bench_utils_mod },
             .{ .name = "pmu", .module = pmu_mod },
             .{ .name = "voltaire", .module = primitives_mod },
             .{ .name = "evm", .module = mod },
@@ -327,7 +318,7 @@ pub fn build(b: *std.Build) void {
     linkRustSupport(bench_microarch_exe);
     const install_bench_microarch = b.addInstallArtifact(bench_microarch_exe, .{});
     const run_bench_microarch = b.addRunArtifact(bench_microarch_exe);
-    if (b.args) |args| run_bench_microarch.addArgs(args);
+    run_bench_microarch.addPassthruArgs();
     b.step("bench-microarch", "Run CPU cache-pressure & branch-prediction microarch benchmarks").dependOn(&run_bench_microarch.step);
     b.step("bench-microarch-build", "Build bench_microarch executable").dependOn(&install_bench_microarch.step);
 
@@ -366,8 +357,7 @@ pub fn build(b: *std.Build) void {
         \\    --output tests/eest/static/state_tests --clean)
         \\touch "$1"
         ,
-        "fill-state-specs", state_fixture_stamp,
-        if (force_refresh) "true" else "false",
+        "fill-state-specs", state_fixture_stamp, if (force_refresh) "true" else "false",
     });
 
     fill_specs.setCwd(b.path("."));
@@ -437,7 +427,7 @@ pub fn build(b: *std.Build) void {
     const install_eest_runner = b.addInstallArtifact(eest_runner_exe, .{});
     const run_eest_runner = b.addRunArtifact(eest_runner_exe);
     run_eest_runner.setCwd(b.path("."));
-    if (b.args) |args| run_eest_runner.addArgs(args);
+    run_eest_runner.addPassthruArgs();
     const eest_runner_step = b.step("eest-runner", "Run official EEST JSON fixtures in parallel");
     eest_runner_step.dependOn(&install_eest_runner.step);
     eest_runner_step.dependOn(&run_eest_runner.step);
@@ -596,7 +586,7 @@ pub fn build(b: *std.Build) void {
 
     // Initialize arrays for each fork
     for (sub_target_configs) |config| {
-        const steps = std.ArrayList(*std.Build.Step){};
+        const steps: std.ArrayList(*std.Build.Step) = .empty;
         fork_sub_steps_map.put(config.fork_name, steps) catch @panic("OOM");
     }
 
@@ -693,16 +683,7 @@ pub fn build(b: *std.Build) void {
     const wasm_primitives_mod = wasm_primitives_dep.module("primitives");
     const wasm_crypto_mod = wasm_primitives_dep.module("crypto");
     const wasm_voltaire_precompiles_mod = wasm_primitives_dep.module("precompiles");
-    stripUnusedVoltaireLibs(wasm_primitives_mod);
-    stripUnusedVoltaireLibs(wasm_crypto_mod);
-    stripUnusedVoltaireLibs(wasm_voltaire_precompiles_mod);
-    const wasm_blst_c_mod = b.createModule(.{
-        .root_source_file = b.path("src/precompiles/blst_c.zig"),
-        .target = wasm_target,
-        .optimize = .ReleaseSmall,
-    });
-    wasm_blst_c_mod.linkLibrary(wasm_primitives_dep.artifact("blst"));
-    wasm_blst_c_mod.addIncludePath(wasm_primitives_dep.path("packages/voltaire-zig/lib/c-kzg-4844/blst/bindings"));
+    const wasm_blst_c_mod = addBlstBindings(b, wasm_primitives_dep, wasm_target, .ReleaseSmall);
     const wasm_precompiles_mod = b.createModule(.{
         .root_source_file = b.path("src/precompiles/dispatch.zig"),
         .target = wasm_target,
@@ -726,7 +707,22 @@ pub fn build(b: *std.Build) void {
     });
     const wasm_lib = addWasmEvm(b, "guillotine_mini", wasm_target, evm_options_mod, wasm_primitives_mod, wasm_crypto_mod, wasm_precompiles_mod);
     const core = addWasmEvm(b, "guillotine_mini_core", wasm_target, evm_options_mod, wasm_primitives_mod, wasm_crypto_mod, external);
-    const core_binary = optimizeWasm(b, core);
+    // Reorder the optimized core to shorten encoded references without changing its features.
+    const core_trim = b.addSystemCommand(&.{
+        "wasm-opt",
+        "--low-memory-unused",
+        "--enable-bulk-memory",
+        "--enable-sign-ext",
+        "--enable-nontrapping-float-to-int",
+        "--reorder-functions",
+        "--reorder-globals",
+        "--reorder-locals",
+        "-Oz",
+        "--converge",
+    });
+    core_trim.addFileArg(optimizeWasm(b, core));
+    core_trim.addArg("-o");
+    const core_binary = core_trim.addOutputFileArg("guillotine_mini_core.wasm");
     const full_binary = optimizeWasm(b, wasm_lib);
 
     const wasm_step = b.step("wasm", "Build the WASI reactor library");
@@ -895,6 +891,8 @@ fn addWasmEvm(
     wasm_lib.entry = .disabled;
     wasm_lib.wasi_exec_model = .reactor;
     wasm_lib.export_table = true;
+    // LTO reduces the modular core while preserving its public function table.
+    if (std.mem.eql(u8, name, "guillotine_mini_core")) wasm_lib.lto = .full;
 
     // Export all functions starting with evm_
     wasm_lib.root_module.export_symbol_names = &.{
@@ -1028,24 +1026,18 @@ fn addSpecTests(
     return tests;
 }
 
-/// Removes Voltaire's unused Rust (`libcrypto_wrappers.a`), `c-kzg-4844`, and
-/// `libgcc_s` link objects from exported modules. Guillotine-Mini runs ECRECOVER
-/// in pure Zig and runs EIP-2537 BLS12-381 + EIP-4844 KZG directly over `libblst.a`.
-fn stripUnusedVoltaireLibs(module: *std.Build.Module) void {
-    var keep: usize = 0;
-    for (module.link_objects.items) |item| {
-        const drop = switch (item) {
-            .static_path => true,
-            .other_step => |step| std.mem.eql(u8, step.name, "c-kzg-4844"),
-            .system_lib => |sys| std.mem.eql(u8, sys.name, "gcc_s") or std.mem.eql(u8, sys.name, "gcc_eh"),
-            else => false,
-        };
-        if (!drop) {
-            module.link_objects.items[keep] = item;
-            keep += 1;
-        }
-    }
-    module.link_objects.items.len = keep;
+fn addBlstBindings(
+    b: *std.Build,
+    dep: *std.Build.Dependency,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("src/precompiles/blst_c.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "c_kzg", .module = dep.module("c_kzg") }},
+    });
 }
 
 /// No-op: `guillotine-mini` no longer links Voltaire's Rust `libcrypto_wrappers.a`.

@@ -180,8 +180,8 @@ test "keccak_fast matches std.crypto.hash.sha3.Keccak256" {
         "abc",
         "0123456789abcdef0123456789abcdef",
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "a" ** 136,
-        "b" ** 300,
+        &@as([136]u8, @splat('a')),
+        &@as([300]u8, @splat('b')),
     };
     for (inputs) |inp| {
         var expected: [32]u8 = undefined;

@@ -26,7 +26,7 @@ const StoredTraceEntry = store_mod.StoredTraceEntry;
 // ---------------------------------------------------------------------------
 
 const Asm = struct {
-    list: std.ArrayList(u8) = .{},
+    list: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *Asm) void {
         self.list.deinit(testing.allocator);
@@ -225,7 +225,7 @@ test "BlockHooks and MuxBlockHooks dispatch full chain/block/syscall/tx/state li
     };
 
     const Recorder = struct {
-        events: std.ArrayList(EventTag) = .{},
+        events: std.ArrayList(EventTag) = .empty,
         tx_enters: usize = 0,
         last_state_accounts: usize = 0,
         last_sys_output_len: usize = 0,

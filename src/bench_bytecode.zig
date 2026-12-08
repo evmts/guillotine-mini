@@ -52,7 +52,7 @@ fn benchAnalyze(code: []const u8, iters: usize) !u64 {
         arena.deinit();
     }
 
-    var timer = try std.time.Timer.start();
+    const timer = bench.Timer.start();
     var sink: usize = 0;
     for (0..iters) |_| {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -67,7 +67,7 @@ fn benchAnalyze(code: []const u8, iters: usize) !u64 {
 
 fn benchJumpdestLookups(bc: *const Bytecode, iters: usize) !u64 {
     const len_u32: u32 = @intCast(bc.len());
-    var timer = try std.time.Timer.start();
+    const timer = bench.Timer.start();
     var hits: usize = 0;
     var pc: u32 = 0;
     for (0..iters) |_| {
@@ -81,7 +81,7 @@ fn benchJumpdestLookups(bc: *const Bytecode, iters: usize) !u64 {
 
 fn benchReadImmediate(bc: *const Bytecode, size: u8, iters: usize) !u64 {
     const max_pc: u32 = @intCast(bc.len() -| 33);
-    var timer = try std.time.Timer.start();
+    const timer = bench.Timer.start();
     var acc: u256 = 0;
     var pc: u32 = 0;
     for (0..iters) |_| {
@@ -93,8 +93,8 @@ fn benchReadImmediate(bc: *const Bytecode, size: u8, iters: usize) !u64 {
     return timer.read();
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -130,5 +130,5 @@ pub fn main() !void {
     try suite.record(bench.make_result("readImmediate PUSH20", 2_000_000, try benchReadImmediate(&bc_large, 20, 2_000_000)));
     try suite.record(bench.make_result("readImmediate PUSH32", 2_000_000, try benchReadImmediate(&bc_large, 32, 2_000_000)));
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

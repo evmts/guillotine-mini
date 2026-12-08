@@ -111,26 +111,26 @@ pub fn extractTestName(full_name: []const u8) []const u8 {
 
 pub fn formatDuration(writer: anytype, ns: u64) !void {
     if (ns < 1_000) {
-        try std.fmt.format(writer, "{s}{d} ns{s}", .{ Color.gray, ns, Color.reset });
+        try writer.print("{s}{d} ns{s}", .{ Color.gray, ns, Color.reset });
     } else if (ns < 1_000_000) {
-        try std.fmt.format(writer, "{s}{d:.2} μs{s}", .{ Color.gray, @as(f64, @floatFromInt(ns)) / 1_000.0, Color.reset });
+        try writer.print("{s}{d:.2} μs{s}", .{ Color.gray, @as(f64, @floatFromInt(ns)) / 1_000.0, Color.reset });
     } else if (ns < 1_000_000_000) {
-        try std.fmt.format(writer, "{s}{d:.2} ms{s}", .{ Color.gray, @as(f64, @floatFromInt(ns)) / 1_000_000.0, Color.reset });
+        try writer.print("{s}{d:.2} ms{s}", .{ Color.gray, @as(f64, @floatFromInt(ns)) / 1_000_000.0, Color.reset });
     } else {
-        try std.fmt.format(writer, "{s}{d:.2} s{s}", .{ Color.yellow, @as(f64, @floatFromInt(ns)) / 1_000_000_000.0, Color.reset });
+        try writer.print("{s}{d:.2} s{s}", .{ Color.yellow, @as(f64, @floatFromInt(ns)) / 1_000_000_000.0, Color.reset });
     }
 }
 
 pub fn clearLine(writer: anytype) !void {
-    try std.fmt.format(writer, "\r\x1b[K", .{});
+    try writer.print("\r\x1b[K", .{});
 }
 
 pub fn clearScreen(writer: anytype) !void {
-    try std.fmt.format(writer, "\x1b[2J\x1b[H", .{});
+    try writer.print("\x1b[2J\x1b[H", .{});
 }
 
 pub fn moveCursorUp(writer: anytype, lines: usize) !void {
-    try std.fmt.format(writer, "\x1b[{d}A", .{lines});
+    try writer.print("\x1b[{d}A", .{lines});
 }
 
 pub fn printProgress(writer: anytype, current: usize, total: usize, suite_name: []const u8) !void {
@@ -141,23 +141,23 @@ pub fn printProgress(writer: anytype, current: usize, total: usize, suite_name: 
     const bar_width = 20;
     const filled = (current * bar_width) / total;
 
-    try std.fmt.format(writer, " {s}⠙{s} ", .{ Color.cyan, Color.reset });
+    try writer.print(" {s}⠙{s} ", .{ Color.cyan, Color.reset });
 
     // Progress bar
-    try std.fmt.format(writer, "{s}[{s}", .{ Color.dim, Color.reset });
+    try writer.print("{s}[{s}", .{ Color.dim, Color.reset });
     for (0..bar_width) |i| {
         if (i < filled) {
-            try std.fmt.format(writer, "{s}━{s}", .{ Color.bright_cyan, Color.reset });
+            try writer.print("{s}━{s}", .{ Color.bright_cyan, Color.reset });
         } else {
-            try std.fmt.format(writer, "{s}━{s}", .{ Color.gray, Color.reset });
+            try writer.print("{s}━{s}", .{ Color.gray, Color.reset });
         }
     }
-    try std.fmt.format(writer, "{s}]{s} ", .{ Color.dim, Color.reset });
+    try writer.print("{s}]{s} ", .{ Color.dim, Color.reset });
 
-    try std.fmt.format(writer, "{s}{d}%{s} ", .{ Color.bright_cyan, percent, Color.reset });
-    try std.fmt.format(writer, "{s}|{s} ", .{ Color.dim, Color.reset });
-    try std.fmt.format(writer, "{s}{s}{s}", .{ Color.gray, suite_name, Color.reset });
-    try std.fmt.format(writer, " {s}[{d}/{d}]{s}", .{ Color.dim, current, total, Color.reset });
+    try writer.print("{s}{d}%{s} ", .{ Color.bright_cyan, percent, Color.reset });
+    try writer.print("{s}|{s} ", .{ Color.dim, Color.reset });
+    try writer.print("{s}{s}{s}", .{ Color.gray, suite_name, Color.reset });
+    try writer.print(" {s}[{d}/{d}]{s}", .{ Color.dim, current, total, Color.reset });
 }
 
 /// Exit codes a forked test child reports to the parent.
@@ -199,12 +199,17 @@ pub fn applyExitCode(allocator: std.mem.Allocator, result: *TestResult, exit_cod
 
 /// Runs `func` with a fresh testing allocator and returns its exit code.
 fn runTestFunction(name: []const u8, func: *const fn () anyerror!void) u8 {
-    std.testing.allocator_instance = .{};
+    std.testing.allocator_instance = .init(std.heap.page_allocator, .{
+        .canary = 0xc3a701ba,
+        .check_write_after_free = true,
+    });
+    std.testing.io_instance = .init(std.testing.allocator, .{ .environ = std.testing.environ });
     const exit_code: u8 = if (func()) |_| ChildExit.pass else |err| blk: {
         if (err != error.SkipZigTest) std.debug.print("{s}: {s}\n", .{ name, @errorName(err) });
         break :blk errorExitCode(err);
     };
-    const leaked = std.testing.allocator_instance.deinit() == .leak;
+    std.testing.io_instance.deinit();
+    const leaked = std.testing.allocator_instance.deinit() != 0;
     if (exit_code == ChildExit.pass and leaked) return ChildExit.leak;
     return exit_code;
 }
@@ -233,74 +238,69 @@ pub fn runTestInProcess(allocator: std.mem.Allocator, test_index: usize) !TestRe
         .duration_ns = 0,
     };
 
-    const test_start = std.time.nanoTimestamp();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const test_start = std.Io.Clock.awake.now(io).toNanoseconds();
 
     // TEST_NOFORK=1 runs the test in this process so panics print full
     // traces. The runner then continues with the next test.
-    if (std.posix.getenv("TEST_NOFORK") != null) {
+    if (std.testing.environ.containsConstant("TEST_NOFORK")) {
         const exit_code = runTestFunction(t.name, t.func);
-        test_result.duration_ns = @intCast(std.time.nanoTimestamp() - test_start);
+        test_result.duration_ns = @intCast(std.Io.Clock.awake.now(io).toNanoseconds() - test_start);
         try applyExitCode(allocator, &test_result, exit_code);
         return test_result;
     }
 
     // Fork to isolate test execution. A failed fork is a failed test, not a
     // runner error, so the parallel scheduler always records an outcome.
-    const pid = std.posix.fork() catch |err| {
+    const pid = std.c.fork();
+    if (pid < 0) {
         test_result.passed = false;
-        test_result.error_msg = try std.fmt.allocPrint(allocator, "fork failed: {s}", .{@errorName(err)});
+        test_result.error_msg = try std.fmt.allocPrint(allocator, "fork failed: {t}", .{std.posix.errno(pid)});
         return test_result;
-    };
-
-    if (pid == 0) {
-        std.posix.exit(runTestFunction(t.name, t.func));
     }
+    if (pid == 0) std.c._exit(runTestFunction(t.name, t.func));
 
-    // Parent process - wait for child with 60 second timeout
     const timeout_ns: i128 = 60 * std.time.ns_per_s;
-    const deadline = std.time.nanoTimestamp() + timeout_ns;
-
+    const deadline = test_start + timeout_ns;
     var timed_out = false;
-    var wait_result: std.posix.WaitPidResult = undefined;
+    var status: c_int = 0;
 
     while (true) {
-        // Try non-blocking wait
-        wait_result = std.posix.waitpid(pid, std.posix.W.NOHANG);
-
-        // Check if child has exited
-        if (wait_result.pid == pid) {
-            break;
+        const waited = std.c.waitpid(pid, &status, std.c.W.NOHANG);
+        if (waited == pid) break;
+        if (waited < 0 and std.posix.errno(waited) != .INTR) {
+            test_result.passed = false;
+            test_result.error_msg = try std.fmt.allocPrint(allocator, "waitpid failed: {t}", .{std.posix.errno(waited)});
+            return test_result;
         }
 
-        // Check timeout
-        const now = std.time.nanoTimestamp();
-        if (now >= deadline) {
-            // Timeout - kill the child process
-            std.posix.kill(pid, std.posix.SIG.KILL) catch |err| {
-                // If we can't kill the process, report it but continue cleanup
-                std.debug.print("Warning: Failed to kill timed-out test process {d}: {}\n", .{ pid, err });
-            };
-            _ = std.posix.waitpid(pid, 0); // Clean up zombie
+        if (std.Io.Clock.awake.now(io).toNanoseconds() >= deadline) {
+            const killed = std.c.kill(pid, .KILL);
+            if (killed != 0 and std.posix.errno(killed) != .SRCH) {
+                std.debug.print("Warning: failed to kill timed-out test process {d}: {t}\n", .{ pid, std.posix.errno(killed) });
+            }
+            while (true) {
+                const reaped = std.c.waitpid(pid, &status, 0);
+                if (reaped >= 0 or std.posix.errno(reaped) != .INTR) break;
+            }
             timed_out = true;
             break;
         }
-
-        // Sleep a bit before checking again
-        std.Thread.sleep(3 * std.time.ns_per_ms);
+        try io.sleep(.fromMilliseconds(3), .awake);
     }
 
-    const test_end = std.time.nanoTimestamp();
+    const test_end = std.Io.Clock.awake.now(io).toNanoseconds();
     test_result.duration_ns = @intCast(test_end - test_start);
 
     if (timed_out) {
         test_result.passed = false;
         test_result.error_msg = try allocator.dupe(u8, "test timeout (60s)");
-    } else if (std.posix.W.IFEXITED(wait_result.status)) {
-        try applyExitCode(allocator, &test_result, std.posix.W.EXITSTATUS(wait_result.status));
-    } else if (std.posix.W.IFSIGNALED(wait_result.status)) {
-        const signal = std.posix.W.TERMSIG(wait_result.status);
+    } else if (std.c.W.IFEXITED(@bitCast(status))) {
+        try applyExitCode(allocator, &test_result, std.c.W.EXITSTATUS(@bitCast(status)));
+    } else if (std.c.W.IFSIGNALED(@bitCast(status))) {
+        const signal = std.c.W.TERMSIG(@bitCast(status));
         test_result.passed = false;
-        test_result.error_msg = try std.fmt.allocPrint(allocator, "crashed with signal {d}", .{signal});
+        test_result.error_msg = try std.fmt.allocPrint(allocator, "crashed with signal {t}", .{signal});
     } else {
         test_result.passed = false;
         test_result.error_msg = try allocator.dupe(u8, "abnormal termination");
@@ -323,13 +323,13 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
     for (results) |result| {
         const entry = try suite_map.getOrPut(result.suite);
         if (!entry.found_existing) {
-            entry.value_ptr.* = .{};
+            entry.value_ptr.* = .empty;
         }
         try entry.value_ptr.append(allocator, result);
     }
 
     // Sort suites
-    var suites: std.ArrayList([]const u8) = .{};
+    var suites: std.ArrayList([]const u8) = .empty;
     defer suites.deinit(allocator);
     var suite_iter = suite_map.iterator();
     while (suite_iter.next()) |entry| {
@@ -345,12 +345,12 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
     var failed_count: u32 = 0;
     var todo_count: u32 = 0;
     var skipped_count: u32 = 0;
-    var failed_tests = std.ArrayListUnmanaged(TestResult){};
+    var failed_tests: std.ArrayListUnmanaged(TestResult) = .empty;
     defer failed_tests.deinit(allocator);
 
-    try std.fmt.format(writer, "\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
-    try std.fmt.format(writer, " {s}Test Results{s}\n", .{ Color.bold, Color.reset });
-    try std.fmt.format(writer, "{s}─────────────────────────────────────────{s}\n\n", .{ Color.dim, Color.reset });
+    try writer.print("\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
+    try writer.print(" {s}Test Results{s}\n", .{ Color.bold, Color.reset });
+    try writer.print("{s}─────────────────────────────────────────{s}\n\n", .{ Color.dim, Color.reset });
 
     for (suites.items) |suite| {
         const tests = suite_map.get(suite).?;
@@ -379,7 +379,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
 
         // Print suite header
         if (suite_failed > 0) {
-            try std.fmt.format(writer, " {s}{s} FAIL {s} {s}{s}{s} ", .{
+            try writer.print(" {s}{s} FAIL {s} {s}{s}{s} ", .{
                 Color.bg_red,
                 Color.white,
                 Color.reset,
@@ -388,7 +388,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
                 Color.reset,
             });
         } else if (suite_todo > 0 and suite_passed == 0) {
-            try std.fmt.format(writer, " {s}{s} TODO {s} {s}{s}{s} ", .{
+            try writer.print(" {s}{s} TODO {s} {s}{s}{s} ", .{
                 Color.bg_yellow,
                 Color.black,
                 Color.reset,
@@ -397,7 +397,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
                 Color.reset,
             });
         } else {
-            try std.fmt.format(writer, " {s}{s}{s} {s}{s}{s} ", .{
+            try writer.print(" {s}{s}{s} {s}{s}{s} ", .{
                 Color.green,
                 Icons.check,
                 Color.reset,
@@ -409,13 +409,13 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
 
         // Print test counts
         if (suite_failed > 0) {
-            try std.fmt.format(writer, "{s}{d} failed{s}", .{
+            try writer.print("{s}{d} failed{s}", .{
                 Color.red,
                 suite_failed,
                 Color.reset,
             });
             if (suite_passed > 0) {
-                try std.fmt.format(writer, " {s}|{s} {s}{d} passed{s}", .{
+                try writer.print(" {s}|{s} {s}{d} passed{s}", .{
                     Color.dim,
                     Color.reset,
                     Color.green,
@@ -424,7 +424,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
                 });
             }
             if (suite_todo > 0) {
-                try std.fmt.format(writer, " {s}|{s} {s}{d} todo{s}", .{
+                try writer.print(" {s}|{s} {s}{d} todo{s}", .{
                     Color.dim,
                     Color.reset,
                     Color.yellow,
@@ -433,13 +433,13 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
                 });
             }
         } else if (suite_todo > 0) {
-            try std.fmt.format(writer, "{s}{d} todo{s}", .{
+            try writer.print("{s}{d} todo{s}", .{
                 Color.yellow,
                 suite_todo,
                 Color.reset,
             });
             if (suite_passed > 0) {
-                try std.fmt.format(writer, " {s}|{s} {s}{d} passed{s}", .{
+                try writer.print(" {s}|{s} {s}{d} passed{s}", .{
                     Color.dim,
                     Color.reset,
                     Color.green,
@@ -448,42 +448,42 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
                 });
             }
         } else {
-            try std.fmt.format(writer, "{s}({d}){s}", .{
+            try writer.print("{s}({d}){s}", .{
                 Color.green,
                 suite_passed,
                 Color.reset,
             });
         }
 
-        try std.fmt.format(writer, " ", .{});
+        try writer.print(" ", .{});
         try formatDuration(writer, suite_duration);
-        try std.fmt.format(writer, "\n", .{});
+        try writer.print("\n", .{});
 
         // Print all test names with pass/fail status on same line
         for (tests.items) |t| {
             if (t.todo) {
-                try std.fmt.format(writer, "   {s}{s} {s}(TODO){s}\n", .{
+                try writer.print("   {s}{s} {s}(TODO){s}\n", .{
                     Color.yellow,
                     t.test_name,
                     Color.yellow,
                     Color.reset,
                 });
             } else if (t.skipped) {
-                try std.fmt.format(writer, "   {s}{s} {s}(SKIP){s}\n", .{
+                try writer.print("   {s}{s} {s}(SKIP){s}\n", .{
                     Color.gray,
                     t.test_name,
                     Color.dim,
                     Color.reset,
                 });
             } else if (t.passed) {
-                try std.fmt.format(writer, "   {s}{s}{s} {s}\n", .{
+                try writer.print("   {s}{s}{s} {s}\n", .{
                     Color.green,
                     Icons.check,
                     Color.reset,
                     t.test_name,
                 });
             } else {
-                try std.fmt.format(writer, "   {s}{s}{s} {s}\n", .{
+                try writer.print("   {s}{s}{s} {s}\n", .{
                     Color.red,
                     Icons.cross,
                     Color.reset,
@@ -495,22 +495,22 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
 
     // Print detailed failure information
     if (failed_tests.items.len > 0) {
-        try std.fmt.format(writer, "\n{s}⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯{s}\n", .{
+        try writer.print("\n{s}⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯{s}\n", .{
             Color.red,
             Color.reset,
         });
-        try std.fmt.format(writer, " {s}Failed Tests {d}{s}\n", .{
+        try writer.print(" {s}Failed Tests {d}{s}\n", .{
             Color.red,
             failed_tests.items.len,
             Color.reset,
         });
-        try std.fmt.format(writer, "{s}⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯{s}\n\n", .{
+        try writer.print("{s}⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯{s}\n\n", .{
             Color.red,
             Color.reset,
         });
 
         for (failed_tests.items, 0..) |fail, idx| {
-            try std.fmt.format(writer, " {s}FAIL{s} {s}{s} {s}{s}{s}{s}\n", .{
+            try writer.print(" {s}FAIL{s} {s}{s} {s}{s}{s}{s}\n", .{
                 Color.bg_bright_red,
                 Color.reset,
                 Color.white,
@@ -522,10 +522,10 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             });
 
             if (fail.error_msg) |msg| {
-                try std.fmt.format(writer, "\n", .{});
+                try writer.print("\n", .{});
                 var lines = std.mem.tokenizeScalar(u8, msg, '\n');
                 while (lines.next()) |line| {
-                    try std.fmt.format(writer, "      {s}{s} {s}{s}{s}\n", .{
+                    try writer.print("      {s}{s} {s}{s}{s}\n", .{
                         Color.red,
                         Icons.cross,
                         Color.reset,
@@ -536,17 +536,17 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             }
 
             if (idx < failed_tests.items.len - 1) {
-                try std.fmt.format(writer, "\n", .{});
+                try writer.print("\n", .{});
             }
         }
     }
 
     // Print summary
-    try std.fmt.format(writer, "\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
-    try std.fmt.format(writer, " {s}Summary{s}\n", .{ Color.bold, Color.reset });
+    try writer.print("\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
+    try writer.print(" {s}Summary{s}\n", .{ Color.bold, Color.reset });
 
     if (failed_count > 0) {
-        try std.fmt.format(writer, "   {s}Tests:{s}  {s}{d} failed{s}", .{
+        try writer.print("   {s}Tests:{s}  {s}{d} failed{s}", .{
             Color.bold,
             Color.reset,
             Color.red,
@@ -554,7 +554,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             Color.reset,
         });
         if (passed_count > 0) {
-            try std.fmt.format(writer, " {s}|{s} {s}{d} passed{s}", .{
+            try writer.print(" {s}|{s} {s}{d} passed{s}", .{
                 Color.dim,
                 Color.reset,
                 Color.green,
@@ -563,7 +563,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             });
         }
         if (todo_count > 0) {
-            try std.fmt.format(writer, " {s}|{s} {s}{d} todo{s}", .{
+            try writer.print(" {s}|{s} {s}{d} todo{s}", .{
                 Color.dim,
                 Color.reset,
                 Color.yellow,
@@ -572,7 +572,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             });
         }
     } else {
-        try std.fmt.format(writer, "   {s}Tests:{s}  {s}{d} passed{s}", .{
+        try writer.print("   {s}Tests:{s}  {s}{d} passed{s}", .{
             Color.bold,
             Color.reset,
             Color.green,
@@ -580,7 +580,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             Color.reset,
         });
         if (todo_count > 0) {
-            try std.fmt.format(writer, " {s}|{s} {s}{d} todo{s}", .{
+            try writer.print(" {s}|{s} {s}{d} todo{s}", .{
                 Color.dim,
                 Color.reset,
                 Color.yellow,
@@ -590,7 +590,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
         }
     }
     if (skipped_count > 0) {
-        try std.fmt.format(writer, " {s}|{s} {s}{d} skipped{s}", .{
+        try writer.print(" {s}|{s} {s}{d} skipped{s}", .{
             Color.dim,
             Color.reset,
             Color.gray,
@@ -598,12 +598,12 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
             Color.reset,
         });
     }
-    try std.fmt.format(writer, " {s}({d}){s}\n", .{
+    try writer.print(" {s}({d}){s}\n", .{
         Color.dim,
         results.len,
         Color.reset,
     });
-    try std.fmt.format(writer, "{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
+    try writer.print("{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
 }
 
 const FilterNfa = struct {
@@ -766,11 +766,11 @@ const FilterNfa = struct {
     }
 
     fn matches(self: *const FilterNfa, start: u16, text: []const u8) bool {
-        var current = StateSet.initEmpty();
+        var current: StateSet = .empty;
         if (self.addEpsilonClosure(&current, start)) return true;
 
         for (text) |byte| {
-            var next = StateSet.initEmpty();
+            var next: StateSet = .empty;
             var it = current.iterator(.{});
             while (it.next()) |idx| {
                 switch (self.states[idx]) {
@@ -887,35 +887,35 @@ pub fn outputJSON(writer: anytype, results: []TestResult, duration_ns: u64) !voi
         }
     }
 
-    try std.fmt.format(writer, "{{", .{});
-    try std.fmt.format(writer, "\"success\":{s},", .{if (failed == 0) "true" else "false"});
-    try std.fmt.format(writer, "\"total\":{d},", .{results.len});
-    try std.fmt.format(writer, "\"passed\":{d},", .{passed});
-    try std.fmt.format(writer, "\"failed\":{d},", .{failed});
-    try std.fmt.format(writer, "\"todo\":{d},", .{todo});
-    try std.fmt.format(writer, "\"skipped\":{d},", .{skipped});
-    try std.fmt.format(writer, "\"duration_ms\":{d:.2},", .{@as(f64, @floatFromInt(duration_ns)) / 1_000_000.0});
-    try std.fmt.format(writer, "\"tests\":[", .{});
+    try writer.print("{{", .{});
+    try writer.print("\"success\":{s},", .{if (failed == 0) "true" else "false"});
+    try writer.print("\"total\":{d},", .{results.len});
+    try writer.print("\"passed\":{d},", .{passed});
+    try writer.print("\"failed\":{d},", .{failed});
+    try writer.print("\"todo\":{d},", .{todo});
+    try writer.print("\"skipped\":{d},", .{skipped});
+    try writer.print("\"duration_ms\":{d:.2},", .{@as(f64, @floatFromInt(duration_ns)) / 1_000_000.0});
+    try writer.print("\"tests\":[", .{});
 
     for (results, 0..) |r, i| {
-        try std.fmt.format(writer, "{{", .{});
-        try std.fmt.format(writer, "\"name\":\"{s}\",", .{escapeJSON(r.name)});
-        try std.fmt.format(writer, "\"suite\":\"{s}\",", .{escapeJSON(r.suite)});
-        try std.fmt.format(writer, "\"test_name\":\"{s}\",", .{escapeJSON(r.test_name)});
-        try std.fmt.format(writer, "\"status\":\"{s}\",", .{if (r.todo) "todo" else if (r.skipped) "skipped" else if (r.passed) "passed" else "failed"});
-        try std.fmt.format(writer, "\"duration_ms\":{d:.2}", .{@as(f64, @floatFromInt(r.duration_ns)) / 1_000_000.0});
+        try writer.print("{{", .{});
+        try writer.print("\"name\":\"{s}\",", .{escapeJSON(r.name)});
+        try writer.print("\"suite\":\"{s}\",", .{escapeJSON(r.suite)});
+        try writer.print("\"test_name\":\"{s}\",", .{escapeJSON(r.test_name)});
+        try writer.print("\"status\":\"{s}\",", .{if (r.todo) "todo" else if (r.skipped) "skipped" else if (r.passed) "passed" else "failed"});
+        try writer.print("\"duration_ms\":{d:.2}", .{@as(f64, @floatFromInt(r.duration_ns)) / 1_000_000.0});
 
         if (r.error_msg) |msg| {
-            try std.fmt.format(writer, ",\"error\":\"{s}\"", .{escapeJSON(msg)});
+            try writer.print(",\"error\":\"{s}\"", .{escapeJSON(msg)});
         }
 
-        try std.fmt.format(writer, "}}", .{});
+        try writer.print("}}", .{});
         if (i < results.len - 1) {
-            try std.fmt.format(writer, ",", .{});
+            try writer.print(",", .{});
         }
     }
 
-    try std.fmt.format(writer, "]}}\n", .{});
+    try writer.print("]}}\n", .{});
 }
 
 pub fn outputJUnit(writer: anytype, allocator: std.mem.Allocator, results: []TestResult, duration_ns: u64) !void {
@@ -935,8 +935,8 @@ pub fn outputJUnit(writer: anytype, allocator: std.mem.Allocator, results: []Tes
 
     const duration_s = @as(f64, @floatFromInt(duration_ns)) / 1_000_000_000.0;
 
-    try std.fmt.format(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", .{});
-    try std.fmt.format(writer, "<testsuites tests=\"{d}\" failures=\"{d}\" skipped=\"{d}\" time=\"{d:.3}\">\n", .{
+    try writer.print("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", .{});
+    try writer.print("<testsuites tests=\"{d}\" failures=\"{d}\" skipped=\"{d}\" time=\"{d:.3}\">\n", .{
         results.len,
         failed,
         skipped,
@@ -956,7 +956,7 @@ pub fn outputJUnit(writer: anytype, allocator: std.mem.Allocator, results: []Tes
     for (results) |result| {
         const entry = try suite_map.getOrPut(result.suite);
         if (!entry.found_existing) {
-            entry.value_ptr.* = .{};
+            entry.value_ptr.* = .empty;
         }
         try entry.value_ptr.append(allocator, result);
     }
@@ -981,7 +981,7 @@ pub fn outputJUnit(writer: anytype, allocator: std.mem.Allocator, results: []Tes
 
         const suite_duration_s = @as(f64, @floatFromInt(suite_duration)) / 1_000_000_000.0;
 
-        try std.fmt.format(writer, "  <testsuite name=\"{s}\" tests=\"{d}\" failures=\"{d}\" skipped=\"{d}\" time=\"{d:.3}\">\n", .{
+        try writer.print("  <testsuite name=\"{s}\" tests=\"{d}\" failures=\"{d}\" skipped=\"{d}\" time=\"{d:.3}\">\n", .{
             escapeXML(suite_name),
             tests.items.len,
             suite_failed,
@@ -991,27 +991,27 @@ pub fn outputJUnit(writer: anytype, allocator: std.mem.Allocator, results: []Tes
 
         for (tests.items) |t| {
             const test_duration_s = @as(f64, @floatFromInt(t.duration_ns)) / 1_000_000_000.0;
-            try std.fmt.format(writer, "    <testcase name=\"{s}\" classname=\"{s}\" time=\"{d:.3}\"", .{
+            try writer.print("    <testcase name=\"{s}\" classname=\"{s}\" time=\"{d:.3}\"", .{
                 escapeXML(t.test_name),
                 escapeXML(t.suite),
                 test_duration_s,
             });
 
             if (t.todo or t.skipped) {
-                try std.fmt.format(writer, ">\n      <skipped message=\"{s}\"/>\n    </testcase>\n", .{if (t.todo) "TODO" else "SkipZigTest"});
+                try writer.print(">\n      <skipped message=\"{s}\"/>\n    </testcase>\n", .{if (t.todo) "TODO" else "SkipZigTest"});
             } else if (!t.passed) {
-                try std.fmt.format(writer, ">\n      <failure message=\"{s}\"/>\n    </testcase>\n", .{
+                try writer.print(">\n      <failure message=\"{s}\"/>\n    </testcase>\n", .{
                     if (t.error_msg) |msg| escapeXML(msg) else "Test failed",
                 });
             } else {
-                try std.fmt.format(writer, "/>\n", .{});
+                try writer.print("/>\n", .{});
             }
         }
 
-        try std.fmt.format(writer, "  </testsuite>\n", .{});
+        try writer.print("  </testsuite>\n", .{});
     }
 
-    try std.fmt.format(writer, "</testsuites>\n", .{});
+    try writer.print("</testsuites>\n", .{});
 }
 
 fn escapeJSON(s: []const u8) []const u8 {
@@ -1030,7 +1030,7 @@ fn escapeJSON(s: []const u8) []const u8 {
     // Note: This uses page_allocator for JSON output lifetime
     // The escaped strings need to live for the duration of the output
     const allocator = std.heap.page_allocator;
-    var result: std.ArrayList(u8) = .{};
+    var result: std.ArrayList(u8) = .empty;
     result.ensureTotalCapacity(allocator, s.len) catch return s;
     for (s) |c| {
         switch (c) {
@@ -1042,7 +1042,9 @@ fn escapeJSON(s: []const u8) []const u8 {
             else => {
                 if (c < 0x20) {
                     // Control characters: use \uXXXX format
-                    std.fmt.format(result.writer(allocator), "\\u{x:0>4}", .{c}) catch return s;
+                    var escaped: [6]u8 = undefined;
+                    const bytes = std.fmt.bufPrint(&escaped, "\\u{x:0>4}", .{c}) catch return s;
+                    result.appendSlice(allocator, bytes) catch return s;
                 } else {
                     result.append(allocator, c) catch return s;
                 }
@@ -1068,7 +1070,7 @@ fn escapeXML(s: []const u8) []const u8 {
     // Note: This uses page_allocator for XML output lifetime
     // The escaped strings need to live for the duration of the output
     const allocator = std.heap.page_allocator;
-    var result: std.ArrayList(u8) = .{};
+    var result: std.ArrayList(u8) = .empty;
     result.ensureTotalCapacity(allocator, s.len) catch return s;
     for (s) |c| {
         switch (c) {
@@ -1086,10 +1088,11 @@ fn escapeXML(s: []const u8) []const u8 {
 pub const TestTask = struct {
     index: usize,
     result: ?TestResult = null,
-    mutex: std.Thread.Mutex = .{},
+    mutex: std.Io.Mutex = .init,
 };
 
 pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usize, max_workers: usize) ![]TestResult {
+    const io = std.Io.Threaded.global_single_threaded.io();
     if (test_indices.len == 0) return &[_]TestResult{};
 
     // Create task list
@@ -1107,14 +1110,14 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
 
     var next_task_idx: usize = 0;
     var completed_count: usize = 0;
-    var task_mutex = std.Thread.Mutex{};
+    var task_mutex: std.Io.Mutex = .init;
 
     const WorkerContext = struct {
         tasks_ptr: [*]TestTask,
         tasks_len: usize,
         next_idx: *usize,
         completed: *usize,
-        mutex: *std.Thread.Mutex,
+        mutex: *std.Io.Mutex,
         allocator: std.mem.Allocator,
     };
 
@@ -1122,14 +1125,14 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
         fn run(ctx: WorkerContext) void {
             while (true) {
                 // Get next task
-                ctx.mutex.lock();
+                ctx.mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
                 const task_idx = ctx.next_idx.*;
                 if (task_idx >= ctx.tasks_len) {
-                    ctx.mutex.unlock();
+                    ctx.mutex.unlock(std.Io.Threaded.global_single_threaded.io());
                     break;
                 }
                 ctx.next_idx.* += 1;
-                ctx.mutex.unlock();
+                ctx.mutex.unlock(std.Io.Threaded.global_single_threaded.io());
 
                 // Run the test. Every scheduled test records exactly one
                 // outcome, so the progress loop below always terminates.
@@ -1146,14 +1149,14 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
                     };
                 };
 
-                task.mutex.lock();
+                task.mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
                 task.result = result;
-                task.mutex.unlock();
+                task.mutex.unlock(std.Io.Threaded.global_single_threaded.io());
 
                 // Update completed count
-                ctx.mutex.lock();
+                ctx.mutex.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
                 ctx.completed.* += 1;
-                ctx.mutex.unlock();
+                ctx.mutex.unlock(std.Io.Threaded.global_single_threaded.io());
             }
         }
     }.run;
@@ -1180,9 +1183,10 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
     if (spawned == 0) workerFn(worker_ctx);
 
     // Show progress while tests run
-    const stdout = std.fs.File.stdout();
-    const writer = stdout.deprecatedWriter();
-    const start_time = std.time.milliTimestamp();
+    var output_buffer: [4096]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writerStreaming(io, &output_buffer);
+    const writer = &stdout_writer.interface;
+    const start_time = std.Io.Clock.awake.now(io).toMilliseconds();
     var check_count: usize = 0;
     var last_check_count: usize = 0;
 
@@ -1190,17 +1194,20 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
     try writer.print("\n", .{});
 
     while (true) {
-        task_mutex.lock();
+        task_mutex.lockUncancelable(io);
         const current = completed_count;
-        task_mutex.unlock();
+        task_mutex.unlock(io);
 
-        if (current >= test_indices.len) break;
+        if (current >= test_indices.len) {
+            try writer.flush();
+            break;
+        }
 
         // Count passed/failed for displaying markers
         var passed: usize = 0;
         var failed: usize = 0;
         for (0..tasks.len) |i| {
-            tasks[i].mutex.lock();
+            tasks[i].mutex.lockUncancelable(io);
             if (tasks[i].result) |r| {
                 if (r.passed) {
                     passed += 1;
@@ -1208,7 +1215,7 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
                     failed += 1;
                 }
             }
-            tasks[i].mutex.unlock();
+            tasks[i].mutex.unlock(io);
         }
 
         // Print new check/cross marks
@@ -1231,7 +1238,7 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
 
         // Only update progress line if we printed new marks
         if (check_count != last_check_count) {
-            const elapsed_ms = std.time.milliTimestamp() - start_time;
+            const elapsed_ms = std.Io.Clock.awake.now(io).toMilliseconds() - start_time;
             const elapsed_sec = @as(f64, @floatFromInt(elapsed_ms)) / 1000.0;
             const rate = if (elapsed_sec > 0) @as(f64, @floatFromInt(current)) / elapsed_sec else 0;
 
@@ -1245,7 +1252,8 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
             last_check_count = check_count;
         }
 
-        std.Thread.sleep(50 * std.time.ns_per_ms); // Update every 50ms for smoother output
+        try writer.flush();
+        try io.sleep(.fromMilliseconds(50), .awake); // Update every 50ms for smoother output
     }
 
     try writer.print("\n", .{});
@@ -1256,7 +1264,7 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
     }
 
     // Collect results
-    var results: std.ArrayList(TestResult) = .{};
+    var results: std.ArrayList(TestResult) = .empty;
     for (tasks) |task| {
         if (task.result) |result| {
             try results.append(allocator, result);
@@ -1270,7 +1278,7 @@ pub fn printSlowestTests(writer: anytype, allocator: std.mem.Allocator, results:
     if (results.len == 0) return;
 
     // Create a copy for sorting
-    var sorted: std.ArrayList(TestResult) = .{};
+    var sorted: std.ArrayList(TestResult) = .empty;
     defer sorted.deinit(allocator);
 
     for (results) |r| {
@@ -1287,15 +1295,15 @@ pub fn printSlowestTests(writer: anytype, allocator: std.mem.Allocator, results:
     const display_count = @min(count, sorted.items.len);
     if (display_count == 0) return;
 
-    try std.fmt.format(writer, "\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
-    try std.fmt.format(writer, " {s}Slowest Tests ({d}){s}\n", .{ Color.bold, display_count, Color.reset });
-    try std.fmt.format(writer, "{s}─────────────────────────────────────────{s}\n\n", .{ Color.dim, Color.reset });
+    try writer.print("\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
+    try writer.print(" {s}Slowest Tests ({d}){s}\n", .{ Color.bold, display_count, Color.reset });
+    try writer.print("{s}─────────────────────────────────────────{s}\n\n", .{ Color.dim, Color.reset });
 
     for (sorted.items[0..display_count]) |t| {
         const icon = if (t.skipped) Icons.dot else if (t.passed) Icons.check else Icons.cross;
         const color = if (t.skipped) Color.gray else if (t.passed) Color.green else Color.red;
 
-        try std.fmt.format(writer, " {s}{s}{s} {s}{s}.{s}{s} ", .{
+        try writer.print(" {s}{s}{s} {s}{s}.{s}{s} ", .{
             color,
             icon,
             Color.reset,
@@ -1305,7 +1313,7 @@ pub fn printSlowestTests(writer: anytype, allocator: std.mem.Allocator, results:
             Color.reset,
         });
         try formatDuration(writer, t.duration_ns);
-        try std.fmt.format(writer, "\n", .{});
+        try writer.print("\n", .{});
     }
 }
 
@@ -1394,7 +1402,7 @@ test "matchesFilter handles literals, wildcards, alternation, negated classes, a
     try std.testing.expect(matchesFilter("foo)bar", "foo)bar"));
 
     // Bounded execution against catastrophic-backtracking patterns
-    const long_b = "b" ** 4096;
+    const long_b = &@as([4096]u8, @splat('b'));
     try std.testing.expect(!matchesFilter(long_b, ".*.*.*.*.*.*.*.*(a|aa|aaa)"));
 }
 

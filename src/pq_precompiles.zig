@@ -208,14 +208,14 @@ test "NTT precompile negacyclic ring multiplication matches schoolbook for ML-DS
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var a = [_]u64{0} ** MLDSA.n;
-    var b = [_]u64{0} ** MLDSA.n;
+    var a = @as([MLDSA.n]u64, @splat(0));
+    var b = @as([MLDSA.n]u64, @splat(0));
     a[0] = 5;
     a[MLDSA.n - 1] = 100;
     b[0] = 7;
     b[MLDSA.n - 1] = 200;
 
-    var expected = [_]u64{0} ** MLDSA.n;
+    var expected = @as([MLDSA.n]u64, @splat(0));
     for (0..MLDSA.n) |i| {
         if (a[i] == 0) continue;
         for (0..MLDSA.n) |j| {
@@ -229,8 +229,8 @@ test "NTT precompile negacyclic ring multiplication matches schoolbook for ML-DS
         }
     }
 
-    var in_a = [_]u8{0} ** (2 + MLDSA.n * 4);
-    var in_b = [_]u8{0} ** (2 + MLDSA.n * 4);
+    var in_a = @as([2 + MLDSA.n * 4]u8, @splat(0));
+    var in_b = @as([2 + MLDSA.n * 4]u8, @splat(0));
     in_a[0] = 1;
     in_b[0] = 1;
     for (0..MLDSA.n) |i| {
@@ -242,7 +242,7 @@ test "NTT precompile negacyclic ring multiplication matches schoolbook for ML-DS
     const nb = try executeNtt(null, allocator, &in_b, 10_000);
     defer allocator.free(nb.output);
 
-    var in_inv = [_]u8{0} ** (2 + MLDSA.n * 4);
+    var in_inv = @as([2 + MLDSA.n * 4]u8, @splat(0));
     in_inv[0] = 1;
     in_inv[1] = 1;
     for (0..MLDSA.n) |i| {
@@ -290,7 +290,7 @@ test "NTT precompile Falcon roundtrip and strict input/gas validation" {
     try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{ 0, 2 }, 10_000));
     try testing.expectError(error.InvalidInput, executeNtt(null, allocator, &.{ 0, 0, 0, 1 }, 10_000));
 
-    var falcon_in = [_]u8{0} ** (2 + FALCON.n * 2);
+    var falcon_in = @as([2 + FALCON.n * 2]u8, @splat(0));
     falcon_in[0] = 0; // Falcon ring
     falcon_in[1] = 0; // forward NTT
     std.mem.writeInt(u16, falcon_in[2..4], 1234, .big);
@@ -303,7 +303,7 @@ test "NTT precompile Falcon roundtrip and strict input/gas validation" {
     try testing.expectEqual(@as(u64, 1112), fwd.gas_used);
 
     // Inverse NTT recovers original polynomial verbatim.
-    var falcon_inv = [_]u8{0} ** (2 + FALCON.n * 2);
+    var falcon_inv = @as([2 + FALCON.n * 2]u8, @splat(0));
     falcon_inv[0] = 0;
     falcon_inv[1] = 1;
     @memcpy(falcon_inv[2..], fwd.output);

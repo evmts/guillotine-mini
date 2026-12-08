@@ -345,24 +345,24 @@ pub fn verifyKzgProof(
 }
 
 test "bls12_blst: infinity identity operations and KZG verification" {
-    const inf_g1 = [_]u8{0} ** (2 * G1_SIZE);
+    const inf_g1 = @as([2 * G1_SIZE]u8, @splat(0));
     var out_g1: [G1_SIZE]u8 = undefined;
     try g1Add(&inf_g1, &out_g1);
     try std.testing.expect(isZero(&out_g1));
 
-    const inf_pair = [_]u8{0} ** PAIRING_PAIR_SIZE;
+    const inf_pair = @as([PAIRING_PAIR_SIZE]u8, @splat(0));
     try std.testing.expect(try pairingCheck(&inf_pair));
 
     // Constant zero polynomial p(x) = 0: commitment = proof = G1_INF, y = 0, z = 42.
-    var g1_inf = [_]u8{0} ** 48;
+    var g1_inf = @as([48]u8, @splat(0));
     g1_inf[0] = 0xc0;
-    var z_val = [_]u8{0} ** 32;
+    var z_val = @as([32]u8, @splat(0));
     z_val[31] = 42;
-    const zero_scalar = [_]u8{0} ** 32;
+    const zero_scalar = @as([32]u8, @splat(0));
     try std.testing.expect(try verifyKzgProof(&g1_inf, &z_val, &zero_scalar, &g1_inf));
 
     // Wrong evaluation y = 1 for zero polynomial must reject.
-    var one_scalar = [_]u8{0} ** 32;
+    var one_scalar = @as([32]u8, @splat(0));
     one_scalar[31] = 1;
     try std.testing.expect(!(try verifyKzgProof(&g1_inf, &z_val, &one_scalar, &g1_inf)));
 }

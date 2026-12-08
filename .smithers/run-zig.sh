@@ -18,15 +18,15 @@ echo $$ > "$lock/pid"
 trap 'rm -rf "$lock"' EXIT
 trap 'exit 130' INT TERM
 
-# Resolve Zig 0.15.2 reliably across macOS (mise/zvm) and Linux hosts
+# Resolve Zig 0.17.1 reliably across macOS (mise/zvm) and Linux hosts
 if [ -n "${ZIG_BIN:-}" ] && [ -x "${ZIG_BIN}" ]; then
   zig_cmd="$ZIG_BIN"
-elif [ -x "$HOME/.local/share/mise/installs/zig/0.15.2/bin/zig" ]; then
-  zig_cmd="$HOME/.local/share/mise/installs/zig/0.15.2/bin/zig"
-elif [ -x "$HOME/zig-0.15.2/zig" ]; then
-  zig_cmd="$HOME/zig-0.15.2/zig"
-elif [ -x "$HOME/.zvm/0.15.2/zig" ]; then
-  zig_cmd="$HOME/.zvm/0.15.2/zig"
+elif [ -x "$HOME/.local/share/mise/installs/zig/0.17.1/bin/zig" ]; then
+  zig_cmd="$HOME/.local/share/mise/installs/zig/0.17.1/bin/zig"
+elif [ -x "$HOME/zig-0.17.1/zig" ]; then
+  zig_cmd="$HOME/zig-0.17.1/zig"
+elif [ -x "$HOME/.zvm/0.17.1/zig" ]; then
+  zig_cmd="$HOME/.zvm/0.17.1/zig"
 else
   zig_cmd="zig"
 fi

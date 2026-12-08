@@ -61,14 +61,14 @@ pub fn format_ops_per_sec_buf(buf: *[32]u8, ops: usize, elapsed_ns: u64) []const
 
 /// Format nanoseconds into a NUL-padded fixed array (kept for existing callers).
 pub fn format_ns(ns: u64) [32]u8 {
-    var buf: [32]u8 = [_]u8{0} ** 32;
+    var buf: [32]u8 = @as([32]u8, @splat(0));
     _ = format_ns_buf(&buf, ns);
     return buf;
 }
 
 /// Format operations per second into a NUL-padded fixed array (kept for existing callers).
 pub fn format_ops_per_sec(ops: usize, elapsed_ns: u64) [32]u8 {
-    var buf: [32]u8 = [_]u8{0} ** 32;
+    var buf: [32]u8 = @as([32]u8, @splat(0));
     _ = format_ops_per_sec_buf(&buf, ops, elapsed_ns);
     return buf;
 }
@@ -95,18 +95,34 @@ pub fn print_result(r: BenchResult) void {
     }
 }
 
+/// Monotonic elapsed-time measurement for the standalone benchmarks.
+pub const Timer = struct {
+    started_at: std.Io.Timestamp,
+
+    pub fn start() Timer {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        return .{ .started_at = std.Io.Clock.awake.now(io) };
+    }
+
+    pub fn read(self: Timer) u64 {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const elapsed = self.started_at.durationTo(std.Io.Clock.awake.now(io));
+        return @intCast(elapsed.toNanoseconds());
+    }
+};
+
 /// Collector for a suite of benchmarks that prints human-readable tables and
 /// optionally writes a JSON summary to `BENCH_JSON_OUT` (for Smithers `outFiles`).
 pub const BenchSuite = struct {
     allocator: std.mem.Allocator,
     suite_name: []const u8,
-    results: std.ArrayListUnmanaged(BenchResult) = .{},
+    results: std.ArrayListUnmanaged(BenchResult) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, suite_name: []const u8) BenchSuite {
         std.debug.print("\n", .{});
-        std.debug.print("=" ** 104 ++ "\n", .{});
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n", .{});
         std.debug.print("  Benchmark Suite: {s}\n", .{suite_name});
-        std.debug.print("=" ** 104 ++ "\n", .{});
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n", .{});
         return .{
             .allocator = allocator,
             .suite_name = suite_name,
@@ -149,29 +165,23 @@ pub const BenchSuite = struct {
     }
 
     /// Write JSON report if `BENCH_JSON_OUT` env var is set (prints closing banner).
-    pub fn finish(self: *BenchSuite) !void {
-        std.debug.print("=" ** 104 ++ "\n\n", .{});
-        try self.writeJsonIfRequested();
+    pub fn finish(self: *BenchSuite, io: std.Io, env: *const std.process.Environ.Map) !void {
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n\n", .{});
+        try self.writeJsonIfRequested(io, env);
     }
 
     /// Write JSON report if `BENCH_JSON_OUT` env var is set (no banner).
-    pub fn writeJsonIfRequested(self: *BenchSuite) !void {
-        const out_path = std.process.getEnvVarOwned(self.allocator, "BENCH_JSON_OUT") catch |err| switch (err) {
-            error.EnvironmentVariableNotFound => return,
-            else => return err,
-        };
-        defer self.allocator.free(out_path);
+    pub fn writeJsonIfRequested(self: *BenchSuite, io: std.Io, env: *const std.process.Environ.Map) !void {
+        const out_path = env.get("BENCH_JSON_OUT") orelse return;
         if (out_path.len == 0) return;
-
-        if (std.fs.path.dirname(out_path)) |dir_path| {
-            if (dir_path.len > 0) {
-                try std.fs.cwd().makePath(dir_path);
-            }
+        const cwd = std.Io.Dir.cwd();
+        if (std.Io.Dir.path.dirname(out_path)) |dir| {
+            if (dir.len > 0) try cwd.createDirPath(io, dir);
         }
 
-        var json_buf: std.ArrayListUnmanaged(u8) = .{};
-        defer json_buf.deinit(self.allocator);
-        const writer = json_buf.writer(self.allocator);
+        var json_buf: std.Io.Writer.Allocating = .init(self.allocator);
+        defer json_buf.deinit();
+        const writer = &json_buf.writer;
 
         try writer.writeAll("{\n  \"suite\": ");
         try writeJsonString(writer, self.suite_name);
@@ -193,9 +203,7 @@ pub const BenchSuite = struct {
         }
         try writer.writeAll("  ]\n}\n");
 
-        const file = try std.fs.cwd().createFile(out_path, .{ .truncate = true });
-        defer file.close();
-        try file.writeAll(json_buf.items);
+        try cwd.writeFile(io, .{ .sub_path = out_path, .data = json_buf.written() });
     }
 };
 

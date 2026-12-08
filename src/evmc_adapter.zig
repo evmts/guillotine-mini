@@ -288,14 +288,13 @@ const hardfork_to_evmc_mapping = .{
 };
 
 comptime {
-    for (@typeInfo(Hardfork).@"enum".fields) |field| {
-        const fork: Hardfork = @enumFromInt(field.value);
-        if (@intFromEnum(fork) <= @intFromEnum(Hardfork.OSAKA)) {
+    for (std.enums.values(Hardfork)) |fork| {
+        if (@backingInt(fork) <= @backingInt(Hardfork.OSAKA)) {
             var found = false;
             for (hardfork_to_evmc_mapping) |entry| {
-                if (std.mem.eql(u8, field.name, entry[0])) found = true;
+                if (std.mem.eql(u8, @tagName(fork), entry[0])) found = true;
             }
-            if (!found) @compileError("unmapped Hardfork variant <= OSAKA: " ++ field.name);
+            if (!found) @compileError("unmapped Hardfork variant <= OSAKA: " ++ @tagName(fork));
         }
     }
 }
@@ -305,7 +304,7 @@ comptime {
 /// mapping is written without an exhaustive switch so newer Voltaire
 /// `Hardfork` variants compile without changes here.
 pub fn fromHardfork(hardfork: Hardfork) EvmcRevision {
-    if (@intFromEnum(hardfork) > @intFromEnum(Hardfork.OSAKA)) return .experimental;
+    if (@backingInt(hardfork) > @backingInt(Hardfork.OSAKA)) return .experimental;
     inline for (hardfork_to_evmc_mapping) |entry| {
         if (@hasField(Hardfork, entry[0]) and hardfork == @field(Hardfork, entry[0])) return entry[1];
     }
@@ -336,11 +335,10 @@ pub fn toHardfork(revision: EvmcRevision) Hardfork {
 }
 
 fn newestHardfork() Hardfork {
-    const fields = @typeInfo(Hardfork).@"enum".fields;
-    var newest: Hardfork = @enumFromInt(fields[0].value);
-    inline for (fields) |field| {
-        const fork: Hardfork = @enumFromInt(field.value);
-        if (@intFromEnum(fork) > @intFromEnum(newest)) newest = fork;
+    const forks = std.enums.values(Hardfork);
+    var newest = forks[0];
+    for (forks) |fork| {
+        if (@backingInt(fork) > @backingInt(newest)) newest = fork;
     }
     return newest;
 }
@@ -380,7 +378,7 @@ pub const EvmcHostBridge = struct {
     warm_storage: std.AutoHashMapUnmanaged(SlotKey, void) = .{},
     selfdestructed: std.AutoHashMapUnmanaged(Address, void) = .{},
     block_hashes: std.AutoHashMapUnmanaged(i64, [32]u8) = .{},
-    logs: std.ArrayList(RecordedLog) = .{},
+    logs: std.ArrayList(RecordedLog) = .empty,
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator, host: HostInterface, options: Options) EvmcHostBridge {

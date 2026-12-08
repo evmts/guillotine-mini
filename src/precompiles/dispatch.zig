@@ -23,7 +23,7 @@ pub const ecrecover = struct {
         gas_limit: u64,
     ) PrecompileError!PrecompileResult {
         if (gas_limit < GAS) return error.OutOfGas;
-        var input_buf: [128]u8 = [_]u8{0} ** 128;
+        var input_buf: [128]u8 = @as([128]u8, @splat(0));
         const copy_len = @min(input.len, 128);
         @memcpy(input_buf[0..copy_len], input[0..copy_len]);
         var v_valid = input_buf[63] == 27 or input_buf[63] == 28;

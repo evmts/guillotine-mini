@@ -48,7 +48,7 @@ const std = @import("std");
 pub const Address = [20]u8;
 
 /// EIP-4788 system address. EIP-7708 logs are emitted from this address.
-pub const SYSTEM_ADDRESS: Address = [_]u8{0xff} ** 19 ++ [_]u8{0xfe};
+pub const SYSTEM_ADDRESS: Address = @as([19]u8, @splat(0xff)) ++ [_]u8{0xfe};
 
 fn keccak256(comptime input: []const u8) [32]u8 {
     @setEvalBranchQuota(200_000);
@@ -87,7 +87,7 @@ pub fn hasFork(comptime H: type, comptime name: []const u8) bool {
 pub inline fn isAtLeast(fork: anytype, comptime name: []const u8) bool {
     const H = HardforkOf(@TypeOf(fork));
     if (comptime !@hasField(H, name)) return false;
-    return @intFromEnum(fork) >= @intFromEnum(@field(H, name));
+    return @backingInt(fork) >= @backingInt(@field(H, name));
 }
 
 /// EIP-7939 opcode byte for CLZ.
@@ -96,7 +96,7 @@ pub const CLZ_OPCODE: u8 = 0x1e;
 pub const CLZ_GAS: u64 = 5;
 
 /// EIP-7951 P256VERIFY precompile address (0x0100).
-pub const P256VERIFY_ADDRESS: Address = [_]u8{0} ** 18 ++ [_]u8{ 0x01, 0x00 };
+pub const P256VERIFY_ADDRESS: Address = @as([18]u8, @splat(0)) ++ [_]u8{ 0x01, 0x00 };
 /// EIP-7951 P256VERIFY gas cost.
 pub const P256VERIFY_GAS: u64 = 6900;
 /// EIP-7951 P256VERIFY input length: hash || r || s || qx || qy.
@@ -1037,7 +1037,7 @@ const ForkWithAmsterdam = enum { BERLIN, LONDON, MERGE, SHANGHAI, CANCUN, PRAGUE
 const ForkWithoutOsaka = enum { CANCUN, PRAGUE };
 
 fn testAddress(last_byte: u8) Address {
-    var a: Address = [_]u8{0} ** 20;
+    var a: Address = @as([20]u8, @splat(0));
     a[19] = last_byte;
     return a;
 }
@@ -1164,7 +1164,7 @@ test "transferLog builds a LOG3 from the system address" {
 }
 
 test "transferLog zero-pads a full 20-byte address into the topic" {
-    const from: Address = [_]u8{0xff} ** 20;
+    const from: Address = @as([20]u8, @splat(0xff));
     const log = eth_transfer_log.transferLog(from, testAddress(1), 1).?;
     try testing.expectEqual(@as(u256, std.math.maxInt(u160)), log.topics()[1]);
 }
@@ -1517,7 +1517,7 @@ test "EIP-7954 raises max code and initcode sizes on Amsterdam" {
 }
 
 test "EIP-8024 decodeSingle covers 17..235 bijectively and rejects 0x5b..0x7f" {
-    var seen = [_]bool{false} ** 256;
+    var seen = @as([256]bool, @splat(false));
     var valid_count: usize = 0;
     for (0..256) |i| {
         const imm: u8 = @intCast(i);
@@ -1540,7 +1540,7 @@ test "EIP-8024 decodeSingle covers 17..235 bijectively and rejects 0x5b..0x7f" {
 }
 
 test "EIP-8024 decodePair covers all 210 valid pairs and rejects 0x52..0x7f" {
-    var seen = [_][30]bool{[_]bool{false} ** 30} ** 30;
+    var seen = @as([30][30]bool, @splat(@as([30]bool, @splat(false))));
     var valid_count: usize = 0;
     for (0..256) |i| {
         const imm: u8 = @intCast(i);

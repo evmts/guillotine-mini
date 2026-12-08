@@ -31,11 +31,12 @@ pub fn registerLeanDiff(
 
     const run = b.addRunArtifact(exe);
     run.has_side_effects = true;
-    run.addArg(b.pathFromRoot(oracle_rel_path));
-    if (b.args) |args| run.addArgs(args);
+    run.addArg(oracle_rel_path);
+    run.setCwd(b.path("."));
+    run.addPassthruArgs();
     // A missing oracle fails the step instead of exiting 0 with a SKIP. Set
     // LEAN_DIFF_REQUIRE=0 in the environment to opt back into skipping.
-    const require = b.graph.env_map.get("LEAN_DIFF_REQUIRE") orelse "";
+    const require = b.graph.environ_map.get("LEAN_DIFF_REQUIRE") orelse "";
     if (require.len == 0) run.setEnvironmentVariable("LEAN_DIFF_REQUIRE", "1");
 
     const has_lean_project = pathExists(b, "spec/lean/lakefile.lean") or pathExists(b, "spec/lean/lakefile.toml");
@@ -87,6 +88,6 @@ fn linkRustSupport(compile: *std.Build.Step.Compile, target: std.Build.ResolvedT
 }
 
 fn pathExists(b: *std.Build, sub_path: []const u8) bool {
-    b.build_root.handle.access(sub_path, .{}) catch return false;
+    b.root.access(b.graph.io, sub_path, .{}) catch return false;
     return true;
 }

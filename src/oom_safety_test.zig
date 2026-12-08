@@ -42,10 +42,7 @@ fn check(err: ?anyerror) anyerror!void {
 fn render(allocator: Allocator, target: anytype, comptime method: anytype, extra: anytype) anyerror![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
-    @call(.auto, method, .{ target, &out.writer } ++ extra) catch |e| switch (e) {
-        error.WriteFailed => return error.OutOfMemory,
-        else => return e,
-    };
+    @call(.auto, method, .{ target, &out.writer } ++ extra) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
 

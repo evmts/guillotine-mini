@@ -250,9 +250,8 @@ test "EvmConfig - system contract flags" {
 }
 
 test "EvmConfig - getHardforkFromString parses every Hardfork tag" {
-    inline for (@typeInfo(Hardfork).@"enum".fields) |field| {
-        const expected: Hardfork = @enumFromInt(field.value);
-        try testing.expectEqual(expected, EvmConfig.getHardforkFromString(field.name));
+    for (std.enums.values(Hardfork)) |fork| {
+        try testing.expectEqual(fork, EvmConfig.getHardforkFromString(@tagName(fork)));
     }
 }
 

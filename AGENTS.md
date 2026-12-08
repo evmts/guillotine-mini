@@ -74,10 +74,10 @@ Read and maintain `.smithers/wiki/`:
 
 ## 7. Agent DevX, Microarchitecture Telemetry & Evals
 
-Bootstrap the exact Zig `0.15.2` + LLVM/PMU environment and verify cache-pressure, branch-prediction, and observability gates:
+Bootstrap the exact Zig `0.17.1` + LLVM/PMU environment and verify cache-pressure, branch-prediction, and observability gates:
 
 ```sh
-bash scripts/agent-env.sh --doctor                               # Verify Zig 0.15.2, smthrs, llvm-mca, xctrace/perf
+bash scripts/agent-env.sh --doctor                               # Verify Zig 0.17.1, smthrs, llvm-mca, xctrace/perf
 node scripts/observability-lint.mjs --stats                      # CI concurrency, Smithers cache hygiene, docs drift
 bash scripts/agent-env.sh -- zig build test-microarch            # Hot-struct cache-line gates & PMU unit tests
 bash scripts/agent-env.sh -- zig build bench-microarch -Doptimize=ReleaseFast -- --check-invariants --json .bench-results/microarch.json

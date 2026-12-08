@@ -20,7 +20,7 @@ const HostInterface = host_mod.HostInterface;
 // ---------------------------------------------------------------------------
 
 const Asm = struct {
-    list: std.ArrayList(u8) = .{},
+    list: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *Asm) void {
         self.list.deinit(testing.allocator);
@@ -546,7 +546,7 @@ test "EVMC revision converters round-trip Frontier through Osaka" {
 
 test "EVMC experimental revision maps to the newest Voltaire fork" {
     const newest = evmc.toHardfork(.experimental);
-    try testing.expect(@intFromEnum(newest) >= @intFromEnum(Hardfork.OSAKA));
+    try testing.expect(@backingInt(newest) >= @backingInt(Hardfork.OSAKA));
     const expected: evmc.EvmcRevision = if (newest == .OSAKA) .osaka else .experimental;
     try testing.expectEqual(expected, evmc.fromHardfork(newest));
 }
@@ -627,7 +627,7 @@ test "EvmcHostBridge round-trips host state operations and emits Inspector event
     });
     defer bridge.deinit();
 
-    const block_hash = [_]u8{0xab} ** 32;
+    const block_hash = @as([32]u8, @splat(0xab));
     try bridge.setBlockHash(12344, block_hash);
 
     const iface = evmc.EvmcHostBridge.hostInterface();

@@ -253,8 +253,8 @@ test "CallParams hardfork validation, accessors, and clone/deinit lifecycle" {
     const callee = Address.fromU256(0x202);
 
     // EIP-3860 initcode size cap applies only from Shanghai onward.
-    const max_init = [_]u8{0x00} ** 49_152;
-    const over_init = [_]u8{0x00} ** 49_153;
+    const max_init = @as([49_152]u8, @splat(0x00));
+    const over_init = @as([49_153]u8, @splat(0x00));
     const at_limit: DefaultParams = .{ .create = .{
         .caller = caller,
         .value = 0,

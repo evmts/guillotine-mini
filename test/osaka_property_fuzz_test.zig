@@ -67,15 +67,17 @@ test "CLZ differential at every power boundary and on sparse, dense and uniform 
     }
 }
 
-fn fuzzClz(_: void, bytes: []const u8) !void {
-    var buf = [_]u8{0} ** 32;
+fn fuzzClz(_: void, smith: *t.Smith) !void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    var buf = @as([32]u8, @splat(0));
     const n = @min(buf.len, bytes.len);
     @memcpy(buf[32 - n ..], bytes[0..n]);
     try checkClz(std.mem.readInt(u256, &buf, .big));
 }
 
 test "fuzz CLZ immediate" {
-    try t.fuzz({}, fuzzClz, .{ .corpus = &.{ "\xff", "\x01" ++ "\x00" ** 31, "\xff" ** 32 } });
+    try t.fuzz({}, fuzzClz, .{ .corpus = &.{ "\xff", &([_]u8{1} ++ @as([31]u8, @splat(0))), &@as([32]u8, @splat(0xff)) } });
 }
 
 const Lengths = struct {
@@ -118,7 +120,7 @@ fn failedWith(result: Evm.CallResult, reason: []const u8) !void {
 // Large declarations use a zero modulus implicit in the right padding. This
 // exercises pricing and the length gate without timing big integer arithmetic.
 fn checkPrice(vm: *Evm, lens: Lengths, head: [32]u8) !?u64 {
-    var buf = [_]u8{0} ** (96 + 1100 + 32);
+    var buf = @as([96 + 1100 + 32]u8, @splat(0));
     lens.write(&buf);
     const offset = 96 + @as(usize, lens.base);
     const n = @min(32, lens.exp);
@@ -187,7 +189,7 @@ test "ModExp fork pricing, monotonic operand growth and exact funding" {
     defer vm.deinit();
     for (0..3) |axis| {
         for ([_]u256{ 1025, @as(u256, 1) << 64, std.math.maxInt(u256) }) |len| {
-            var buf = [_]u8{0} ** 96;
+            var buf = @as([96]u8, @splat(0));
             std.mem.writeInt(u256, buf[32 * axis ..][0..32], len, .big);
             try failedWith(vm.inner_call(call(modexp, &buf, std.math.maxInt(u64))), "InvalidInput");
         }
@@ -235,8 +237,10 @@ test "ModExp small results agree with repeated modular multiplication" {
     }
 }
 
-fn fuzzModexp(_: void, bytes: []const u8) !void {
-    var buf = [_]u8{0} ** 40;
+fn fuzzModexp(_: void, smith: *t.Smith) !void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    var buf = @as([40]u8, @splat(0));
     const n = @min(bytes.len, buf.len);
     @memcpy(buf[0..n], bytes[0..n]);
     try checkLengths(.{
@@ -251,7 +255,7 @@ test "fuzz ModExp lengths, exponent head and small operands" {
     try t.fuzz({}, fuzzModexp, .{ .corpus = &.{ "\x04\x00\x04\x00\x04\x00", "\x04\x01", "\x00\x21\x00\x21\x00\x20\x01\xff\x80" } });
 }
 
-const one_word = ([_]u8{0} ** 31) ++ [_]u8{1};
+const one_word = (@as([31]u8, @splat(0))) ++ [_]u8{1};
 
 // Algebraic test fixture with private scalar and nonce both 1: Q = G,
 // r = G.x, s = (digest + r) mod n. Includes a zero digest.
@@ -367,10 +371,12 @@ test "P256VERIFY code precedence and caller-visible status, data and gas" {
     }
 }
 
-fn fuzzP256(_: void, bytes: []const u8) !void {
+fn fuzzP256(_: void, smith: *t.Smith) !void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
     // Gas, mode, code length, deployed code, calldata. Every remaining byte
     // feeds the actual program or precompile without PRNG seed indirection.
-    var hdr = [_]u8{0} ** 4;
+    var hdr = @as([4]u8, @splat(0));
     const n = @min(4, bytes.len);
     @memcpy(hdr[0..n], bytes[0..n]);
     const body = bytes[n..];
@@ -496,20 +502,22 @@ test "arbitrary bytecode and stateful programs conserve gas and restore the encl
         const gas = r.uintAtMost(u32, 100_000);
         errdefer std.debug.print("snapshot case {d}, model {any}, gas {d}, code {x}\n", .{ i, model, gas, code });
         try checkProgram(code, gas, model, null);
-        const halt: End = @enumFromInt(i % 3);
+        const halt: End = @fromBackingInt(@intCast(i % 3));
         try checkProgram(&model.program(halt), 100_000, model, halt);
     }
 }
 
-fn fuzzProgram(_: void, bytes: []const u8) !void {
-    var hdr = [_]u8{0} ** 6;
+fn fuzzProgram(_: void, smith: *t.Smith) !void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    var hdr = @as([6]u8, @splat(0));
     const n = @min(bytes.len, hdr.len);
     @memcpy(hdr[0..n], bytes[0..n]);
     const code = bytes[n..][0..@min(128, bytes.len - n)];
     const model = Model{ .key = hdr[2], .before = hdr[3], .after = hdr[4], .transfer = hdr[5] };
     const gas = std.mem.readInt(u16, hdr[0..2], .big);
     try checkProgram(code, gas, model, null);
-    const halt: End = @enumFromInt(hdr[5] % 3);
+    const halt: End = @fromBackingInt(@intCast(hdr[5] % 3));
     try checkProgram(&model.program(halt), 100_000, model, halt);
 }
 
