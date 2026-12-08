@@ -22,10 +22,17 @@ const prose = skill.replace(/^```[\s\S]*?^```$/gm, '')
 /** The lines an example must print: the text after each `// =>`. */
 const expected = source => [...source.matchAll(/\/\/ => (.*)$/gm)].map(match => match[1])
 
+// A parent that sets FORCE_COLOR (nx, turbo, some CI) makes Node and Bun colour
+// what console.log prints for bigints, booleans and objects. Node also warns on
+// stderr when NO_COLOR is set beside FORCE_COLOR, so examples get FORCE_COLOR=0 alone.
+const plainEnv = Object.fromEntries(
+  Object.entries({ ...process.env, FORCE_COLOR: '0' }).filter(([key]) => key !== 'NO_COLOR' && key !== 'NODE_DISABLE_COLORS'),
+)
+
 function run(name) {
   // node:wasi is a Node API, so the raw ABI example always runs under Node.
   const runner = name.endsWith('.mjs') ? process.execPath : (process.env.SKILL_RUNNER ?? process.execPath)
-  const result = spawnSync(runner, [`examples/skill/${name}`], { cwd: fileURLToPath(root), encoding: 'utf8' })
+  const result = spawnSync(runner, [`examples/skill/${name}`], { cwd: fileURLToPath(root), encoding: 'utf8', env: plainEnv })
   assert.equal(result.status, 0, `${name} exited ${result.status}\n${result.stderr}`)
   return result.stdout.trimEnd().split('\n')
 }
