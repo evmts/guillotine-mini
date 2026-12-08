@@ -254,10 +254,10 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/precompiles/wasm_host.zig` | `run` | ABI:1 |
 | `src/precompiles/wasm_module.zig` | `<module>` | ArenaAllocator:1, wasm_allocator:1 |
 | `src/precompiles/wasm_module.zig` | `address` | ABI:1 |
-| `src/precompiles/wasm_module.zig` | `execute` | ABI:1 |
+| `src/precompiles/wasm_module.zig` | `execute` | ABI:1, free:1, wasm_allocator:1 |
 | `src/precompiles/wasm_module.zig` | `gas_used` | ABI:1 |
 | `src/precompiles/wasm_module.zig` | `output_ptr` | ABI:1 |
-| `src/precompiles/wasm_module.zig` | `prepare` | ABI:1, alloc:1 |
+| `src/precompiles/wasm_module.zig` | `prepare` | ABI:1, alloc:1, free:2, wasm_allocator:1 |
 | `src/root_c.zig` | `<module>` | DebugAllocator:1, wasm_allocator:1 |
 | `src/root_c.zig` | `ExecutionContext.BufferWriter.deinit` | deinit:1 |
 | `src/root_c.zig` | `ExecutionContext.BufferWriter.drain` | appendSlice:2 |
