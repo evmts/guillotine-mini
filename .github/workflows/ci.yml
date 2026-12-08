@@ -22,7 +22,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Zig 0.15.x cannot link against newer macOS SDKs.
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -34,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(jq -r .voltaire.revision native-dependencies.json)
-          grep -Fq "evmts/voltaire/archive/${pin}.tar.gz" build.zig.zon
+          grep -Fq "git+https://github.com/evmts/voltaire#${pin}\"" build.zig.zon
       - &install_zig
         name: Install Zig 0.17.1
         uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
