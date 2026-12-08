@@ -81,7 +81,7 @@ pub const P256VERIFY_ADDRESS: Address = Address.fromU256(0x0100);
 pub const P256VERIFY_GAS: u64 = 6900;
 /// EIP-7951: input layout is `msg_hash(32) || r(32) || s(32) || qx(32) || qy(32)`.
 pub const P256VERIFY_INPUT_LEN: usize = 160;
-const P256VERIFY_SUCCESS_OUTPUT = [_]u8{0} ** 31 ++ [_]u8{1};
+const P256VERIFY_SUCCESS_OUTPUT = @as([31]u8, @splat(0)) ++ [_]u8{1};
 
 /// Highest address in the contiguous 0x01.. precompile range that Voltaire may report
 /// (0x01..0x13 covers both Voltaire's current BLS12-381 table and the final 7-operation
@@ -124,11 +124,12 @@ pub fn executePrecompile(
             std.mem.allEqual(u8, address.bytes[0..19], 0) and !crypto.kzg_setup.isInitialized())
         {
             const S = struct {
-                var mutex: std.Thread.Mutex = .{};
+                var mutex: std.Io.Mutex = .init;
             };
             const single_threaded = @import("builtin").single_threaded;
-            if (!single_threaded) S.mutex.lock();
-            defer if (!single_threaded) S.mutex.unlock();
+            const io = std.Io.Threaded.global_single_threaded.io();
+            if (!single_threaded) S.mutex.lockUncancelable(io);
+            defer if (!single_threaded) S.mutex.unlock(io);
             if (!crypto.kzg_setup.isInitialized()) {
                 crypto.kzg_setup.init() catch return error.TrustedSetupNotLoaded;
             }
@@ -782,7 +783,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// `EXTCODESIZE(ADDRESS)` agrees between them.
         pub fn suppliedCodeIsAccountCode(self: *Self, address: primitives.Address, supplied: []const u8) bool {
             if (supplied.len == 0 or self.host != null) return false;
-            if ((self.code.get(address) orelse &[_]u8{}).len != 0) return false;
+            if ((self.code.get(address) orelse @as([]const u8, &.{})).len != 0) return false;
             return !Self.isPrecompileAddress(address, self.hardfork) or self.getPrecompileOverride(address) != null;
         }
 
@@ -941,10 +942,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             const names = comptime blk: {
                 const Name = struct { raw: []const u8, display: []const u8 };
                 var table: []const Name = &.{};
-                for (@typeInfo(errors.CallError).error_set.?) |entry| {
-                    const display = inspector_mod.formatErrorName(@field(anyerror, entry.name));
-                    if (!std.mem.eql(u8, entry.name, display))
-                        table = table ++ [_]Name{.{ .raw = entry.name, .display = display }};
+                for (@typeInfo(errors.CallError).error_set.error_names.?) |entry_name| {
+                    const display = inspector_mod.formatErrorName(@field(anyerror, entry_name));
+                    if (!std.mem.eql(u8, entry_name, display))
+                        table = table ++ [_]Name{.{ .raw = entry_name, .display = display }};
                 }
                 break :blk table;
             };
@@ -1411,7 +1412,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
         fn peekRawCode(self: *Self, addr: primitives.Address) []const u8 {
             if (self.host) |h| return h.getCode(addr);
-            return self.code.get(addr) orelse &[_]u8{};
+            return self.code.get(addr) orelse @as([]const u8, &.{});
         }
 
         fn peekBalance(self: *Self, addr: primitives.Address) u256 {
@@ -1478,8 +1479,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             // RLP encoding of [sender (20 bytes), nonce]
             // For simplicity, use a fixed buffer (max size for nonce encoding is small)
             var buffer: [64]u8 = undefined;
-            var fbs = std.io.fixedBufferStream(&buffer);
-            const writer = fbs.writer();
+            var writer = std.Io.Writer.fixed(&buffer);
 
             // Calculate nonce encoding length
             const nonce_len: usize = blk: {
@@ -1495,28 +1495,28 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // RLP list prefix
             const list_len = 21 + nonce_len;
-            try writer.writeByte(0xc0 + @as(u8, @intCast(list_len)));
+            writer.writeByte(0xc0 + @as(u8, @intCast(list_len))) catch return error.NoSpaceLeft;
 
             // RLP encode sender address (20 bytes, so 0x80 + 20 = 0x94)
-            try writer.writeByte(0x94);
-            try writer.writeAll(&sender.bytes);
+            writer.writeByte(0x94) catch return error.NoSpaceLeft;
+            writer.writeAll(&sender.bytes) catch return error.NoSpaceLeft;
 
             // RLP encode nonce
             if (nonce == 0) {
-                try writer.writeByte(0x80);
+                writer.writeByte(0x80) catch return error.NoSpaceLeft;
             } else if (nonce < 128) {
-                try writer.writeByte(@intCast(nonce));
+                writer.writeByte(@intCast(nonce)) catch return error.NoSpaceLeft;
             } else {
                 var nonce_bytes: [8]u8 = undefined;
                 std.mem.writeInt(u64, &nonce_bytes, nonce, .big);
                 var start: usize = 0;
                 while (start < 8 and nonce_bytes[start] == 0) : (start += 1) {}
                 const nonce_byte_len = 8 - start;
-                try writer.writeByte(0x80 + @as(u8, @intCast(nonce_byte_len)));
-                try writer.writeAll(nonce_bytes[start..]);
+                writer.writeByte(0x80 + @as(u8, @intCast(nonce_byte_len))) catch return error.NoSpaceLeft;
+                writer.writeAll(nonce_bytes[start..]) catch return error.NoSpaceLeft;
             }
 
-            const rlp_data = fbs.getWritten();
+            const rlp_data = writer.buffered();
 
             // Compute keccak256 hash
             const hash = keccak_fast.keccak256(rlp_data);
@@ -2341,7 +2341,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.reusable_stacks_len -= 1;
                 break :blk self.reusable_stacks[self.reusable_stacks_len];
             } else blk: {
-                var s = std.ArrayList(u256){};
+                var s: std.ArrayList(u256) = .empty;
                 try s.ensureTotalCapacity(self.allocator, @min(config.stack_size, 32));
                 break :blk s;
             };
@@ -2349,7 +2349,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             var mem: std.ArrayList(u8) = if (self.reusable_mems_len > 0) blk: {
                 self.reusable_mems_len -= 1;
                 break :blk self.reusable_mems[self.reusable_mems_len];
-            } else std.ArrayList(u8){};
+            } else std.ArrayList(u8).empty;
             mem.items.len = 0;
             return FrameType.initWithBuffers(
                 self.allocator,

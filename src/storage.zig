@@ -410,7 +410,7 @@ test "Storage: get returns 0 for empty slot" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xab} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xab)) };
     const value = try storage.get(addr, 123);
     try std.testing.expectEqual(@as(u256, 0), value);
 }
@@ -420,7 +420,7 @@ test "Storage: set and get persistent storage" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xab} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xab)) };
     const slot: u256 = 42;
     const value: u256 = 0x1234567890abcdef;
 
@@ -441,7 +441,7 @@ test "Storage: set to zero deletes slot" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xab} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xab)) };
     const slot: u256 = 42;
 
     // Set non-zero value
@@ -458,7 +458,7 @@ test "Storage: get_original returns current for unmodified slots" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xab} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xab)) };
     const slot: u256 = 42;
 
     // Set initial value
@@ -480,7 +480,7 @@ test "Storage: transient storage get/set" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xcd} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xcd)) };
     const slot: u256 = 789;
     const value: u256 = 0xdeadbeef;
 
@@ -502,7 +502,7 @@ test "Storage: transient storage set to zero deletes slot" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0xef} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0xef)) };
     const slot: u256 = 100;
 
     // Set transient value
@@ -519,8 +519,8 @@ test "Storage: clear_transient removes all transient storage" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr1 = primitives.Address{ .bytes = [_]u8{0x11} ** 20 };
-    const addr2 = primitives.Address{ .bytes = [_]u8{0x22} ** 20 };
+    const addr1 = primitives.Address{ .bytes = @as([20]u8, @splat(0x11)) };
+    const addr2 = primitives.Address{ .bytes = @as([20]u8, @splat(0x22)) };
 
     // Set multiple transient values
     try storage.set_transient(addr1, 1, 100);
@@ -546,8 +546,8 @@ test "Storage: multiple addresses with same slot" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr1 = primitives.Address{ .bytes = [_]u8{0xaa} ** 20 };
-    const addr2 = primitives.Address{ .bytes = [_]u8{0xbb} ** 20 };
+    const addr1 = primitives.Address{ .bytes = @as([20]u8, @splat(0xaa)) };
+    const addr2 = primitives.Address{ .bytes = @as([20]u8, @splat(0xbb)) };
     const slot: u256 = 1;
 
     // Set different values for same slot on different addresses
@@ -567,7 +567,7 @@ test "Storage: put_in_cache stores in cache and storage" {
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x12} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x12)) };
     const slot: u256 = 9;
     const value: u256 = 0xdead;
 
@@ -585,7 +585,7 @@ test "Storage: clear_injector_cache clears injector cache" {
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x34} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x34)) };
     const slot: u256 = 2;
     const value: u256 = 0xbeef;
 
@@ -601,7 +601,7 @@ test "Storage: clear_async_request resets pending request" {
     var storage = Storage.init(allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x56} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x56)) };
     storage.async_data_request = .{ .storage = .{ .address = addr, .slot = 1 } };
 
     storage.clear_async_request();
@@ -616,7 +616,7 @@ test "Storage: ensureSlotLoaded is a no-op without an injector" {
     var storage = Storage.init(std.testing.allocator, null, null);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x01} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x01)) };
     try storage.ensureSlotLoaded(addr, 7);
     try std.testing.expect(storage.async_data_request == .none);
 }
@@ -628,7 +628,7 @@ test "Storage: ensureSlotLoaded yields for an unloaded slot and passes once supp
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x02} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x02)) };
 
     try std.testing.expectError(error.NeedAsyncData, storage.ensureSlotLoaded(addr, 7));
     try std.testing.expect(storage.async_data_request == .storage);
@@ -652,7 +652,7 @@ test "Storage: ensureSlotLoaded accepts a slot held only by the injector cache" 
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x03} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x03)) };
     try injector.cacheStorage(addr, 1, 55);
 
     try storage.ensureSlotLoaded(addr, 1);
@@ -667,7 +667,7 @@ test "Storage: injector write is visible to get and dumpChanges, and reaches the
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x04} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x04)) };
 
     // Host supplies slot 0 = 5, then SSTORE(0, 7).
     try storage.put_in_cache(addr, 0, 5);
@@ -706,7 +706,7 @@ test "Storage: a rolled back injector write leaves the fetched original for the 
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x08} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x08)) };
     const key = StorageSlotKey{ .address = addr.bytes, .slot = 5 };
 
     // Host supplies slot 5 = 5; the transaction writes 7 and is rolled back.
@@ -731,7 +731,7 @@ test "Storage: injector write of zero is not shadowed by the fetched value" {
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x05} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x05)) };
     try storage.put_in_cache(addr, 3, 42);
     try storage.set(addr, 3, 0);
 
@@ -747,7 +747,7 @@ test "Storage: injector overlay survives eviction of the written slot from the L
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x06} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x06)) };
     try storage.put_in_cache(addr, 0, 1);
     try storage.set(addr, 0, 2);
 
@@ -766,7 +766,7 @@ test "Storage: a write removed from the overlay by a revert reads as zero, not t
     var storage = Storage.init(allocator, null, &injector);
     defer storage.deinit();
 
-    const addr = primitives.Address{ .bytes = [_]u8{0x07} ** 20 };
+    const addr = primitives.Address{ .bytes = @as([20]u8, @splat(0x07)) };
     const key = StorageSlotKey{ .address = addr.bytes, .slot = 9 };
 
     try storage.put_in_cache(addr, 9, 0);

@@ -4,7 +4,7 @@ const mini = @import("guillotine");
 const primitives = @import("voltaire");
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer std.debug.assert(gpa.deinit() == .ok);
     const allocator = gpa.allocator();
     const address = primitives.Address.fromU256(0x123);

@@ -23,7 +23,7 @@ bun scripts/test-subset.ts "pattern"     # Filter test categories
 
 ## Prerequisites
 
-- Zig 0.15.2
+- Zig 0.17.1
 - Cargo (required for BN254/ARK cryptographic dependencies)
 - Voltaire is fetched automatically by URL and content hash via `build.zig.zon` (matching `native-dependencies.json`); no sibling `../voltaire` checkout is required
 - Python 3 (spec test generation and reference implementation)

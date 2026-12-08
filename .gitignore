@@ -47,3 +47,6 @@ zig_*.txt
 
 # Uphill generated reports
 .uphill/
+
+# Zig 0.16+ package cache
+/zig-pkg/

@@ -137,7 +137,7 @@ const linux_events = [_]EventSpec{
 
 pub const Collector = struct {
     backend: Backend,
-    fds: [linux_events.len]i32 = [_]i32{-1} ** linux_events.len,
+    fds: [linux_events.len]i32 = @as([linux_events.len]i32, @splat(-1)),
     status_note: []const u8,
     start_ticks: u64 = 0,
     start_rusage: RusageSnapshot = .{},
@@ -210,7 +210,7 @@ pub const Collector = struct {
             .involuntary_csw = diffPos(end_rusage.nivcsw, self.start_rusage.nivcsw),
         };
         if (comptime builtin.os.tag == .linux) {
-            var vals: [linux_events.len]?u64 = [_]?u64{null} ** linux_events.len;
+            var vals: [linux_events.len]?u64 = @as([linux_events.len]?u64, @splat(null));
             for (self.fds, 0..) |fd, i| {
                 if (fd >= 0) {
                     var count: u64 = 0;

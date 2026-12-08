@@ -36,10 +36,10 @@ jobs:
           pin=$(jq -r .voltaire.revision native-dependencies.json)
           grep -Fq "evmts/voltaire/archive/${pin}.tar.gz" build.zig.zon
       - &install_zig
-        name: Install Zig 0.15.2
+        name: Install Zig 0.17.1
         uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - name: Check Zig build formatting
         run: zig fmt --check build.zig build.zig.zon
       - &install_rust

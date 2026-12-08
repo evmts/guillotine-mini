@@ -323,7 +323,7 @@ inline fn readPushU32(code: []const u8, pc: usize, n: usize) u32 {
 }
 
 inline fn readPushU256(code: []const u8, pc: usize, n: usize) u256 {
-    var buf: [32]u8 = [_]u8{0} ** 32;
+    var buf: [32]u8 = @as([32]u8, @splat(0));
     const start = pc + 1;
     const avail = if (start < code.len) @min(code.len - start, n) else 0;
     if (avail > 0) {
@@ -435,17 +435,17 @@ const ADDRESS_MASK_U256: u256 = (@as(u256, 1) << 160) - 1;
 pub fn compile(allocator: std.mem.Allocator, code: []const u8, hardfork: Hardfork) !CompiledCode {
     const flags = HardforkFlags.fromHardfork(hardfork);
 
-    var ops = std.ArrayList(Inst){};
+    var ops: std.ArrayList(Inst) = .empty;
     errdefer ops.deinit(allocator);
     try ops.ensureTotalCapacity(allocator, code.len + 16);
 
-    var const_pool = std.ArrayList(u256){};
+    var const_pool: std.ArrayList(u256) = .empty;
     errdefer const_pool.deinit(allocator);
 
-    var jumpdests = std.ArrayList(JumpDestEntry){};
+    var jumpdests: std.ArrayList(JumpDestEntry) = .empty;
     errdefer jumpdests.deinit(allocator);
 
-    var pending_jumps = std.ArrayList(PendingJump){};
+    var pending_jumps: std.ArrayList(PendingJump) = .empty;
     defer pending_jumps.deinit(allocator);
 
     var blk = BlockAcc{};
@@ -856,11 +856,11 @@ pub fn compile(allocator: std.mem.Allocator, code: []const u8, hardfork: Hardfor
 pub const CodeCache = struct {
     pub const SLOTS = 32;
 
-    entries: [SLOTS]CompiledCode = [_]CompiledCode{.{ .ops = &.{}, .const_pool = &.{}, .jumpdests = &.{} }} ** SLOTS,
-    occupied: [SLOTS]bool = [_]bool{false} ** SLOTS,
+    entries: [SLOTS]CompiledCode = @splat(.{ .ops = &.{}, .const_pool = &.{}, .jumpdests = &.{} }),
+    occupied: [SLOTS]bool = @as([SLOTS]bool, @splat(false)),
     /// Tracks first-seen hash per slot so large cold contracts run Tier-0 on call 1
     /// and tier up to `CompiledCode` on call 2 (zero cold compile tax).
-    seen_hashes: [SLOTS]u64 = [_]u64{0} ** SLOTS,
+    seen_hashes: [SLOTS]u64 = @as([SLOTS]u64, @splat(0)),
     evicted: std.ArrayListUnmanaged(CompiledCode) = .empty,
 
     pub const LookupResult = union(enum) {
@@ -1024,7 +1024,7 @@ test "compiled code releases partially transferred output on allocation failure"
     const Scenario = struct {
         fn run(allocator: std.mem.Allocator) !void {
             // Include a destination and a wide immediate so every output slice is nonempty.
-            const code = [_]u8{ 0x5b, 0x7f } ++ ([_]u8{0xab} ** 32) ++ [_]u8{0};
+            const code = [_]u8{ 0x5b, 0x7f } ++ (@as([32]u8, @splat(0xab))) ++ [_]u8{0};
             var compiled = try compile(allocator, &code, .OSAKA);
             defer compiled.deinit(allocator);
             try std.testing.expectEqual(@as(usize, 1), compiled.const_pool.len);

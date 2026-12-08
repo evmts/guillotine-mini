@@ -96,7 +96,8 @@ const Injector = struct {
 
 fn scale() usize {
     if (builtin.os.tag == .wasi or builtin.os.tag == .freestanding) return 1;
-    const text = std.posix.getenv("HAVOC_FUZZ_SCALE") orelse return 1;
+    const text = std.testing.environ.getAlloc(std.testing.allocator, "HAVOC_FUZZ_SCALE") catch return 1;
+    defer std.testing.allocator.free(text);
     return std.fmt.parseInt(usize, text, 10) catch 1;
 }
 
@@ -274,22 +275,20 @@ test "regression: a failed allocation inside CREATE fails the transaction instea
         0x60, 0xc0, 0x53, 0x60, 0xa6, 0x5f, 0xf0, 0x60, 0x72, 0x6c, 0x39, 0x60, 0x2c, 0x0a,
         0x32,
     };
-    const oracle = try execute(testing.allocator, &code);
+    var counter: Injector = .{ .child = testing.allocator, .fail_index = std.math.maxInt(usize), .one_shot = true };
+    const oracle = try execute(counter.allocator(), &code);
+    try testing.expect(!counter.induced);
     try testing.expect(oracle.success);
     try testing.expectEqual(@as(u64, 27942), oracle.gas_left);
+    try testing.expect(counter.index > 0);
 
-    var induced: usize = 0;
-    var fail_index: usize = 0;
-    while (fail_index < max_fail_index) : (fail_index += 1) {
+    // Cover every allocation reached by the successful CREATE path, even if
+    // standard library allocator changes move individual allocation indices.
+    for (0..counter.index) |fail_index| {
         var injector: Injector = .{ .child = testing.allocator, .fail_index = fail_index, .one_shot = true };
         const run = execute(injector.allocator(), &code);
-        if (!injector.induced) {
-            try testing.expectEqual(oracle, try run);
-            break;
-        }
-        induced += 1;
+        try testing.expect(injector.induced);
         const digest = run catch continue;
         try testing.expect(!digest.success);
     }
-    try testing.expect(induced >= 13);
 }

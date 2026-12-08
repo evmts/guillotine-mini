@@ -136,14 +136,14 @@ fn parseSuites(text: []const u8) !u8 {
     while (it.next()) |name| {
         if (std.mem.eql(u8, name, "all")) return ALL_SUITES;
         if (std.mem.eql(u8, name, "push")) {
-            mask |= 1 << @intFromEnum(Suite.jumpdest);
+            mask |= 1 << @backingInt(Suite.jumpdest);
             continue;
         }
         const s = std.meta.stringToEnum(Suite, name) orelse {
             std.debug.print("lean-diff: unknown suite '{s}' (word,memgas,sstore,jumpdest,precompile,exec)\n", .{name});
             return error.InvalidSuite;
         };
-        mask |= @as(u8, 1) << @intFromEnum(s);
+        mask |= @as(u8, 1) << @backingInt(s);
     }
     return mask;
 }
@@ -313,7 +313,7 @@ pub const Harness = struct {
     zig: Buf = .empty,
     /// Zig-side diagnostics for the current vector (e.g. where an EXEC halted).
     note: Buf = .empty,
-    stats: [SUITE_COUNT]SuiteStats = [_]SuiteStats{.{}} ** SUITE_COUNT,
+    stats: [SUITE_COUNT]SuiteStats = @as([SUITE_COUNT]SuiteStats, @splat(.{})),
     printed: u32 = 0,
     /// Voltaire 0x12..0x13 Prague+ compatibility observations: [zig says precompile, zig says not].
     bls_compat: [2]u64 = .{ 0, 0 },
@@ -339,7 +339,7 @@ pub const Harness = struct {
     }
 
     fn atCap(self: *const Harness, suite: Suite) bool {
-        return self.opts.max_per_suite != 0 and self.stats[@intFromEnum(suite)].vectors >= self.opts.max_per_suite;
+        return self.opts.max_per_suite != 0 and self.stats[@backingInt(suite)].vectors >= self.opts.max_per_suite;
     }
 
     /// Query Lean with `self.req` (or skip when running Zig-only).
@@ -353,7 +353,7 @@ pub const Harness = struct {
 
     /// Strict comparison of `self.zig` against Lean's response to `self.req`.
     fn compare(self: *Harness, suite: Suite, fork: ?Hardfork, note: []const u8) !void {
-        const st = &self.stats[@intFromEnum(suite)];
+        const st = &self.stats[@backingInt(suite)];
         st.vectors += 1;
         const lean_resp = (try self.lean()) orelse return;
         if (std.mem.eql(u8, lean_resp, self.zig.items)) return;
@@ -368,7 +368,7 @@ pub const Harness = struct {
     }
 
     fn mismatch(self: *Harness, suite: Suite, fork: ?Hardfork, lean_resp: []const u8, note: []const u8) void {
-        const st = &self.stats[@intFromEnum(suite)];
+        const st = &self.stats[@backingInt(suite)];
         st.mismatches += 1;
         if (self.printed >= self.opts.max_report) return;
         self.printed += 1;
@@ -397,7 +397,7 @@ pub const Harness = struct {
 };
 
 fn suitePrng(seed: u64, suite: Suite) std.Random.DefaultPrng {
-    return std.Random.DefaultPrng.init(seed ^ (0x9E3779B97F4A7C15 *% (@as(u64, @intFromEnum(suite)) + 1)));
+    return std.Random.DefaultPrng.init(seed ^ (0x9E3779B97F4A7C15 *% (@as(u64, @backingInt(suite)) + 1)));
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +759,7 @@ pub fn runJumpdest(h: *Harness) !void {
         try appendHexBytes(&h.req, h.gpa, code.items);
         try h.req.print(h.gpa, "\t{d}\t{d}", .{ at, size });
         if (try zigPush(h, code.items, at, size)) |internal| {
-            const st = &h.stats[@intFromEnum(Suite.jumpdest)];
+            const st = &h.stats[@backingInt(Suite.jumpdest)];
             st.vectors += 1;
             h.mismatch(.jumpdest, .OSAKA, "(zig-internal check)", internal);
             continue;
@@ -813,7 +813,7 @@ fn precompileVector(h: *Harness, fork: Hardfork, addr_int: u256, gas: u64) !void
     // Voltaire may still list BLS12-381 at 0x12..0x13 (pre-ab9264bb 9-op table) while Lean
     // reports the canonical 7-op table 0x0b..0x11. Require Lean = canonical (0), require the
     // tx-cap bit to match, and record (not fail) Zig's table choice.
-    const st = &h.stats[@intFromEnum(Suite.precompile)];
+    const st = &h.stats[@backingInt(Suite.precompile)];
     st.vectors += 1;
     h.bls_compat[if (is_pre) 0 else 1] += 1;
     const lean_resp = (try h.lean()) orelse return;
@@ -1273,7 +1273,7 @@ pub fn replayLine(h: *Harness, line: []const u8) !void {
         const pc = try std.fmt.parseInt(u32, fields[2], 10);
         if (pc >= code.len) return error.PcOutOfRange;
         if (try zigPush(h, code, pc, try std.fmt.parseInt(u8, fields[3], 10))) |internal| {
-            h.stats[@intFromEnum(Suite.jumpdest)].vectors += 1;
+            h.stats[@backingInt(Suite.jumpdest)].vectors += 1;
             h.mismatch(.jumpdest, .OSAKA, "(zig-internal check)", internal);
             return;
         }
@@ -1313,10 +1313,10 @@ pub fn runSuites(h: *Harness) !void {
         .{ Suite.precompile, runPrecompile },
         .{ Suite.exec, runExec },
     }) |entry| {
-        if (enabled & (@as(u8, 1) << @intFromEnum(entry[0])) != 0) {
+        if (enabled & (@as(u8, 1) << @backingInt(entry[0])) != 0) {
             var timer = try std.time.Timer.start();
             try entry[1](h);
-            const st = h.stats[@intFromEnum(entry[0])];
+            const st = h.stats[@backingInt(entry[0])];
             std.debug.print("lean-diff: suite {s:<10} vectors={d:>6} mismatches={d:>5} halt-reason-only={d:>4} ({d} ms)\n", .{
                 @tagName(entry[0]), st.vectors, st.mismatches, st.halt_reason_only, timer.read() / std.time.ns_per_ms,
             });
@@ -1375,7 +1375,7 @@ pub fn main() !u8 {
     std.debug.print("lean-diff: Voltaire BLS 0x12..0x13 on Prague+: zig reports precompile={d}, not-precompile={d} (compat boundary, not asserted on the Zig side)\n", .{ h.bls_compat[0], h.bls_compat[1] });
     var short = false;
     if (opts.replay_path == null) for (h.stats, 0..) |st, i| {
-        const s: Suite = @enumFromInt(i);
+        const s: Suite = @fromBackingInt(@intCast(i));
         if (opts.suites & (@as(u8, 1) << @intCast(i)) != 0 and st.vectors < s.minVectors()) {
             std.debug.print("lean-diff: FAIL: suite {s} ran {d} vectors, below the {d} minimum\n", .{ @tagName(s), st.vectors, s.minVectors() });
             short = true;
@@ -1403,7 +1403,7 @@ test "hex encoding follows the protocol" {
     try b.print(testing.allocator, "|", .{});
     try appendHexBytes(&b, testing.allocator, &.{ 0x00, 0x5b, 0xff });
     try b.print(testing.allocator, "|{x}|{x}|{x}", .{ @as(u256, 0), @as(u256, 0xABC), U256_MAX });
-    try testing.expectEqualStrings("-|005bff|0|abc|" ++ "f" ** 64, b.items);
+    try testing.expectEqualStrings("-|005bff|0|abc|" ++ @as([64]u8, @splat('f')), b.items);
 }
 
 test "suite parsing and option defaults" {

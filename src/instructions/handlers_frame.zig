@@ -59,7 +59,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                     var word: u256 = 0;
                     if (offset < data.len) {
                         const off: usize = @intCast(offset);
-                        var buf = [_]u8{0} ** 32;
+                        var buf = @as([32]u8, @splat(0));
                         const avail = @min(32, data.len - off);
                         @memcpy(buf[0..avail], data[off .. off + avail]);
                         word = u256_math.readBe(&buf);

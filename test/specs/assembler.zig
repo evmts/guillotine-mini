@@ -8,7 +8,7 @@ const LabelInfo = struct {
 
 // Replace <contract:...> and <eoa:...> placeholders with hex addresses
 fn replacePlaceholders(allocator: std.mem.Allocator, code: []const u8) ![]u8 {
-    var result = std.ArrayList(u8){};
+    var result: std.ArrayList(u8) = .empty;
     defer result.deinit(allocator);
 
     var i: usize = 0;
@@ -112,7 +112,7 @@ fn parseLllExpression(allocator: std.mem.Allocator, code: []const u8) !LllExpr {
     // Check if this is a list (starts with '(')
     if (code[pos] == '(') {
         pos += 1; // Skip '('
-        var items = std.ArrayList(LllExpr){};
+        var items: std.ArrayList(LllExpr) = .empty;
         errdefer {
             for (items.items) |*item| {
                 item.deinit(allocator);
@@ -151,7 +151,7 @@ fn parseLllExpressionAt(allocator: std.mem.Allocator, code: []const u8, pos: *us
     // Check if this is a list
     if (code[pos.*] == '(') {
         pos.* += 1; // Skip '('
-        var items = std.ArrayList(LllExpr){};
+        var items: std.ArrayList(LllExpr) = .empty;
         errdefer {
             for (items.items) |*item| {
                 item.deinit(allocator);
@@ -239,7 +239,7 @@ fn compileLllExpr(allocator: std.mem.Allocator, expr: LllExpr, labels: *std.Stri
     switch (expr) {
         .opcode => |name| {
             // Single opcode
-            var bytecode = std.ArrayList(u8){};
+            var bytecode: std.ArrayList(u8) = .empty;
             defer bytecode.deinit(allocator);
             const opcode = try getOpcode(name);
             try bytecode.append(allocator, opcode);
@@ -250,7 +250,7 @@ fn compileLllExpr(allocator: std.mem.Allocator, expr: LllExpr, labels: *std.Stri
             return compilePushValue(allocator, value);
         },
         .load => |load| {
-            var bytecode = std.ArrayList(u8){};
+            var bytecode: std.ArrayList(u8) = .empty;
             defer bytecode.deinit(allocator);
             const push_bytes = try compilePushValue(allocator, load.index);
             defer allocator.free(push_bytes);
@@ -268,7 +268,7 @@ fn compileLllExpr(allocator: std.mem.Allocator, expr: LllExpr, labels: *std.Stri
 
                 // Handle (seq ...) - sequential execution
                 if (std.mem.eql(u8, op_name, "seq")) {
-                    var bytecode = std.ArrayList(u8){};
+                    var bytecode: std.ArrayList(u8) = .empty;
                     defer bytecode.deinit(allocator);
 
                     // Compile each expression in sequence
@@ -305,7 +305,7 @@ fn compileLllExpr(allocator: std.mem.Allocator, expr: LllExpr, labels: *std.Stri
                     const inner_bytecode = try compileLllExpr(allocator, items[1], &labels_map, 0);
                     defer allocator.free(inner_bytecode);
 
-                    var bytecode = std.ArrayList(u8){};
+                    var bytecode: std.ArrayList(u8) = .empty;
                     defer bytecode.deinit(allocator);
 
                     // Push the bytecode length
@@ -348,7 +348,7 @@ fn compileLllExpr(allocator: std.mem.Allocator, expr: LllExpr, labels: *std.Stri
                 }
 
                 // Regular opcode with arguments - compile in REVERSE order
-                var bytecode = std.ArrayList(u8){};
+                var bytecode: std.ArrayList(u8) = .empty;
                 defer bytecode.deinit(allocator);
 
                 // Push arguments in reverse order (prefix -> postfix)
@@ -423,7 +423,7 @@ fn compileComplexExpression(allocator: std.mem.Allocator, code: []const u8) ![]u
         return compileSingleExpression(allocator, trimmed_code);
     }
 
-    var bytecode = std.ArrayList(u8){};
+    var bytecode: std.ArrayList(u8) = .empty;
     defer bytecode.deinit(allocator);
 
     var labels = std.StringHashMap(LabelInfo).init(allocator);
@@ -476,7 +476,7 @@ fn compileComplexExpression(allocator: std.mem.Allocator, code: []const u8) ![]u
                         if (!gop.found_existing) {
                             gop.value_ptr.* = LabelInfo{
                                 .position = bytecode.items.len,
-                                .references = std.ArrayList(usize){},
+                                .references = std.ArrayList(usize).empty,
                             };
                         } else {
                             gop.value_ptr.position = bytecode.items.len;
@@ -636,7 +636,7 @@ fn compileComplexExpression(allocator: std.mem.Allocator, code: []const u8) ![]u
 // Compile a single expression (no wrapper)
 fn compileSingleExpression(allocator: std.mem.Allocator, code: []const u8) ![]u8 {
     // Tokenize the assembly code
-    var tokens = std.ArrayList([]const u8){};
+    var tokens: std.ArrayList([]const u8) = .empty;
     defer tokens.deinit(allocator);
 
     var it = std.mem.tokenizeAny(u8, code, " \t\n\r()");
@@ -645,7 +645,7 @@ fn compileSingleExpression(allocator: std.mem.Allocator, code: []const u8) ![]u8
     }
 
     // Compile tokens to bytecode
-    var bytecode = std.ArrayList(u8){};
+    var bytecode: std.ArrayList(u8) = .empty;
     defer bytecode.deinit(allocator);
 
     var i: usize = 0;
@@ -928,7 +928,7 @@ test "compile pushes with the smallest width without truncating" {
     const allocator = std.testing.allocator;
     const bytecode = try compileAssembly(allocator, "(asm 0x0102030405 0x100000000000000000000000000000000000000000)");
     defer allocator.free(bytecode);
-    const expected = [_]u8{ 0x64, 1, 2, 3, 4, 5, 0x74, 0x10 } ++ [_]u8{0} ** 20;
+    const expected = [_]u8{ 0x64, 1, 2, 3, 4, 5, 0x74, 0x10 } ++ @as([20]u8, @splat(0));
     try std.testing.expectEqualSlices(u8, &expected, bytecode);
 }
 
@@ -1012,6 +1012,7 @@ test ":asm PUSHn validates its immediate" {
 
     const push32 = try compileAssembly(allocator, ":asm PUSH32 0xffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100");
     defer allocator.free(push32);
-    const expected32 = [_]u8{0x7f} ++ [_]u8{ 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00 } ** 2;
+    const half = [_]u8{ 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00 };
+    const expected32 = [_]u8{0x7f} ++ half ++ half;
     try std.testing.expectEqualSlices(u8, &expected32, push32);
 }

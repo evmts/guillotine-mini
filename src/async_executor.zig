@@ -752,7 +752,7 @@ const testing = std.testing;
 const TestEvm = @import("evm.zig").Evm(.{});
 const StorageInjector = @import("storage_injector.zig").StorageInjector;
 
-const test_address = primitives.Address{ .bytes = [_]u8{0} ** 18 ++ [_]u8{ 0x02, 0x00 } };
+const test_address = primitives.Address{ .bytes = @as([18]u8, @splat(0)) ++ [_]u8{ 0x02, 0x00 } };
 
 fn testCall(gas: u64) TestEvm.CallParams {
     return .{ .call = .{
@@ -916,7 +916,7 @@ test "AsyncExecutor - continuations must answer the outstanding request" {
     vm.pending_bytecode = &bytecode;
     try testing.expect((try vm.callOrContinue(.{ .call = testCall(100_000) })) == .need_storage);
 
-    const other_address = primitives.Address{ .bytes = [_]u8{0xab} ** 20 };
+    const other_address = primitives.Address{ .bytes = @as([20]u8, @splat(0xab)) };
     // Wrong slot, wrong address, wrong kind, and a premature commit acknowledgement.
     try testing.expectError(error.InvalidAsyncState, vm.callOrContinue(.{ .continue_with_storage = .{ .address = test_address, .slot = 1, .value = 9 } }));
     try testing.expectError(error.InvalidAsyncState, vm.callOrContinue(.{ .continue_with_storage = .{ .address = other_address, .slot = 0, .value = 9 } }));
@@ -953,7 +953,7 @@ test "AsyncExecutor - blob hashes set for the call reach BLOBHASH and an empty l
     const bytecode = [_]u8{ 0x60, 0x00, 0x49, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3 };
     vm.pending_bytecode = &bytecode;
 
-    const hashes = [_][32]u8{[_]u8{0x01} ++ [_]u8{0x77} ** 31};
+    const hashes = [_][32]u8{[_]u8{0x01} ++ @as([31]u8, @splat(0x77))};
     vm.setBlobVersionedHashes(&hashes);
     const with_blob = try vm.callOrContinue(.{ .call = testCall(100_000) });
     try testing.expectEqualSlices(u8, &hashes[0], with_blob.result.output);

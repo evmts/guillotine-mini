@@ -22,7 +22,7 @@ const CoverageInspector = tracers.CoverageInspector;
 // ---------------------------------------------------------------------------
 
 const Asm = struct {
-    list: std.ArrayList(u8) = .{},
+    list: std.ArrayList(u8) = .empty,
 
     fn deinit(self: *Asm) void {
         self.list.deinit(testing.allocator);
@@ -669,7 +669,7 @@ test "AccessListInspector keeps reverted accesses, excludes tx endpoints and pre
     for (entries[1..], entries[0 .. entries.len - 1]) |next, prev| {
         try testing.expect(std.mem.order(u8, &prev.address.bytes, &next.address.bytes) == .lt);
     }
-    var expected_present = [_]bool{false} ** 7;
+    var expected_present = @as([7]bool, @splat(false));
     const wanted = [_]u256{ ROOT, CHILD_OK, CHILD_REVERT, LOGGER, LIB, VIEW, PANIC };
     for (entries) |entry| {
         try testing.expect(!entry.address.equals(addr(ORIGIN)));
@@ -690,7 +690,7 @@ test "AccessListInspector keeps reverted accesses, excludes tx endpoints and pre
         if (entry.address.equals(addr(CHILD_OK))) try testing.expectEqual(@as(usize, 1), entry.storage_keys.len);
         if (entry.address.equals(addr(VIEW))) try testing.expectEqual(@as(usize, 0), entry.storage_keys.len);
     }
-    try testing.expectEqualDeep([_]bool{true} ** 7, expected_present);
+    try testing.expectEqualDeep(@as([7]bool, @splat(true)), expected_present);
     // The CREATE target is accessed but, as in Geth, never listed.
     try testing.expectEqual(@as(usize, 7), entries.len);
 
@@ -883,7 +883,7 @@ const Outputs = struct {
     coverage: []u8,
 
     fn deinit(self: Outputs) void {
-        inline for (@typeInfo(Outputs).@"struct".fields) |field| testing.allocator.free(@field(self, field.name));
+        inline for (@typeInfo(Outputs).@"struct".field_names) |field_name| testing.allocator.free(@field(self, field_name));
     }
 };
 
@@ -1009,9 +1009,9 @@ test "MuxInspector runs all six tracers in one pass with identical results and o
     }
     const solo_out = try solo.outputs();
     defer solo_out.deinit();
-    inline for (@typeInfo(Outputs).@"struct".fields) |field| {
-        const text = @field(mux_out, field.name);
-        try testing.expectEqualStrings(@field(solo_out, field.name), text);
+    inline for (@typeInfo(Outputs).@"struct".field_names) |field_name| {
+        const text = @field(mux_out, field_name);
+        try testing.expectEqualStrings(@field(solo_out, field_name), text);
         const parsed = try parseJson(text);
         parsed.deinit();
     }

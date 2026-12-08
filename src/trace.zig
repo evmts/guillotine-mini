@@ -53,26 +53,26 @@ pub const TraceEntry = struct {
     }
 
     pub fn toJson(self: *const TraceEntry, allocator: std.mem.Allocator) !std.json.Value {
-        var obj = std.json.ObjectMap.init(allocator);
+        var obj: std.json.ObjectMap = .empty;
 
-        try obj.put("pc", .{ .integer = @intCast(self.pc) });
-        try obj.put("op", .{ .integer = @intCast(self.op) });
+        try obj.put(allocator, "pc", .{ .integer = @intCast(self.pc) });
+        try obj.put(allocator, "op", .{ .integer = @intCast(self.op) });
 
         var gas_buf: [32]u8 = undefined;
         const gas_str = try std.fmt.bufPrint(&gas_buf, "0x{x}", .{self.gas});
-        try obj.put("gas", .{ .string = try allocator.dupe(u8, gas_str) });
+        try obj.put(allocator, "gas", .{ .string = try allocator.dupe(u8, gas_str) });
 
         var gas_cost_buf: [32]u8 = undefined;
         const gas_cost_str = try std.fmt.bufPrint(&gas_cost_buf, "0x{x}", .{self.gasCost});
-        try obj.put("gasCost", .{ .string = try allocator.dupe(u8, gas_cost_str) });
+        try obj.put(allocator, "gasCost", .{ .string = try allocator.dupe(u8, gas_cost_str) });
 
         if (self.memory) |mem| {
-            try obj.put("memory", .{ .string = try allocHexBytes(allocator, mem) });
+            try obj.put(allocator, "memory", .{ .string = try allocHexBytes(allocator, mem) });
         } else {
-            try obj.put("memory", .null);
+            try obj.put(allocator, "memory", .null);
         }
 
-        try obj.put("memSize", .{ .integer = @intCast(self.memSize) });
+        try obj.put(allocator, "memSize", .{ .integer = @intCast(self.memSize) });
 
         var stack_arr = std.json.Array.init(allocator);
         for (self.stack) |val| {
@@ -80,30 +80,30 @@ pub const TraceEntry = struct {
             const val_str = try std.fmt.bufPrint(&val_buf, "0x{x}", .{val});
             try stack_arr.append(.{ .string = try allocator.dupe(u8, val_str) });
         }
-        try obj.put("stack", .{ .array = stack_arr });
+        try obj.put(allocator, "stack", .{ .array = stack_arr });
 
         if (self.returnData) |data| {
-            try obj.put("returnData", .{ .string = try allocHexBytes(allocator, data) });
+            try obj.put(allocator, "returnData", .{ .string = try allocHexBytes(allocator, data) });
         } else {
-            try obj.put("returnData", .null);
+            try obj.put(allocator, "returnData", .null);
         }
 
-        try obj.put("depth", .{ .integer = @intCast(self.depth) });
-        try obj.put("refund", .{ .integer = @intCast(self.refund) });
-        try obj.put("opName", .{ .string = try allocator.dupe(u8, self.opName) });
+        try obj.put(allocator, "depth", .{ .integer = @intCast(self.depth) });
+        try obj.put(allocator, "refund", .{ .integer = @intCast(self.refund) });
+        try obj.put(allocator, "opName", .{ .string = try allocator.dupe(u8, self.opName) });
 
         if (self.storage) |slots| {
-            var storage = std.json.ObjectMap.init(allocator);
+            var storage: std.json.ObjectMap = .empty;
             for (slots) |slot| {
                 const key = try std.fmt.allocPrint(allocator, "0x{x}", .{slot.slot});
                 const value = try std.fmt.allocPrint(allocator, "0x{x}", .{slot.value});
-                try storage.put(key, .{ .string = value });
+                try storage.put(allocator, key, .{ .string = value });
             }
-            try obj.put("storage", .{ .object = storage });
+            try obj.put(allocator, "storage", .{ .object = storage });
         }
 
         if (self.error_msg) |err| {
-            try obj.put("error", .{ .string = try allocator.dupe(u8, err) });
+            try obj.put(allocator, "error", .{ .string = try allocator.dupe(u8, err) });
         }
 
         return .{ .object = obj };
@@ -191,7 +191,7 @@ pub const Tracer = struct {
 
     pub fn init(allocator: std.mem.Allocator) Tracer {
         return .{
-            .entries = std.ArrayList(TraceEntry){},
+            .entries = std.ArrayList(TraceEntry).empty,
             .allocator = allocator,
             .config = TraceConfig.from(),
         };
@@ -337,11 +337,12 @@ pub const Tracer = struct {
     }
 
     pub fn writeToFile(self: *const Tracer, path: []const u8) !void {
-        const file = try std.fs.cwd().createFile(path, .{});
-        defer file.close();
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+        defer file.close(io);
 
         var buffer: [4096]u8 = undefined;
-        var file_writer = file.writer(&buffer);
+        var file_writer = file.writer(io, &buffer);
         const writer = &file_writer.interface;
         var json: std.json.Stringify = .{ .writer = writer, .options = .{ .whitespace = .indent_2 } };
         try json.beginArray();
@@ -658,12 +659,12 @@ test "trace JSONL and array writers include faults, storage and optional summary
 
     var cwd = std.testing.tmpDir(.{});
     defer cwd.cleanup();
-    const root = try cwd.dir.realpathAlloc(allocator, ".");
+    const root = try cwd.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(root);
-    const filename = try std.fs.path.join(allocator, &.{ root, "trace.json" });
+    const filename = try std.Io.Dir.path.join(allocator, &.{ root, "trace.json" });
     defer allocator.free(filename);
     try tracer.writeToFile(filename);
-    const bytes = try cwd.dir.readFileAlloc(allocator, "trace.json", 4096);
+    const bytes = try cwd.dir.readFileAlloc(std.testing.io, "trace.json", allocator, .limited(4096));
     defer allocator.free(bytes);
     const array = try std.json.parseFromSlice(std.json.Value, allocator, bytes, .{});
     defer array.deinit();
@@ -715,9 +716,9 @@ test "Tracer.captureState frees partial copies when any allocation fails" {
             tracer.enable();
             tracer.config.enable_return_data = true;
 
-            const memory = [_]u8{0xaa} ** 64;
+            const memory = @as([64]u8, @splat(0xaa));
             const stack = [_]u256{ 1, 2, 3 };
-            const return_data = [_]u8{0xbb} ** 8;
+            const return_data = @as([8]u8, @splat(0xbb));
             // Two steps: the second append must grow the entry list.
             try tracer.captureState(0, 0x60, 100, 3, &memory, &stack, &return_data, 1, 0, "PUSH1");
             try tracer.captureState(2, 0x01, 97, 3, &memory, &stack, &return_data, 1, 0, "ADD");
@@ -794,19 +795,19 @@ test "Tracer keeps logical memSize without memory bytes and writes the step erro
     try testing.expectEqual(@as(usize, 64), tracer.entries.items[1].memSize);
 
     // A snapshot that capture drops still reports its length through captureState.
-    try tracer.captureState(4, 0x00, 0, 0, &([_]u8{0} ** 32), &stack, null, 1, 0, "STOP");
+    try tracer.captureState(4, 0x00, 0, 0, &(@as([32]u8, @splat(0))), &stack, null, 1, 0, "STOP");
     try testing.expect(tracer.entries.items[2].memory == null);
     try testing.expectEqual(@as(usize, 32), tracer.entries.items[2].memSize);
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir_path);
-    const path = try std.fs.path.join(testing.allocator, &.{ dir_path, "trace.json" });
+    const path = try std.Io.Dir.path.join(testing.allocator, &.{ dir_path, "trace.json" });
     defer testing.allocator.free(path);
     try tracer.writeToFile(path);
 
-    const contents = try tmp.dir.readFileAlloc(testing.allocator, "trace.json", 1 << 20);
+    const contents = try tmp.dir.readFileAlloc(testing.io, "trace.json", testing.allocator, .limited(1 << 20));
     defer testing.allocator.free(contents);
     const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, contents, .{});
     defer parsed.deinit();
@@ -835,13 +836,13 @@ test "Tracer.writeToFile escapes a quoted opcode name like toJson does" {
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir_path);
-    const path = try std.fs.path.join(testing.allocator, &.{ dir_path, "trace.json" });
+    const path = try std.Io.Dir.path.join(testing.allocator, &.{ dir_path, "trace.json" });
     defer testing.allocator.free(path);
     try tracer.writeToFile(path);
 
-    const contents = try tmp.dir.readFileAlloc(testing.allocator, "trace.json", 1 << 20);
+    const contents = try tmp.dir.readFileAlloc(testing.io, "trace.json", testing.allocator, .limited(1 << 20));
     defer testing.allocator.free(contents);
     const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, contents, .{});
     defer parsed.deinit();

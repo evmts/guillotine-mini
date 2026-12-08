@@ -472,7 +472,7 @@ test "OpcodeMask covers all four words and unions without changing inputs" {
 }
 
 test "RevertDecoder decodes ABI Error(string) and rejects invalid bounds" {
-    var data = [_]u8{0} ** 100;
+    var data = @as([100]u8, @splat(0));
     @memcpy(data[0..4], &[_]u8{ 0x08, 0xc3, 0x79, 0xa0 });
     data[35] = 32;
     data[67] = 4;
@@ -494,7 +494,7 @@ test "RevertDecoder decodes ABI Error(string) and rejects invalid bounds" {
 }
 
 test "RevertDecoder rejects Error(string) payloads that are not UTF-8" {
-    var data = [_]u8{0} ** 100;
+    var data = @as([100]u8, @splat(0));
     @memcpy(data[0..4], &[_]u8{ 0x08, 0xc3, 0x79, 0xa0 });
     data[35] = 32;
     data[67] = 4;
@@ -507,7 +507,7 @@ test "RevertDecoder rejects Error(string) payloads that are not UTF-8" {
 }
 
 test "RevertDecoder recognizes all standard panic codes and preserves unknown codes" {
-    var data = [_]u8{0} ** 36;
+    var data = @as([36]u8, @splat(0));
     @memcpy(data[0..4], &[_]u8{ 0x4e, 0x48, 0x7b, 0x71 });
     for ([_]u8{ 0x00, 0x01, 0x11, 0x12, 0x21, 0x22, 0x31, 0x32, 0x41, 0x51 }) |code| {
         data[35] = code;
