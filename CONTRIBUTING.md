@@ -54,6 +54,7 @@ rustup target add wasm32-unknown-unknown
 npm install --global --ignore-scripts binaryen@132.0.0
 zig build wasm wasm-modular
 zig build test-wasm test-wasm-size
+node --test test/skill.test.mjs   # every example in skills/guillotine-mini/SKILL.md
 
 # Build the documentation site (Vocs)
 cd docs && npm ci && npm run build && cd -

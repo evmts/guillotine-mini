@@ -2,6 +2,14 @@
 
 All notable changes to `evmts/guillotine-mini` are documented in this file.
 
+## Unreleased
+
+### Added
+- **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
+
+### Fixed
+- **README TypeScript example**: updated Quick Start to show the tested `examples/skill/run-bytecode.ts` (`callSync`) example run in CI.
+
 ## 0.2.1 - 2026-12-10
 
 ### Added
