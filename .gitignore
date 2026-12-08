@@ -50,3 +50,6 @@ zig_*.txt
 
 # Compiled npm SDK
 /dist/
+
+# Zig 0.16+ package cache
+/zig-pkg/

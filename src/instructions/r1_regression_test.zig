@@ -161,7 +161,7 @@ test "R1 CALLDATACOPY source past 2^32 and 2^256-1 zero-pads" {
     defer h.deinit();
     const f = try h.frame(&.{}, 1000, &[_]u8{ 0xaa, 0xbb });
     // Dirty memory first so zero-padding is observable.
-    try f.writeMemorySlice(0, &([_]u8{0xff} ** 32));
+    try f.writeMemorySlice(0, &(@as([32]u8, @splat(0xff))));
     try pushOperands(f, &.{ 0, two_32, 1 });
     try Context.calldatacopy(f);
     try testing.expectEqual(@as(u8, 0), f.readMemory(0));
@@ -175,7 +175,7 @@ test "R1 CALLDATACOPY copies the in-range prefix then zero-pads" {
     var h = try Harness.init(testing.allocator, .OSAKA);
     defer h.deinit();
     const f = try h.frame(&.{}, 1000, &[_]u8{ 1, 2, 3 });
-    try f.writeMemorySlice(0, &([_]u8{0xff} ** 4));
+    try f.writeMemorySlice(0, &(@as([4]u8, @splat(0xff))));
     try pushOperands(f, &.{ 0, 1, 4 });
     try Context.calldatacopy(f);
     try testing.expectEqual(@as(u8, 2), f.readMemory(0));

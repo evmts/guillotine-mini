@@ -6,7 +6,7 @@
   </h1>
   <p>
     <a href="https://github.com/evmts/guillotine-mini">
-      <img src="https://img.shields.io/badge/zig-0.15.2-orange.svg" alt="zig version" />
+      <img src="https://img.shields.io/badge/zig-0.17.1-orange.svg" alt="zig version" />
     </a>
     <a href="https://github.com/evmts/guillotine-mini/actions/workflows/ci.yml">
       <img src="https://github.com/evmts/guillotine-mini/actions/workflows/ci.yml/badge.svg" alt="CI" />
@@ -70,7 +70,7 @@ Guillotine Mini has no MCP server. It is a library that runs inside the caller's
 
 ### Zig Dependency (`zig fetch --save`)
 
-Guillotine Mini pins `evmts/voltaire` by URL and content hash in `build.zig.zon`, so any Zig `0.15.2` project can fetch it standalone with one command:
+Guillotine Mini pins `evmts/voltaire` by immutable revision and content hash in `build.zig.zon`, so any Zig `0.17.1` project can fetch it standalone with one command:
 
 ```bash
 zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.1.tar.gz
@@ -101,7 +101,7 @@ Link directly with `#include "include/guillotine_mini.h"` or load `libguillotine
 
 ## Build From Source
 
-Requirements: Zig `0.15.2`, Cargo/Rust (`1.99.0`), Binaryen `wasm-opt` (`132.0.0`, for WASM builds), Node 22+ or Bun 1.4+.
+Requirements: Zig `0.17.1`, Cargo/Rust (`1.99.0`), Binaryen `wasm-opt` (`132.0.0`, for WASM builds), Node 22+ or Bun 1.4+.
 
 ```bash
 git clone https://github.com/evmts/guillotine-mini.git

@@ -47,7 +47,7 @@ fn benchUnaryOp(frame: *FrameType, opcode: u8, a: u256, iters: usize) !u64 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -55,14 +55,14 @@ pub fn main() !void {
     defer suite.deinit();
 
     var evm: EvmType = undefined;
-    const origin = Address{ .bytes = [_]u8{0x11} ** 20 };
-    const target = Address{ .bytes = [_]u8{0x22} ** 20 };
+    const origin = Address{ .bytes = @as([20]u8, @splat(0x11)) };
+    const target = Address{ .bytes = @as([20]u8, @splat(0x22)) };
     try evm.init(allocator, null, .OSAKA, null, origin, 0, .none);
     defer evm.deinit();
     try evm.initTransactionState(null);
 
     // Bytecode supporting PUSH0/PUSH1/PUSH32 and JUMPDEST at pc=35
-    var code: [64]u8 = [_]u8{0} ** 64;
+    var code: [64]u8 = @as([64]u8, @splat(0));
     code[0] = 0x5f; // PUSH0
     code[1] = 0x60; // PUSH1
     code[2] = 0x42;
@@ -70,7 +70,7 @@ pub fn main() !void {
     @memset(code[4..36], 0xab);
     code[36] = 0x5b; // JUMPDEST
 
-    const calldata = [_]u8{0xde} ** 256;
+    const calldata = @as([256]u8, @splat(0xde));
 
     var frame = try FrameType.init(allocator, &code, 1_000_000_000_000, origin, target, 0, &calldata, @ptrCast(&evm), .OSAKA, false);
     defer frame.deinit();

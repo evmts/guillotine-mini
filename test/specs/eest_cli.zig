@@ -64,7 +64,7 @@ const CliConfig = struct {
     check_leaks: bool = false,
 
     fn allowsFork(self: CliConfig, hf: Hardfork) bool {
-        const idx = @intFromEnum(hf);
+        const idx = @backingInt(hf);
         if (self.has_include_forks and !self.include_forks.isSet(idx)) return false;
         if (self.exclude_forks.isSet(idx)) return false;
         return true;
@@ -78,8 +78,8 @@ const SharedState = struct {
     next_file: std.atomic.Value(usize),
     failed_total: std.atomic.Value(usize),
     mutex: std.Thread.Mutex = .{},
-    stats: [bucket_count]ForkStats = [_]ForkStats{.{}} ** bucket_count,
-    failures: std.ArrayList(FailureRecord) = .{},
+    stats: [bucket_count]ForkStats = @as([bucket_count]ForkStats, @splat(.{})),
+    failures: std.ArrayList(FailureRecord) = .empty,
     parse_errors: usize = 0,
 
     fn shouldStop(self: *const SharedState) bool {
@@ -88,7 +88,7 @@ const SharedState = struct {
 };
 
 pub fn main() !u8 {
-    var gpa_impl = std.heap.GeneralPurposeAllocator(.{ .thread_safe = true }){};
+    var gpa_impl = std.heap.DebugAllocator(.{ .thread_safe = true }){};
     defer _ = gpa_impl.deinit();
     const allocator = gpa_impl.allocator();
 
@@ -116,7 +116,7 @@ pub fn main() !u8 {
 
     const start_ns = std.time.nanoTimestamp();
 
-    var files = std.ArrayList(DiscoveredFile){};
+    var files: std.ArrayList(DiscoveredFile) = .empty;
     defer {
         for (files.items) |*f| f.deinit(allocator);
         files.deinit(allocator);
@@ -181,7 +181,7 @@ pub fn main() !u8 {
     var totals = ForkStats{};
     for (shared.stats) |s| totals.merge(s);
 
-    var out = std.ArrayList(u8){};
+    var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     const writer = out.writer(allocator);
 
@@ -298,7 +298,7 @@ fn addForkList(spec: []const u8, mask: *ForkMask) !void {
             std.debug.print("unknown fork name: '{s}'\n", .{trimmed});
             return error.UnknownFork;
         };
-        mask.set(@intFromEnum(hf));
+        mask.set(@backingInt(hf));
         count += 1;
     }
     if (count == 0) return error.UnknownFork;
@@ -346,7 +346,7 @@ fn parseForkName(raw: []const u8) ?Hardfork {
 
 fn forkDisplayName(idx: usize) []const u8 {
     if (idx == unknown_fork_idx) return "Unknown";
-    const hf: Hardfork = @enumFromInt(idx);
+    const hf: Hardfork = @fromBackingInt(@intCast(idx));
     return switch (hf) {
         .FRONTIER => "Frontier",
         .HOMESTEAD => "Homestead",
@@ -479,7 +479,7 @@ fn detectCaseFork(test_case: std.json.Value, fallback: ?Hardfork) ?Hardfork {
 }
 
 fn workerMain(shared: *SharedState) void {
-    var local_stats = [_]ForkStats{.{}} ** bucket_count;
+    var local_stats = @as([bucket_count]ForkStats, @splat(.{}));
     var local_parse_errors: usize = 0;
 
     var file_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -563,7 +563,7 @@ fn runSingleCase(
     test_name: []const u8,
 ) anyerror!void {
     if (check_leaks) {
-        var gpa = std.heap.GeneralPurposeAllocator(.{ .thread_safe = false }){};
+        var gpa = std.heap.DebugAllocator(.{ .thread_safe = false }){};
         const res = runner.runJsonTestWithPathAndName(gpa.allocator(), test_case, full_path, test_name);
         const leak_status = gpa.deinit();
         try res;
@@ -575,7 +575,7 @@ fn runSingleCase(
 }
 
 fn forkIndex(hf: ?Hardfork) usize {
-    return if (hf) |f| @intFromEnum(f) else unknown_fork_idx;
+    return if (hf) |f| @backingInt(f) else unknown_fork_idx;
 }
 
 fn recordFailure(
@@ -632,7 +632,7 @@ fn writeTableReport(
         "Total",
         "Pass Rate",
     });
-    try writer.print("{s}\n", .{"-" ** 71});
+    try writer.print("{s}\n", .{&@as([71]u8, @splat('-'))});
 
     for (stats, 0..) |s, idx| {
         if (s.total() == 0) continue;
@@ -648,7 +648,7 @@ fn writeTableReport(
         });
     }
 
-    try writer.print("{s}\n", .{"-" ** 71});
+    try writer.print("{s}\n", .{&@as([71]u8, @splat('-'))});
     const total_executed = totals.passed + totals.failed;
     const total_pct: f64 = if (total_executed == 0) 100.0 else (@as(f64, @floatFromInt(totals.passed)) * 100.0) / @as(f64, @floatFromInt(total_executed));
     try writer.print("{s:<20} {d:>9} {d:>9} {d:>9} {d:>9} {d:>9.2}%\n", .{

@@ -44,7 +44,7 @@ pub const EvmcVm = extern struct {
 
 const GuillotineVm = struct { vm: EvmcVm, log_level: logger.LogLevel = .none };
 
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa = std.heap.DebugAllocator(.{}){};
 var alloc: std.mem.Allocator = gpa.allocator();
 
 const HostProxy = struct {

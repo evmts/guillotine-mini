@@ -376,7 +376,7 @@ test "validate_pos_header_constants - rejects non-zero difficulty" {
 test "validate_pos_header_constants - rejects non-zero nonce" {
     var header = BlockHeader.init();
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.nonce[BlockHeader.NONCE_SIZE - 1] = 1;
 
     try std.testing.expectError(ValidationError.InvalidNonce, validate_pos_header_constants(&header));
@@ -392,7 +392,7 @@ test "validate_pos_header_constants - rejects non-empty ommers hash" {
 test "validate_pos_header_constants - rejects extra data longer than max" {
     var header = BlockHeader.init();
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
-    var extra = [_]u8{0} ** (BlockHeader.MAX_EXTRA_DATA_SIZE + 1);
+    var extra = @as([BlockHeader.MAX_EXTRA_DATA_SIZE + 1]u8, @splat(0));
     header.extra_data = extra[0..];
 
     try std.testing.expectError(ValidationError.InvalidExtraDataLength, validate_pos_header_constants(&header));
@@ -401,7 +401,7 @@ test "validate_pos_header_constants - rejects extra data longer than max" {
 test "validate_pos_header_constants - accepts extra data at max length" {
     var header = BlockHeader.init();
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
-    var extra = [_]u8{0} ** BlockHeader.MAX_EXTRA_DATA_SIZE;
+    var extra = @as([BlockHeader.MAX_EXTRA_DATA_SIZE]u8, @splat(0));
     header.extra_data = extra[0..];
 
     try validate_pos_header_constants(&header);
@@ -450,7 +450,7 @@ test "merge_header_validator - enforces PoS constants post-merge" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.nonce[0] = 1;
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
@@ -540,7 +540,7 @@ test "merge_header_validator - treats Shanghai+ as post-merge" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.nonce[BlockHeader.NONCE_SIZE - 1] = 1;
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
@@ -578,8 +578,8 @@ test "merge_header_validator - prague requires excess blob gas" {
     parent.excess_blob_gas = 393_216;
     parent.blob_gas_used = 1;
     // Cancun headers carry every earlier optional field (RLP trailing-field order).
-    parent.withdrawals_root = [_]u8{0} ** 32;
-    parent.parent_beacon_block_root = [_]u8{0} ** 32;
+    parent.withdrawals_root = @as([32]u8, @splat(0));
+    parent.parent_beacon_block_root = @as([32]u8, @splat(0));
 
     var header = BlockHeader.init();
     header.number = 2;
@@ -588,7 +588,7 @@ test "merge_header_validator - prague requires excess blob gas" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
         header.gas_limit,
@@ -627,8 +627,8 @@ test "merge_header_validator - prague rejects incorrect excess blob gas" {
     parent.excess_blob_gas = 393_216;
     parent.blob_gas_used = 1;
     // Cancun headers carry every earlier optional field (RLP trailing-field order).
-    parent.withdrawals_root = [_]u8{0} ** 32;
-    parent.parent_beacon_block_root = [_]u8{0} ** 32;
+    parent.withdrawals_root = @as([32]u8, @splat(0));
+    parent.parent_beacon_block_root = @as([32]u8, @splat(0));
 
     var header = BlockHeader.init();
     header.number = 2;
@@ -637,7 +637,7 @@ test "merge_header_validator - prague rejects incorrect excess blob gas" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
         header.gas_limit,
@@ -680,8 +680,8 @@ test "merge_header_validator - prague accepts correct excess blob gas" {
     parent.excess_blob_gas = 393_216;
     parent.blob_gas_used = 1;
     // Cancun headers carry every earlier optional field (RLP trailing-field order).
-    parent.withdrawals_root = [_]u8{0} ** 32;
-    parent.parent_beacon_block_root = [_]u8{0} ** 32;
+    parent.withdrawals_root = @as([32]u8, @splat(0));
+    parent.parent_beacon_block_root = @as([32]u8, @splat(0));
 
     var header = BlockHeader.init();
     header.number = 2;
@@ -690,7 +690,7 @@ test "merge_header_validator - prague accepts correct excess blob gas" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
         header.gas_limit,
@@ -776,8 +776,8 @@ test "Cancun+ requires blob_gas_used presence" {
     parent.excess_blob_gas = 0;
     parent.blob_gas_used = 0;
     // Cancun headers carry every earlier optional field (RLP trailing-field order).
-    parent.withdrawals_root = [_]u8{0} ** 32;
-    parent.parent_beacon_block_root = [_]u8{0} ** 32;
+    parent.withdrawals_root = @as([32]u8, @splat(0));
+    parent.parent_beacon_block_root = @as([32]u8, @splat(0));
 
     var header = BlockHeader.init();
     header.number = 2;
@@ -829,7 +829,7 @@ test "post-merge: invalid parent hash rejected" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     // Wrong parent hash on purpose
     header.parent_hash = Hash.ZERO;
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
@@ -872,7 +872,7 @@ test "post-merge: invalid base fee progression rejected" {
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.parent_hash = try BlockHeader.hash(&parent, allocator);
     const expected = try calculate_base_fee_per_gas(
         header.gas_limit,
@@ -1040,7 +1040,7 @@ fn test_post_merge_child(
     header.gas_used = 0;
     header.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
     header.difficulty = 0;
-    header.nonce = [_]u8{0} ** BlockHeader.NONCE_SIZE;
+    header.nonce = @as([BlockHeader.NONCE_SIZE]u8, @splat(0));
     header.parent_hash = try BlockHeader.hash(parent, std.testing.allocator);
     header.base_fee_per_gas = try calculate_base_fee_per_gas(
         header.gas_limit,

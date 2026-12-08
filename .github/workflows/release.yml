@@ -73,10 +73,10 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
 
-      - name: Install Zig 0.15.2
+      - name: Install Zig 0.17.1
         uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -141,7 +141,7 @@ jobs:
           bun-version: '1.4.2'
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - name: Generate trusted Lighthouse Backpressure Audit for release
         run: |
           archive="$RUNNER_TEMP/uphill-x86_64-unknown-linux-gnu.tar.gz"
@@ -188,7 +188,7 @@ jobs:
           bun-version: '1.4.2'
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: release-bundle-*

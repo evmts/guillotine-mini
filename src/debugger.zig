@@ -159,10 +159,10 @@ pub const ExecutionRecorder = struct {
 
     allocator: Allocator,
     options: Options,
-    steps: std.ArrayList(DebugStep) = .{},
-    storage_events: std.ArrayList(StorageEventRecord) = .{},
-    call_frames: std.ArrayList(CallFrameRecord) = .{},
-    open_frames: std.ArrayList(OpenFrame) = .{},
+    steps: std.ArrayList(DebugStep) = .empty,
+    storage_events: std.ArrayList(StorageEventRecord) = .empty,
+    call_frames: std.ArrayList(CallFrameRecord) = .empty,
+    open_frames: std.ArrayList(OpenFrame) = .empty,
     orphan_pending_step: ?usize = null,
     orphan_last_step: ?usize = null,
     truncated: bool = false,
@@ -404,7 +404,7 @@ pub const DebugSession = struct {
     allocator: Allocator,
     recorder: *const ExecutionRecorder,
     cursor: ?usize,
-    breakpoints: std.ArrayList(BreakpointEntry) = .{},
+    breakpoints: std.ArrayList(BreakpointEntry) = .empty,
     next_breakpoint_id: usize = 0,
 
     pub fn init(allocator: Allocator, recorder: *const ExecutionRecorder) DebugSession {

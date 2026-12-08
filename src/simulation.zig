@@ -134,7 +134,7 @@ pub const StateOverlayHost = struct {
     base: ?HostInterface,
     accounts: std.AutoHashMapUnmanaged(Address, Account) = .{},
     slots: std.AutoHashMapUnmanaged(SlotKey, u256) = .{},
-    journal: std.ArrayList(Undo) = .{},
+    journal: std.ArrayList(Undo) = .empty,
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator, base: ?HostInterface) StateOverlayHost {
@@ -300,7 +300,7 @@ pub const StateOverlayHost = struct {
 
     /// Remove all overlay slots of `address`, journaling each removal.
     fn dropSlots(self: *StateOverlayHost, address: Address) !void {
-        var doomed: std.ArrayList(SlotKey) = .{};
+        var doomed: std.ArrayList(SlotKey) = .empty;
         defer doomed.deinit(self.allocator);
         var it = self.slots.iterator();
         while (it.next()) |entry| {
@@ -725,8 +725,8 @@ fn zeroGasCall(evm: *EvmType, overlay: *StateOverlayHost, req: CallRequest) EvmT
 
 fn errorMessage(result: EvmType.CallResult) []const u8 {
     const name = result.error_info orelse return insp.formatErrorName(error.RevertExecution);
-    inline for (@typeInfo(errors_mod.CallError).error_set.?) |entry| {
-        if (std.mem.eql(u8, name, entry.name)) return insp.formatErrorName(@field(anyerror, entry.name));
+    inline for (@typeInfo(errors_mod.CallError).error_set.error_names.?) |entry_name| {
+        if (std.mem.eql(u8, name, entry_name)) return insp.formatErrorName(@field(anyerror, entry_name));
     }
     inline for (.{ "OutOfGas", "GasZeroError", "InsufficientBalance", "ContractCollision" }) |known| {
         if (std.mem.eql(u8, name, known)) return insp.formatErrorName(@field(anyerror, known));
@@ -1021,8 +1021,8 @@ const TransferTracer = struct {
 
     allocator: Allocator,
     /// Owned topics and data.
-    logs: std.ArrayList(SimLog) = .{},
-    checkpoints: std.ArrayList(usize) = .{},
+    logs: std.ArrayList(SimLog) = .empty,
+    checkpoints: std.ArrayList(usize) = .empty,
     saw_frame: bool = false,
     err: ?error{OutOfMemory} = null,
 
@@ -1210,7 +1210,7 @@ pub fn simulateV1(
     var overlay = StateOverlayHost.init(allocator, base_host);
     defer overlay.deinit();
 
-    var results: std.ArrayList(SimulatedBlockResult) = .{};
+    var results: std.ArrayList(SimulatedBlockResult) = .empty;
     errdefer {
         for (results.items) |b| freeBlockCalls(allocator, b.calls);
         results.deinit(allocator);
@@ -1480,8 +1480,8 @@ fn boxed(allocator: Allocator, value: anytype) !*@TypeOf(value) {
 /// Tracers attached to one traced execution.
 const TraceSession = struct {
     allocator: Allocator,
-    instances: std.ArrayList(TracerInstance) = .{},
-    inspectors: std.ArrayList(Inspector) = .{},
+    instances: std.ArrayList(TracerInstance) = .empty,
+    inspectors: std.ArrayList(Inspector) = .empty,
     mux: MuxInspector = undefined,
     step_tracer: ?*trace_mod.Tracer = null,
 
@@ -1596,7 +1596,7 @@ pub fn traceCallJson(
     block_override: ?BlockOverride,
     choice: TracerChoice,
 ) ![]u8 {
-    var choices: std.ArrayList(TracerChoice) = .{};
+    var choices: std.ArrayList(TracerChoice) = .empty;
     defer choices.deinit(allocator);
     switch (choice) {
         .mux => |entries| for (entries) |e| try choices.append(allocator, e.choice),
@@ -1768,7 +1768,7 @@ fn writeParityStateDiff(allocator: Allocator, w: *std.Io.Writer, t: *const trace
         const pre_code = acct.pre.code orelse empty;
         const post_code = acct.post.code orelse pre_code;
 
-        var slots: std.ArrayList(u256) = .{};
+        var slots: std.ArrayList(u256) = .empty;
         defer slots.deinit(allocator);
         var sit = acct.post.storage.iterator();
         while (sit.next()) |e| {
@@ -2433,14 +2433,14 @@ test "simulateV1: traceTransfers orders a value call's Transfer before the calle
 }
 
 test "EIP-7702: full-width chain ID and canonical signer recovery" {
-    const private_key = [_]u8{0} ** 31 ++ [_]u8{1};
+    const private_key = @as([31]u8, @splat(0)) ++ [_]u8{1};
     const signer = try Address.fromHex("0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
     var tuple: AuthorizationTuple = .{
         .chain_id = std.math.maxInt(u256),
         .address = CONTRACT,
         .nonce = 0x0102030405060708,
     };
-    const preimage = [_]u8{ 0x05, 0xf8, 63, 0xa0 } ++ [_]u8{0xff} ** 32 ++
+    const preimage = [_]u8{ 0x05, 0xf8, 63, 0xa0 } ++ @as([32]u8, @splat(0xff)) ++
         [_]u8{0x94} ++ CONTRACT.bytes ++ [_]u8{ 0x88, 1, 2, 3, 4, 5, 6, 7, 8 };
     var digest: [32]u8 = undefined;
     Keccak256.hash(&preimage, &digest, .{});

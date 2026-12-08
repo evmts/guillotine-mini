@@ -4,7 +4,7 @@ Thanks for helping improve Guillotine Mini. This guide covers setup, workflows, 
 
 ## Prerequisites
 
-- Zig `0.15.2`
+- Zig `0.17.1`
 - Cargo (Rust build tool), required for Voltaire's cryptographic archive
 - A `../voltaire` checkout at the revision pinned in `native-dependencies.json` (see the README "Build from source" section)
 - Python 3 and uv (`brew install uv`); execution-specs fills fixtures with Python `3.11+`, which uv can install

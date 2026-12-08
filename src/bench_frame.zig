@@ -8,7 +8,7 @@ const FrameType = evm_mod.Frame(.{});
 const Address = primitives.Address.Address;
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -20,7 +20,12 @@ pub fn main() !void {
     try evm.init(allocator, null, .CANCUN, null, origin, 0, .none);
     defer evm.deinit();
 
-    const sample_code = [_]u8{ 0x60, 0x01, 0x60, 0x02, 0x01, 0x5b, 0x00 } ** 64;
+    const sample_code = sample_program: {
+        const pattern = [_]u8{ 0x60, 0x01, 0x60, 0x02, 0x01, 0x5b, 0x00 };
+        var code: [pattern.len * 64]u8 = undefined;
+        for (0..64) |i| @memcpy(code[i * pattern.len ..][0..pattern.len], &pattern);
+        break :sample_program code;
+    };
 
     // 1. Frame init/deinit
     suite.section("Frame Lifecycle");

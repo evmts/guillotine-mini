@@ -329,7 +329,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
     }
 
     // Sort suites
-    var suites: std.ArrayList([]const u8) = .{};
+    var suites: std.ArrayList([]const u8) = .empty;
     defer suites.deinit(allocator);
     var suite_iter = suite_map.iterator();
     while (suite_iter.next()) |entry| {
@@ -345,7 +345,7 @@ pub fn displayResults(writer: anytype, allocator: std.mem.Allocator, results: []
     var failed_count: u32 = 0;
     var todo_count: u32 = 0;
     var skipped_count: u32 = 0;
-    var failed_tests = std.ArrayListUnmanaged(TestResult){};
+    var failed_tests: std.ArrayListUnmanaged(TestResult) = .empty;
     defer failed_tests.deinit(allocator);
 
     try std.fmt.format(writer, "\n{s}─────────────────────────────────────────{s}\n", .{ Color.dim, Color.reset });
@@ -766,11 +766,11 @@ const FilterNfa = struct {
     }
 
     fn matches(self: *const FilterNfa, start: u16, text: []const u8) bool {
-        var current = StateSet.initEmpty();
+        var current: StateSet = .empty;
         if (self.addEpsilonClosure(&current, start)) return true;
 
         for (text) |byte| {
-            var next = StateSet.initEmpty();
+            var next: StateSet = .empty;
             var it = current.iterator(.{});
             while (it.next()) |idx| {
                 switch (self.states[idx]) {
@@ -1030,7 +1030,7 @@ fn escapeJSON(s: []const u8) []const u8 {
     // Note: This uses page_allocator for JSON output lifetime
     // The escaped strings need to live for the duration of the output
     const allocator = std.heap.page_allocator;
-    var result: std.ArrayList(u8) = .{};
+    var result: std.ArrayList(u8) = .empty;
     result.ensureTotalCapacity(allocator, s.len) catch return s;
     for (s) |c| {
         switch (c) {
@@ -1068,7 +1068,7 @@ fn escapeXML(s: []const u8) []const u8 {
     // Note: This uses page_allocator for XML output lifetime
     // The escaped strings need to live for the duration of the output
     const allocator = std.heap.page_allocator;
-    var result: std.ArrayList(u8) = .{};
+    var result: std.ArrayList(u8) = .empty;
     result.ensureTotalCapacity(allocator, s.len) catch return s;
     for (s) |c| {
         switch (c) {
@@ -1256,7 +1256,7 @@ pub fn runTestsParallel(allocator: std.mem.Allocator, test_indices: []const usiz
     }
 
     // Collect results
-    var results: std.ArrayList(TestResult) = .{};
+    var results: std.ArrayList(TestResult) = .empty;
     for (tasks) |task| {
         if (task.result) |result| {
             try results.append(allocator, result);
@@ -1270,7 +1270,7 @@ pub fn printSlowestTests(writer: anytype, allocator: std.mem.Allocator, results:
     if (results.len == 0) return;
 
     // Create a copy for sorting
-    var sorted: std.ArrayList(TestResult) = .{};
+    var sorted: std.ArrayList(TestResult) = .empty;
     defer sorted.deinit(allocator);
 
     for (results) |r| {
@@ -1394,7 +1394,7 @@ test "matchesFilter handles literals, wildcards, alternation, negated classes, a
     try std.testing.expect(matchesFilter("foo)bar", "foo)bar"));
 
     // Bounded execution against catastrophic-backtracking patterns
-    const long_b = "b" ** 4096;
+    const long_b = &@as([4096]u8, @splat('b'));
     try std.testing.expect(!matchesFilter(long_b, ".*.*.*.*.*.*.*.*(a|aa|aaa)"));
 }
 

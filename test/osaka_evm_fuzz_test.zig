@@ -197,7 +197,7 @@ const Summary = struct {
 };
 
 fn summarize(result: Evm.CallResult) Summary {
-    var words = [_]u256{0} ** max_words;
+    var words = @as([max_words]u256, @splat(0));
     var index: usize = 0;
     while (index < max_words and (index + 1) * 32 <= result.output.len) : (index += 1) {
         words[index] = std.mem.readInt(u256, result.output[index * 32 ..][0..32], .big);
@@ -923,7 +923,7 @@ test "property: DUPn and SWAPn address the right stack slots" {
 
         // PUSHn zero-extends its immediate.
         const width = 1 + random.uintLessThan(u8, 32); // 1..32
-        var immediate = [_]u8{0} ** 32;
+        var immediate = @as([32]u8, @splat(0));
         random.bytes(immediate[32 - @as(usize, width) ..]);
         var push = Asm{};
         push.op(Op.PUSH0 + width);
@@ -933,7 +933,7 @@ test "property: DUPn and SWAPn address the right stack slots" {
 }
 
 test "property: the stack holds exactly 1024 words and PUSH0 starts at Shanghai" {
-    var code = [_]u8{Op.PC} ** 1026;
+    var code = @as([1026]u8, @splat(Op.PC));
 
     for (stability_forks) |fork| {
         // 1024 pushes then STOP succeeds.
@@ -1038,7 +1038,7 @@ test "property: MSTORE/MSTORE8/MLOAD/MSIZE match a byte-array reference model" {
 
     var i: usize = 0;
     while (i < 300) : (i += 1) {
-        var model = [_]u8{0} ** 1024;
+        var model = @as([1024]u8, @splat(0));
         var model_size: usize = 0;
         var a = Asm{};
         const fork = randomFork(random);
@@ -1153,7 +1153,7 @@ test "property: MCOPY has memmove semantics on overlap with exact gas (Cancun, O
     var i: usize = 0;
     while (i < 300) : (i += 1) {
         const fork: primitives.Hardfork = if (i % 2 == 0) .CANCUN else .OSAKA;
-        var model = [_]u8{0} ** 288;
+        var model = @as([288]u8, @splat(0));
         var a = Asm{};
 
         var word: usize = 0;
@@ -1321,7 +1321,7 @@ test "property: a reverted or failed DELEGATECALL frame rolls back its TSTOREs" 
         const slot = randomWord(random);
         const outer_value = randomWord(random);
         const inner_value = randomWord(random);
-        const ending: CalleeEnding = @enumFromInt(random.uintLessThan(u2, 3));
+        const ending: CalleeEnding = @fromBackingInt(@intCast(random.uintLessThan(u2, 3)));
         errdefer std.debug.print("TSTORE rollback (delegatecall) failed: i={d} fork={s} ending={s}\n", .{ i, @tagName(fork), @tagName(ending) });
 
         // Helper: TSTORE(slot, inner_value) in the caller's context, then end.
@@ -1384,7 +1384,7 @@ test "property: a reverted CALL frame leaves no transient storage behind in the 
         const fork = forks[i % forks.len];
         const slot = randomWord(random);
         const value = randomWord(random) | 1; // non-zero so a surviving write is visible
-        const ending: CalleeEnding = @enumFromInt(random.uintLessThan(u2, 3));
+        const ending: CalleeEnding = @fromBackingInt(@intCast(random.uintLessThan(u2, 3)));
         errdefer std.debug.print("TSTORE rollback (call) failed: i={d} fork={s} ending={s}\n", .{ i, @tagName(fork), @tagName(ending) });
 
         // Helper: with calldata, return TLOAD(slot); without, TSTORE(slot, value) then end.
@@ -1539,7 +1539,7 @@ test "property: P256VERIFY top-level dispatch charges 6900 on Osaka and is a pla
     const truncated = try callP256Directly(.OSAKA, vector[0 .. p256_input_length - 1], 100_000);
     try std.testing.expect(truncated.success);
     try std.testing.expectEqual(@as(usize, 0), truncated.output_len);
-    var extended_input = [_]u8{0} ** (p256_input_length + 1);
+    var extended_input = @as([p256_input_length + 1]u8, @splat(0));
     @memcpy(extended_input[0..p256_input_length], &vector);
     const extended = try callP256Directly(.OSAKA, &extended_input, 100_000);
     try std.testing.expect(extended.success);
@@ -1631,7 +1631,7 @@ test "property: P256VERIFY via STATICCALL returns 32 bytes when valid and nothin
             if (i % 2 == 0) length = random.uintLessThan(usize, buffer.len + 1);
             random.bytes(buffer[0..length]);
         }
-        const forwarded: ForwardedGas = @enumFromInt(random.uintLessThan(u2, 3));
+        const forwarded: ForwardedGas = @fromBackingInt(@intCast(random.uintLessThan(u2, 3)));
         errdefer std.debug.print("P256 output law failed: i={d} valid={} length={d} forwarded={s}\n", .{ i, valid, length, @tagName(forwarded) });
 
         // Copy calldata to memory, plant a sentinel in the output word, STATICCALL 0x0100,

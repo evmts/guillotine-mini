@@ -7,10 +7,10 @@ pub fn run(allocator: std.mem.Allocator, out: *std.Io.Writer) !void {
     defer evm.deinit();
 
     // MODEXP expects three 32-byte lengths, then base, exponent and modulus.
-    var modexp = [_]u8{0} ** 99;
+    var modexp = @as([99]u8, @splat(0));
     for ([_]usize{ 31, 63, 95 }) |i| modexp[i] = 1;
     modexp[96..99].* = .{ 2, 5, 13 }; // 2^5 mod 13 = 6
-    var blake = [_]u8{0} ** 213;
+    var blake = @as([213]u8, @splat(0));
     blake[3] = 1; // one compression round, zero state, block and counters
     const cases = [_]struct { name: []const u8, input: []const u8, size: usize }{
         .{ .name = "ECRECOVER", .input = &.{}, .size = 0 }, // invalid signature yields empty output

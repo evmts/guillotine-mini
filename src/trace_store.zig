@@ -135,7 +135,7 @@ pub const TraceStore = struct {
         if (self.config.max_blocks == 0 or self.config.max_entries == 0) return;
         const root = call_tracer.root() orelse return;
 
-        var staged: std.ArrayList(*StoredTraceEntry) = .{};
+        var staged: std.ArrayList(*StoredTraceEntry) = .empty;
         var committed: usize = 0;
         // A failed insert must not leave half a transaction indexed.
         const first_id = self.next_id;
@@ -145,7 +145,7 @@ pub const TraceStore = struct {
             staged.deinit(self.allocator);
         }
 
-        var path: std.ArrayList(usize) = .{};
+        var path: std.ArrayList(usize) = .empty;
         defer path.deinit(self.allocator);
 
         try self.flattenFrame(
@@ -544,7 +544,7 @@ pub const TraceStore = struct {
             }
         }
 
-        var matches: std.ArrayList(*const StoredTraceEntry) = .{};
+        var matches: std.ArrayList(*const StoredTraceEntry) = .empty;
         defer matches.deinit(allocator);
 
         switch (best_choice) {

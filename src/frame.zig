@@ -121,7 +121,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             hardfork: Hardfork,
             is_static: bool,
         ) !Self {
-            var stack = std.ArrayList(u256){};
+            var stack: std.ArrayList(u256) = .empty;
             try stack.ensureTotalCapacity(allocator, @min(config.stack_size, 32));
             errdefer stack.deinit(allocator);
             return initWithBuffers(allocator, stack, .empty, bytecode_raw, gas, caller, address, value, calldata, evm_ptr, hardfork, is_static);
@@ -369,7 +369,7 @@ pub fn Frame(comptime config: EvmConfig) type {
             if (end_usize <= self.memory.items.len) {
                 return u256_math.readBe(self.memory.items[off_usize..][0..32]);
             }
-            var buf: [32]u8 = [_]u8{0} ** 32;
+            var buf: [32]u8 = @as([32]u8, @splat(0));
             if (off_usize < self.memory.items.len) {
                 const avail = self.memory.items.len - off_usize;
                 @memcpy(buf[0..avail], self.memory.items[off_usize..][0..avail]);
@@ -808,7 +808,7 @@ pub fn Frame(comptime config: EvmConfig) type {
         }
 
         noinline fn traceStorage(self: *Self, evm: *EvmType) EvmError![]trace.StorageEntry {
-            var snapshot: std.ArrayList(trace.StorageEntry) = .{};
+            var snapshot: std.ArrayList(trace.StorageEntry) = .empty;
             defer snapshot.deinit(self.allocator);
             var slots = evm.storage.trace_slots.keyIterator();
             while (slots.next()) |key| {
@@ -852,7 +852,7 @@ pub fn Frame(comptime config: EvmConfig) type {
         };
 
         const fast_meta_table: [256]FastMeta = blk: {
-            var t = [_]FastMeta{.{}} ** 256;
+            var t = @as([256]FastMeta, @splat(.{}));
             t[0x00] = .{ .is_fast = true }; // STOP
             t[0x01] = .{ .gas = 3, .min_stack = 2, .is_fast = true }; // ADD
             t[0x02] = .{ .gas = 5, .min_stack = 2, .is_fast = true }; // MUL
@@ -950,7 +950,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                 for (code[start .. start + n]) |b| v = (v << 8) | b;
                 return v;
             }
-            var buf: [32]u8 = [_]u8{0} ** 32;
+            var buf: [32]u8 = @as([32]u8, @splat(0));
             const avail = if (start < code.len) @min(code.len - start, n) else 0;
             if (avail > 0) @memcpy(buf[32 - n .. 32 - n + avail], code[start .. start + avail]);
             return u256_math.readBe(&buf);
@@ -1199,7 +1199,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                                 stack_ptr[sp - 1] = 0;
                             } else {
                                 const o: usize = @intCast(off);
-                                var word: [32]u8 = [_]u8{0} ** 32;
+                                var word: [32]u8 = @as([32]u8, @splat(0));
                                 const avail = self.calldata.len - o;
                                 @memcpy(word[0..avail], self.calldata[o..]);
                                 stack_ptr[sp - 1] = u256_math.readBe(&word);
@@ -1946,7 +1946,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                     continue :sw pc_ptr[0].op;
                 },
                 inline .dup1, .dup2, .dup3, .dup4, .dup5, .dup6, .dup7, .dup8 => |tag| {
-                    const n: usize = @intFromEnum(tag) - @intFromEnum(compiled_code.Op.dup1) + 1;
+                    const n: usize = @backingInt(tag) - @backingInt(compiled_code.Op.dup1) + 1;
                     sp_ptr[0] = (sp_ptr - n)[0];
                     sp_ptr += 1;
                     pc_ptr += 1;
@@ -1960,7 +1960,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                     continue :sw pc_ptr[0].op;
                 },
                 inline .swap1, .swap2, .swap3, .swap4, .swap5, .swap6 => |tag| {
-                    const n: usize = @intFromEnum(tag) - @intFromEnum(compiled_code.Op.swap1) + 1;
+                    const n: usize = @backingInt(tag) - @backingInt(compiled_code.Op.swap1) + 1;
                     const top = (sp_ptr - 1)[0];
                     (sp_ptr - 1)[0] = (sp_ptr - (n + 1))[0];
                     (sp_ptr - (n + 1))[0] = top;
@@ -2036,7 +2036,7 @@ pub fn Frame(comptime config: EvmConfig) type {
                         (sp_ptr - 1)[0] = 0;
                     } else {
                         const o: usize = @intCast(off);
-                        var word: [32]u8 = [_]u8{0} ** 32;
+                        var word: [32]u8 = @as([32]u8, @splat(0));
                         const avail = self.calldata.len - o;
                         @memcpy(word[0..avail], self.calldata[o..]);
                         (sp_ptr - 1)[0] = u256_math.readBe(&word);

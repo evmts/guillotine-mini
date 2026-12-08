@@ -52,7 +52,7 @@ pub const FrameTxState = struct {
     max_priority_fee_per_gas: u256 = 0,
     max_fee_per_gas: u256 = 0,
     max_fee_per_blob_gas: u256 = 0,
-    signing_hash: [32]u8 = [_]u8{0} ** 32,
+    signing_hash: [32]u8 = @as([32]u8, @splat(0)),
     frames: []const TxFrame,
     frame_statuses: []u8,
     current_frame_index: usize = 0,
@@ -138,7 +138,7 @@ pub const FrameTxState = struct {
         const idx: usize = @intCast(frame_idx);
         const frame = self.frames[idx];
         return switch (@as(u8, @intCast(field_id))) {
-            0 => @as(u256, @intFromEnum(frame.mode)),
+            0 => @as(u256, @backingInt(frame.mode)),
             1 => addressToU256(frame.target),
             2 => @as(u256, frame.gas_limit),
             3 => if (idx < self.frame_statuses.len) @as(u256, self.frame_statuses[idx]) else 0,

@@ -94,7 +94,7 @@ pub const FlamegraphCollector = struct {
 
     allocator: Allocator,
     options: Options,
-    active_frames: std.ArrayList(ActiveFrame) = .{},
+    active_frames: std.ArrayList(ActiveFrame) = .empty,
     /// Frame-only folded stack -> exclusive frame gas.
     frame_samples: std.StringHashMapUnmanaged(u64) = .{},
     /// Frame stack + opcode (or precompile frame) -> gas cost.
@@ -210,7 +210,7 @@ pub const FlamegraphCollector = struct {
     }
 
     fn enter(self: *FlamegraphCollector, event: insp.FrameEnterEvent) !void {
-        var path_buf: std.ArrayList(u8) = .{};
+        var path_buf: std.ArrayList(u8) = .empty;
         errdefer path_buf.deinit(self.allocator);
 
         if (self.active_frames.getLastOrNull()) |parent| {
@@ -326,7 +326,7 @@ pub const FlamegraphCollector = struct {
 
     fn sortedSamples(self: *const FlamegraphCollector, allocator: Allocator, include_opcodes: bool) ![]SampleEntry {
         const map = if (include_opcodes) &self.opcode_samples else &self.frame_samples;
-        var list: std.ArrayList(SampleEntry) = .{};
+        var list: std.ArrayList(SampleEntry) = .empty;
         errdefer list.deinit(allocator);
         try list.ensureTotalCapacity(allocator, map.count());
         var it = map.iterator();
@@ -360,7 +360,7 @@ pub const FlamegraphCollector = struct {
         name: []const u8,
         full_path: []const u8,
         total_gas: u64 = 0,
-        children: std.ArrayList(*TreeNode) = .{},
+        children: std.ArrayList(*TreeNode) = .empty,
 
         fn getOrCreateChild(self: *TreeNode, allocator: Allocator, name: []const u8, full_path: []const u8) !*TreeNode {
             for (self.children.items) |child| {

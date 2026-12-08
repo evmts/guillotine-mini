@@ -61,14 +61,14 @@ pub fn format_ops_per_sec_buf(buf: *[32]u8, ops: usize, elapsed_ns: u64) []const
 
 /// Format nanoseconds into a NUL-padded fixed array (kept for existing callers).
 pub fn format_ns(ns: u64) [32]u8 {
-    var buf: [32]u8 = [_]u8{0} ** 32;
+    var buf: [32]u8 = @as([32]u8, @splat(0));
     _ = format_ns_buf(&buf, ns);
     return buf;
 }
 
 /// Format operations per second into a NUL-padded fixed array (kept for existing callers).
 pub fn format_ops_per_sec(ops: usize, elapsed_ns: u64) [32]u8 {
-    var buf: [32]u8 = [_]u8{0} ** 32;
+    var buf: [32]u8 = @as([32]u8, @splat(0));
     _ = format_ops_per_sec_buf(&buf, ops, elapsed_ns);
     return buf;
 }
@@ -100,13 +100,13 @@ pub fn print_result(r: BenchResult) void {
 pub const BenchSuite = struct {
     allocator: std.mem.Allocator,
     suite_name: []const u8,
-    results: std.ArrayListUnmanaged(BenchResult) = .{},
+    results: std.ArrayListUnmanaged(BenchResult) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, suite_name: []const u8) BenchSuite {
         std.debug.print("\n", .{});
-        std.debug.print("=" ** 104 ++ "\n", .{});
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n", .{});
         std.debug.print("  Benchmark Suite: {s}\n", .{suite_name});
-        std.debug.print("=" ** 104 ++ "\n", .{});
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n", .{});
         return .{
             .allocator = allocator,
             .suite_name = suite_name,
@@ -150,7 +150,7 @@ pub const BenchSuite = struct {
 
     /// Write JSON report if `BENCH_JSON_OUT` env var is set (prints closing banner).
     pub fn finish(self: *BenchSuite) !void {
-        std.debug.print("=" ** 104 ++ "\n\n", .{});
+        std.debug.print(@as([104]u8, @splat('=')) ++ "\n\n", .{});
         try self.writeJsonIfRequested();
     }
 
@@ -169,7 +169,7 @@ pub const BenchSuite = struct {
             }
         }
 
-        var json_buf: std.ArrayListUnmanaged(u8) = .{};
+        var json_buf: std.ArrayListUnmanaged(u8) = .empty;
         defer json_buf.deinit(self.allocator);
         const writer = json_buf.writer(self.allocator);
 

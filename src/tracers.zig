@@ -267,8 +267,8 @@ pub const CallFrame = struct {
     revert_reason: ?[]const u8 = null,
     created_address: ?Address = null,
     reverted: bool = false,
-    calls: std.ArrayList(*CallFrame) = .{},
-    logs: std.ArrayList(CallLog) = .{},
+    calls: std.ArrayList(*CallFrame) = .empty,
+    logs: std.ArrayList(CallLog) = .empty,
 
     fn destroy(self: *CallFrame, allocator: Allocator) void {
         for (self.calls.items) |child| child.destroy(allocator);
@@ -302,7 +302,7 @@ pub const CallTracer = struct {
     allocator: Allocator,
     options: Options,
     root_frame: ?*CallFrame = null,
-    stack: std.ArrayList(*CallFrame) = .{},
+    stack: std.ArrayList(*CallFrame) = .empty,
     skipped_depth: usize = 0,
     err: ?anyerror = null,
 
@@ -479,7 +479,7 @@ pub const CallTracer = struct {
     /// frames are omitted, as with Geth's default `includePrecompiles=false`.
     pub fn writeFlatJson(self: *const CallTracer, writer: *std.Io.Writer) !void {
         if (self.err) |e| return e;
-        var trace_address: std.ArrayList(usize) = .{};
+        var trace_address: std.ArrayList(usize) = .empty;
         defer trace_address.deinit(self.allocator);
         var first = true;
         try writer.writeByte('[');
@@ -721,8 +721,8 @@ pub const PrestateTracer = struct {
     allocator: Allocator,
     options: Options,
     accounts: std.AutoArrayHashMapUnmanaged(Address, Account) = .{},
-    undo_log: std.ArrayList(Undo) = .{},
-    frame_marks: std.ArrayList(usize) = .{},
+    undo_log: std.ArrayList(Undo) = .empty,
+    frame_marks: std.ArrayList(usize) = .empty,
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator, options: Options) PrestateTracer {
@@ -1254,7 +1254,7 @@ pub const AccessListInspector = struct {
         }
         sortShell(Address, sorted, addressLess);
 
-        var entries: std.ArrayList(AccessListEntry) = .{};
+        var entries: std.ArrayList(AccessListEntry) = .empty;
         errdefer {
             for (entries.items) |entry| allocator.free(entry.storage_keys);
             entries.deinit(allocator);
@@ -1328,8 +1328,8 @@ pub const FrameGasProfile = struct {
 pub const GasProfiler = struct {
     allocator: Allocator,
     opcodes: [256]OpcodeStats = @splat(.{}),
-    frames: std.ArrayList(FrameGasProfile) = .{},
-    open: std.ArrayList(usize) = .{},
+    frames: std.ArrayList(FrameGasProfile) = .empty,
+    open: std.ArrayList(usize) = .empty,
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator) GasProfiler {
@@ -1399,7 +1399,7 @@ pub const GasProfiler = struct {
     /// Executed opcodes ordered by total gas, then count, then opcode byte.
     pub fn topOpcodes(self: *const GasProfiler, allocator: Allocator, limit: usize) ![]OpcodeRank {
         if (self.err) |e| return e;
-        var ranks: std.ArrayList(OpcodeRank) = .{};
+        var ranks: std.ArrayList(OpcodeRank) = .empty;
         defer ranks.deinit(allocator);
         for (self.opcodes, 0..) |stats, i| {
             if (stats.count == 0) continue;
@@ -1490,7 +1490,7 @@ pub const CoverageInspector = struct {
     };
 
     allocator: Allocator,
-    frames: std.ArrayList(FrameState) = .{},
+    frames: std.ArrayList(FrameState) = .empty,
     code_hashes: std.AutoArrayHashMapUnmanaged([32]u8, void) = .{},
     pc_hits: std.AutoHashMapUnmanaged(PcKey, u64) = .{},
     edges: std.AutoHashMapUnmanaged(EdgeKey, u64) = .{},
@@ -1663,11 +1663,11 @@ pub const CoverageInspector = struct {
         defer self.allocator.free(hashes);
         std.mem.sortUnstable([32]u8, hashes, {}, hashLessThan);
 
-        var pcs: std.ArrayList(u64) = .{};
+        var pcs: std.ArrayList(u64) = .empty;
         defer pcs.deinit(self.allocator);
-        var jumpi_pcs: std.ArrayList(u64) = .{};
+        var jumpi_pcs: std.ArrayList(u64) = .empty;
         defer jumpi_pcs.deinit(self.allocator);
-        var edges: std.ArrayList(EdgeKey) = .{};
+        var edges: std.ArrayList(EdgeKey) = .empty;
         defer edges.deinit(self.allocator);
 
         var json: Stringify = .{ .writer = writer };

@@ -190,9 +190,9 @@ test "R2-054 trace memSize reports logical memory when memory capture is off" {
 // R3-007 / A-1 / R3-03: async opcodes must request unloaded account fields
 // ---------------------------------------------------------------------------
 
-const r3_contract = Address{ .bytes = [_]u8{0xc0} ** 20 };
-const r3_caller = Address{ .bytes = [_]u8{0xca} ** 20 };
-const r3_remote = Address{ .bytes = [_]u8{0xb0} ** 20 };
+const r3_contract = Address{ .bytes = @as([20]u8, @splat(0xc0)) };
+const r3_caller = Address{ .bytes = @as([20]u8, @splat(0xca)) };
+const r3_remote = Address{ .bytes = @as([20]u8, @splat(0xb0)) };
 const keccak_empty: u256 = 0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470;
 
 /// Put the harness EVM into the state an async transaction with a StorageInjector runs in.

@@ -29,23 +29,23 @@ test "configured stack, memory, message depth, opcode quota, and deployment limi
     const call: LimitedEvm.CallParams = .{ .call = .{ .caller = root, .to = root, .value = 0, .input = &.{}, .gas = 100_000 } };
 
     const failures = [_]struct { code: []const u8, name: []const u8 }{
-        .{ .code = &(.{0x5f} ** 8), .name = "StackOverflow" },
+        .{ .code = &(@as([8]u8, @splat(0x5f))), .name = "StackOverflow" },
         .{ .code = &.{ 0x5f, 0x60, 32, 0x52 }, .name = "OutOfGas" },
-        .{ .code = &(.{0x5b} ** 17), .name = "ExecutionTimeout" },
+        .{ .code = &(@as([17]u8, @splat(0x5b))), .name = "ExecutionTimeout" },
     };
     for (failures) |failure| {
         const result = instance.callWithBytecodeOverride(call, failure.code);
         try testing.expect(!result.success);
         try testing.expectEqualStrings(failure.name, result.error_info.?);
     }
-    try testing.expect(instance.callWithBytecodeOverride(call, &(.{0x5b} ** 16)).success);
+    try testing.expect(instance.callWithBytecodeOverride(call, &(@as([16]u8, @splat(0x5b)))).success);
 
     // CALL into an existing child, then return the CALL success flag.
     try instance.code.put(child, &.{0x00});
     const call_child = &.{ 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x61, 0x02, 0x00, 0x61, 0xff, 0xff, 0xf1, 0x5f, 0x52, 0x60, 32, 0x5f, 0xf3 };
     const blocked_child = instance.callWithBytecodeOverride(call, call_child);
     try testing.expect(blocked_child.success);
-    try testing.expectEqualSlices(u8, &([_]u8{0} ** 32), blocked_child.output);
+    try testing.expectEqualSlices(u8, &(@as([32]u8, @splat(0))), blocked_child.output);
 
     var create: LimitedEvm.CallParams = .{ .create = .{
         .caller = root,
@@ -72,7 +72,7 @@ test "configured stack, memory, message depth, opcode quota, and deployment limi
 test "top-level initcode above EIP-3860 size limit is valid before Shanghai" {
     const testing = std.testing;
     const sender = primitives.Address.fromU256(0x100);
-    const code = [_]u8{0} ** 49153;
+    const code = @as([49153]u8, @splat(0));
     const params: Evm.CallParams = .{ .create = .{ .caller = sender, .value = 0, .init_code = &code, .gas = 100_000 } };
     for ([_]primitives.Hardfork{ .MERGE, .SHANGHAI }) |fork| {
         var instance: Evm = undefined;
@@ -614,7 +614,7 @@ test "inspector traces forwarded CALL gas, delegated reverts, precompile and emp
     try instance.preWarmTransaction(parent);
     instance.setInspector(.{ .ptr = &probe, .vtable = &Probe.table, .opcode_mask = inspect.OpcodeMask.fromOpcodes(&.{0xfa}) });
 
-    var designation = [_]u8{ 0xef, 0x01, 0 } ++ [_]u8{0} ** 20;
+    var designation = [_]u8{ 0xef, 0x01, 0 } ++ @as([20]u8, @splat(0));
     @memcpy(designation[3..], &delegated_code.bytes);
     try instance.code.put(delegated_account, &designation);
     try instance.code.put(delegated_code, &.{ 0x5f, 0x5f, 0xfd });
@@ -841,7 +841,7 @@ test "P256VERIFY top-level call enforces EIP-7951 semantics, code precedence, an
     const p256_addr = Address.fromU256(0x0100);
     const valid_ref = p256HexBytes(p256_reference_hex);
     const valid_nist = p256HexBytes(p256_nist_hex);
-    const expected_valid = ([_]u8{0} ** 31) ++ [_]u8{1};
+    const expected_valid = (@as([31]u8, @splat(0))) ++ [_]u8{1};
     const p256_n: u256 = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551;
 
     // 1. Pre-Osaka (Cancun, Prague): empty account no-op, 0 gas consumed even with gas = 1.
@@ -969,7 +969,7 @@ test "P256VERIFY inner_call charges exact 6900 gas and ignores code at 0x0100 in
     const caller = Address.fromU256(0x200);
     const p256_addr = Address.fromU256(0x0100);
     const valid_input = p256HexBytes(p256_reference_hex);
-    const expected_valid = ([_]u8{0} ** 31) ++ [_]u8{1};
+    const expected_valid = (@as([31]u8, @splat(0))) ++ [_]u8{1};
 
     var instance: Evm = undefined;
     try instance.init(testing.allocator, null, .OSAKA, null, caller, 0, null);
@@ -1178,7 +1178,7 @@ const precompiles_mod = @import("precompiles");
 const host_mod = @import("host.zig");
 const root_c = @import("root_c.zig");
 
-const p256_one = [_]u8{0} ** 31 ++ [_]u8{1};
+const p256_one = @as([31]u8, @splat(0)) ++ [_]u8{1};
 
 fn hexBytes(comptime hex: []const u8) [hex.len / 2]u8 {
     var out: [hex.len / 2]u8 = undefined;
@@ -1281,8 +1281,8 @@ test "P256VERIFY - valid OpenSSL, Voltaire, EEST high-x, high-s, and h mod n == 
     try expectP256Direct(&p256_eest_high_x, &p256_one);
 
     // Signature produced by Voltaire crypto.p256.sign
-    const priv = [_]u8{0x07} ** 32;
-    const hash = [_]u8{0x42} ** 32;
+    const priv = @as([32]u8, @splat(0x07));
+    const hash = @as([32]u8, @splat(0x42));
     const sig = try p256.sign(testing.allocator, &hash, &priv);
     defer testing.allocator.free(sig);
     const pub_key = try p256.publicKeyFromPrivate(testing.allocator, &priv);
@@ -1680,21 +1680,21 @@ test "BUG_HUNT_REPORT #9 - root_c AsyncRequest fast-path, >16 KB overflow, and C
     // 1. Boundary unit checks on packStateChangesJson and copyStateChanges
     var req: root_c.AsyncRequest = undefined;
     @memset(&req.json_data, 0xCC);
-    const exact_16k = [_]u8{'a'} ** root_c.ASYNC_JSON_INLINE_CAPACITY;
+    const exact_16k = @as([root_c.ASYNC_JSON_INLINE_CAPACITY]u8, @splat('a'));
     try testing.expect(root_c.packStateChangesJson(&exact_16k, &req));
     try testing.expectEqual(@as(u8, 5), req.output_type);
     try testing.expectEqual(@as(u32, 16384), req.json_len);
     try testing.expectEqualSlices(u8, &exact_16k, &req.json_data);
 
     @memset(&req.json_data, 0xCC);
-    const over_16k = [_]u8{'b'} ** (root_c.ASYNC_JSON_INLINE_CAPACITY + 1);
+    const over_16k = @as([root_c.ASYNC_JSON_INLINE_CAPACITY + 1]u8, @splat('b'));
     try testing.expect(root_c.packStateChangesJson(&over_16k, &req));
     try testing.expectEqual(@as(u8, 5), req.output_type);
     try testing.expectEqual(@as(u32, 16385), req.json_len);
     try testing.expect(std.mem.allEqual(u8, &req.json_data, 0));
 
     // All-or-nothing copy semantics
-    var dst = [_]u8{0x55} ** 12;
+    var dst = @as([12]u8, @splat(0x55));
     try testing.expectEqual(@as(usize, 10), root_c.copyStateChanges("0123456789", null, 0));
     try testing.expectEqual(@as(usize, 10), root_c.copyStateChanges("0123456789", &dst, 9));
     try testing.expect(std.mem.allEqual(u8, &dst, 0x55));
@@ -1712,8 +1712,8 @@ test "BUG_HUNT_REPORT #9 - root_c AsyncRequest fast-path, >16 KB overflow, and C
 
     const stop_code = [_]u8{0x00};
     try testing.expect(root_c.evm_set_bytecode(handle, &stop_code, stop_code.len));
-    const zero_addr = [_]u8{0} ** 20;
-    const zero_word = [_]u8{0} ** 32;
+    const zero_addr = @as([20]u8, @splat(0));
+    const zero_word = @as([32]u8, @splat(0));
     const target_addr = primitives.Address.fromU256(0x0200).bytes;
     try testing.expect(root_c.evm_set_execution_context(handle, 100_000, &zero_addr, &target_addr, &zero_word, &zero_word, 0));
 
@@ -1727,7 +1727,7 @@ test "BUG_HUNT_REPORT #9 - root_c AsyncRequest fast-path, >16 KB overflow, and C
     try testing.expectEqual(expected_empty.len, root_c.evm_get_state_changes_len(handle));
     try testing.expectEqual(expected_empty.len, root_c.evm_get_state_changes(handle, null, 0));
 
-    var out_buf: [128]u8 = [_]u8{0xAA} ** 128;
+    var out_buf: [128]u8 = @as([128]u8, @splat(0xAA));
     try testing.expectEqual(expected_empty.len, root_c.evm_get_state_changes(handle, &out_buf, expected_empty.len - 1));
     try testing.expect(std.mem.allEqual(u8, &out_buf, 0xAA));
     try testing.expectEqual(expected_empty.len, root_c.evm_get_state_changes(handle, &out_buf, expected_empty.len));
@@ -1745,10 +1745,10 @@ test "BUG_HUNT_REPORT #9 - root_c AsyncRequest fast-path, >16 KB overflow, and C
 
 const evm_config_mod = @import("evm_config.zig");
 
-const r1_caller = primitives.Address{ .bytes = [_]u8{0xca} ** 20 };
-const r1_contract = primitives.Address{ .bytes = [_]u8{0xc0} ** 20 };
-const r1_other = primitives.Address{ .bytes = [_]u8{0xb0} ** 20 };
-const r1_empty = primitives.Address{ .bytes = [_]u8{0xe0} ** 20 };
+const r1_caller = primitives.Address{ .bytes = @as([20]u8, @splat(0xca)) };
+const r1_contract = primitives.Address{ .bytes = @as([20]u8, @splat(0xc0)) };
+const r1_other = primitives.Address{ .bytes = @as([20]u8, @splat(0xb0)) };
+const r1_empty = primitives.Address{ .bytes = @as([20]u8, @splat(0xe0)) };
 
 fn r1Slot(vm: anytype, addr: primitives.Address, slot: u256) u256 {
     return vm.storage.storage.get(.{ .address = addr.bytes, .slot = slot }) orelse 0;
@@ -2180,7 +2180,7 @@ test "R1 create: collision on nonce, code or storage (EIP-7610) keeps pre-existi
 
 test "R1 create: EIP-3860 oversize init code halts before the balance check" {
     const testing = std.testing;
-    const oversize = [_]u8{0x00} ** 49153;
+    const oversize = @as([49153]u8, @splat(0x00));
 
     var vm: Evm = undefined;
     try vm.init(testing.allocator, null, .SHANGHAI, null, r1_caller, 0, null);
@@ -2519,7 +2519,7 @@ test "R1 call: setBytecode, setAccessList and blob hashes apply to one call only
     // Installed account code wins over a pending override.
     try vm.code.put(r1_contract, &return_blobhash);
     vm.setBytecode(&return_42);
-    const blob_hash = [_][32]u8{[_]u8{0x01} ** 32};
+    const blob_hash = [_][32]u8{@as([32]u8, @splat(0x01))};
     vm.setBlobVersionedHashes(&blob_hash);
     const access_entries = [_]primitives.AccessList.AccessListEntry{.{ .address = r1_other, .storage_keys = &.{} }};
     vm.setAccessList(&access_entries);
@@ -2681,9 +2681,9 @@ test "R1 7702: calls to a delegating account run the delegate; a precompile dele
 
 // ---- Precompile dispatch and gas bounds (C-20 / R1-030 / F-16) --------------
 
-const r1_over_gas_precompile = primitives.Address{ .bytes = [_]u8{0xd1} ** 20 };
-const r1_failing_precompile = primitives.Address{ .bytes = [_]u8{0xd2} ** 20 };
-const r1_good_precompile = primitives.Address{ .bytes = [_]u8{0xd3} ** 20 };
+const r1_over_gas_precompile = primitives.Address{ .bytes = @as([20]u8, @splat(0xd1)) };
+const r1_failing_precompile = primitives.Address{ .bytes = @as([20]u8, @splat(0xd2)) };
+const r1_good_precompile = primitives.Address{ .bytes = @as([20]u8, @splat(0xd3)) };
 
 fn r1OverGasPrecompile(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, gas_limit: u64) anyerror!evm_config_mod.PrecompileOutput {
     return .{ .output = &.{}, .gas_used = gas_limit + 1, .success = true };
@@ -2768,7 +2768,7 @@ test "R1 call: gas above i64 max is capped instead of trapping" {
 // ============================================================================
 
 const AsyncPhase = @import("async_executor.zig").AsyncPhase;
-const r2_child = primitives.Address{ .bytes = [_]u8{0xc1} ** 20 };
+const r2_child = primitives.Address{ .bytes = @as([20]u8, @splat(0xc1)) };
 
 /// PUSH1 ret_size; PUSH1 0; PUSH1 0; PUSH1 0; PUSH1 value; PUSH20 to; PUSH2 gas; CALL
 fn r2Call(comptime to: primitives.Address, comptime value: u8, comptime gas: u16, comptime ret_size: u8) [35]u8 {
@@ -2988,7 +2988,7 @@ test "R2 async success: SELFDESTRUCT is committed before the result or the chang
         defer parsed.deinit();
         const destroyed = parsed.value.object.get("selfDestructs").?.array.items;
         try testing.expectEqual(@as(usize, 1), destroyed.len);
-        try testing.expectEqualStrings("0x" ++ "c1" ** 20, destroyed[0].string);
+        try testing.expectEqualStrings("0x" ++ "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", destroyed[0].string);
         // The deleted account is reported once, not again as a code change.
         try testing.expectEqual(@as(usize, 0), parsed.value.object.get("codes").?.array.items.len);
 
@@ -3101,7 +3101,7 @@ test "R2 nested async storage fetch: a child SLOAD yields need_storage and the c
     defer parsed.deinit();
     const slots = parsed.value.object.get("storage").?.array.items;
     try testing.expectEqual(@as(usize, 1), slots.len);
-    try testing.expectEqualStrings("0x" ++ "c1" ** 20, slots[0].object.get("address").?.string);
+    try testing.expectEqualStrings("0x" ++ "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1", slots[0].object.get("address").?.string);
     try testing.expectEqualStrings("0x9", slots[0].object.get("originalValue").?.string);
     try testing.expectEqualStrings("0xa", slots[0].object.get("newValue").?.string);
 
@@ -3515,8 +3515,8 @@ test "R2 accountExists: zero-valued storage entries do not make an account exist
 
 test "R2 EIP-161: empty accounts at precompile addresses are deleted; RIPEMD-160 stays touched after a failed call" {
     const testing = std.testing;
-    const sha256 = primitives.Address{ .bytes = [_]u8{0} ** 19 ++ [_]u8{2} };
-    const ripemd = primitives.Address{ .bytes = [_]u8{0} ** 19 ++ [_]u8{3} };
+    const sha256 = primitives.Address{ .bytes = @as([19]u8, @splat(0)) ++ [_]u8{2} };
+    const ripemd = primitives.Address{ .bytes = @as([19]u8, @splat(0)) ++ [_]u8{3} };
 
     // A successful call to a precompile with an empty backing account deletes that account.
     {
@@ -3788,7 +3788,7 @@ test "R3-005: supplied bytecode is the target's account code on both entries, fo
     // if CALLVALUE == 0: CALL(self, value 1) and return the callee's word; else return 0x2a.
     const reenter = [_]u8{ 0x34, 0x60, 0x2c, 0x57 } ++ // CALLVALUE; PUSH1 44; JUMPI
         [_]u8{ 0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x01, 0x30, 0x61, 0xff, 0xff, 0xf1, 0x50 } ++
-        [_]u8{ 0x60, 0x20, 0x60, 0x00, 0xf3 } ++ ([_]u8{0x00} ** 19) ++
+        [_]u8{ 0x60, 0x20, 0x60, 0x00, 0xf3 } ++ (@as([19]u8, @splat(0x00))) ++
         [_]u8{ 0x5b, 0x60, 0x2a, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3 };
     try testing.expectEqual(@as(u8, 0x5b), reenter[44]);
     try vm.balances.put(r1_contract, 1);
@@ -3904,7 +3904,7 @@ test "R3-009: the prepared commit JSON describes the state after end-of-transact
     // The deleted account: listed once, its written slot reads zero, no balance entry.
     const destroyed = root.get("selfDestructs").?.array.items;
     try testing.expectEqual(@as(usize, 1), destroyed.len);
-    try testing.expectEqualStrings("0x" ++ "c0" ** 20, destroyed[0].string);
+    try testing.expectEqualStrings("0x" ++ "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0", destroyed[0].string);
     const slots = root.get("storage").?.array.items;
     try testing.expectEqual(@as(usize, 1), slots.len);
     try testing.expectEqualStrings("0x5", slots[0].object.get("slot").?.string);
@@ -3913,7 +3913,7 @@ test "R3-009: the prepared commit JSON describes the state after end-of-transact
     try testing.expectEqual(@as(usize, 2), balances.len);
     for (balances) |entry| {
         const address = entry.object.get("address").?.string;
-        const expected = if (std.mem.eql(u8, address, "0x" ++ "b0" ** 20)) "0x1b" else "0x5d";
+        const expected = if (std.mem.eql(u8, address, "0x" ++ "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")) "0x1b" else "0x5d";
         try testing.expectEqualStrings(expected, entry.object.get("balance").?.string);
     }
     try testing.expectEqual(@as(usize, 0), root.get("codes").?.array.items.len);
@@ -4023,7 +4023,7 @@ test "OOM during transaction setup preserves error_info OutOfMemory" {
     const testing = std.testing;
     const stop_code = [_]u8{0x00};
     const access_list = [_]primitives.AccessList.AccessListEntry{
-        .{ .address = r1_other, .storage_keys = &.{[_]u8{0x01} ** 32} },
+        .{ .address = r1_other, .storage_keys = &.{@as([32]u8, @splat(0x01))} },
     };
 
     var oom_hits: usize = 0;

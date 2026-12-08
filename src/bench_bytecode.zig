@@ -94,7 +94,7 @@ fn benchReadImmediate(bc: *const Bytecode, size: u8, iters: usize) !u64 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 

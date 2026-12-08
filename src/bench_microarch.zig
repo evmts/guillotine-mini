@@ -97,7 +97,7 @@ fn xorshift64(state: *u64) u64 {
 }
 
 fn makeAddr(seed: u64) Address {
-    var bytes: [20]u8 = [_]u8{0} ** 20;
+    var bytes: [20]u8 = @as([20]u8, @splat(0));
     std.mem.writeInt(u64, bytes[12..20], seed, .big);
     return .{ .bytes = bytes };
 }
@@ -116,7 +116,7 @@ fn buildJumpdestCode(allocator: std.mem.Allocator, size: usize) ![]u8 {
 }
 
 fn buildJumpiBytecode(allocator: std.mem.Allocator, steps: usize, chaotic: bool) ![]u8 {
-    var code = std.ArrayList(u8){};
+    var code: std.ArrayList(u8) = .empty;
     errdefer code.deinit(allocator);
 
     var rng: u64 = 0x9e3779b97f4a7c15;
@@ -154,7 +154,7 @@ fn buildJumpiBytecode(allocator: std.mem.Allocator, steps: usize, chaotic: bool)
 }
 
 fn buildDispatchBytecode(allocator: std.mem.Allocator, steps: usize, polymorphic: bool) ![]u8 {
-    var code = std.ArrayList(u8){};
+    var code: std.ArrayList(u8) = .empty;
     errdefer code.deinit(allocator);
 
     // Seed stack with two non-zero values
@@ -345,7 +345,7 @@ fn computeDerivedPairs(allocator: std.mem.Allocator, results: []const CaseResult
         .{ .name = "evm_dispatch_btb_penalty", .kind = "btb_penalty", .base = "branch/evm_dispatch_monomorphic", .stress = "branch/evm_dispatch_polymorphic" },
     };
 
-    var out = std.ArrayList(DerivedPair){};
+    var out: std.ArrayList(DerivedPair) = .empty;
     errdefer out.deinit(allocator);
     for (specs) |s| {
         const b = findCase(results, s.base) orelse continue;
@@ -372,7 +372,7 @@ fn writeJsonReport(
     if (std.fs.path.dirname(path)) |dir| {
         std.fs.cwd().makePath(dir) catch {};
     }
-    var buf = std.ArrayList(u8){};
+    var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(allocator);
     const w = buf.writer(allocator);
 
@@ -434,7 +434,7 @@ fn writeJsonReport(
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -474,7 +474,7 @@ pub fn main() !void {
         }
     }
 
-    var results = std.ArrayList(CaseResult){};
+    var results: std.ArrayList(CaseResult) = .empty;
     defer {
         for (results.items) |*r| r.deinit(allocator);
         results.deinit(allocator);

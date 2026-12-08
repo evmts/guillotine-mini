@@ -7,14 +7,14 @@ const AccessListManager = @import("access_list_manager.zig").AccessListManager;
 const Address = primitives.Address.Address;
 
 fn makeAddr(i: usize) Address {
-    var bytes: [20]u8 = [_]u8{0} ** 20;
+    var bytes: [20]u8 = @as([20]u8, @splat(0));
     const idx_bytes = std.mem.asBytes(&i);
     @memcpy(bytes[0..@min(idx_bytes.len, 20)], idx_bytes[0..@min(idx_bytes.len, 20)]);
     return .{ .bytes = bytes };
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
