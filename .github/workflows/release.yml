@@ -368,7 +368,8 @@ jobs:
             echo "::error::Main advanced. Retry Release on the current green main revision." >&2
             exit 1
           fi
-          archive=${RELEASE_ARCHIVE:?Missing verified npm archive}
+          # npm treats an unprefixed "directory/file.tgz" spec as GitHub shorthand.
+          archive=$(realpath -- "${RELEASE_ARCHIVE:?Missing verified npm archive}")
           integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
           if [[ $integrity != "$tagged_integrity" ]]; then
             echo "::error::Built npm archive differs from the SHA-512 recorded on the versioned GitHub release." >&2
