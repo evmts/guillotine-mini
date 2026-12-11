@@ -16,8 +16,7 @@ concurrency:
 
 permissions:
   actions: read
-  contents: write
-  id-token: write
+  contents: read
 
 env:
   RUSTUP_TOOLCHAIN: "1.99.0"
@@ -56,6 +55,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Release SHA must be a full commit ID."
+            exit 1
+          fi
           count=$(gh api \
             "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$RELEASE_SHA&event=push&branch=main&status=success&per_page=1" \
             --jq '.total_count')
@@ -65,9 +68,10 @@ jobs:
           fi
           echo "Verified CI push success for $RELEASE_SHA."
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
 
       - name: Install Zig 0.15.2
         uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
@@ -82,7 +86,7 @@ jobs:
 
       - name: Set up Node 24 for WASM size verification
         if: matrix.build_wasm
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24.12.0'
 
@@ -105,53 +109,91 @@ jobs:
             cp zig-out/bin/guillotine_mini_core.wasm release-dist/
             cp zig-out/bin/precompile-*.wasm release-dist/
             cp zig-out/bin/precompiles.mjs release-dist/
-            tar -czf "release-dist/guillotine-mini-wasm-modular-v$(jq -r .version package.json).tar.gz" \
-              -C zig-out/bin guillotine_mini_core.wasm precompiles.mjs $(cd zig-out/bin && echo precompile-*.wasm)
+            archive="$PWD/release-dist/guillotine-mini-wasm-modular-v$(jq -r .version package.json).tar.gz"
+            (cd zig-out/bin && tar -czf "$archive" guillotine_mini_core.wasm precompiles.mjs precompile-*.wasm)
           fi
-          (cd release-dist && shasum -a 256 * > "SHA256SUMS-${{ matrix.target_label }}.txt")
+          (cd release-dist && shasum -a 256 -- * > "SHA256SUMS-${{ matrix.target_label }}.txt")
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-bundle-${{ matrix.target_label }}
           path: release-dist/*
           retention-days: 14
 
-  publish:
-    name: Publish GitHub Release & npm Package
+  audit:
+    name: Generate release audit
     needs: verify-and-build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ env.RELEASE_SHA }}
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24.12.0'
           registry-url: 'https://registry.npmjs.org'
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.2'
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
           version: 0.15.2
-      - uses: actions/download-artifact@v6
+      - name: Generate trusted Lighthouse Backpressure Audit for release
+        run: |
+          archive="$RUNNER_TEMP/uphill-x86_64-unknown-linux-gnu.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            https://github.com/wevm/uphill/releases/download/v0.0.14/uphill-x86_64-unknown-linux-gnu.tar.gz
+          echo "f25197bbf049b75c1365ba19adddff38919f6be3b0d7907f2e491d7beb409105  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/uphill-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/uphill-bin" uphill
+          export PATH="$RUNNER_TEMP/uphill-bin:$PATH"
+          uphill --compact || true
+          bun .smithers/scripts/generate-audit-report.ts --verify
+          mkdir -p release-audit
+          cp .smithers/audit/index.html release-audit/lighthouse-audit-report.html
+          cp .smithers/audit/report.json release-audit/lighthouse-audit-report.json
+          cp .smithers/audit/latest.md release-audit/release-notes.md
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-audit
+          path: release-audit/*
+          retention-days: 14
+
+  package:
+    name: Verify npm archive and prepare release assets
+    outputs:
+      version: ${{ steps.npm_archive.outputs.version }}
+      tarball: ${{ steps.npm_archive.outputs.tarball }}
+    needs: verify-and-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.12.0'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.2'
+      - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
+        with:
+          version: 0.15.2
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: release-bundle-*
           merge-multiple: true
           path: release-assets
-
-      - name: Generate trusted Lighthouse Backpressure Audit for release
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/wevm/uphill/main/install.sh | sh
-          export PATH="$HOME/.uphill/bin:$PATH"
-          uphill --compact || true
-          bun .smithers/scripts/generate-audit-report.ts --verify
-          cp .smithers/audit/index.html release-assets/lighthouse-audit-report.html
-          cp .smithers/audit/report.json release-assets/lighthouse-audit-report.json
 
       - name: Verify the npm archive in an isolated installation
         id: npm_archive
@@ -165,7 +207,8 @@ jobs:
           bun run build:sdk
           tarball=$(npm pack --json | jq -er '.[0].filename')
           archive="$PWD/$tarball"
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
           smoke=$(mktemp -d)
           npm install --ignore-scripts --no-audit --no-fund --prefix "$smoke" "$archive"
           (
@@ -193,11 +236,15 @@ jobs:
           JS
           )
 
-      - name: Combine checksums and publish versioned GitHub Release when tag is new
+      - name: Seal verified release assets
+        env:
+          TARBALL: ${{ steps.npm_archive.outputs.tarball }}
         run: |
           set -euo pipefail
           VERSION=$(jq -r .version package.json)
           TAG="v${VERSION}"
+          cp "$TARBALL" "release-assets/$TARBALL"
+          printf 'sha512-%s\n' "$(openssl dgst -sha512 -binary "$TARBALL" | openssl base64 -A)" > release-assets/npm-integrity.txt
           (cd release-assets && cat SHA256SUMS-*.txt > SHA256SUMS.txt)
           jq -n \
             --arg version "$VERSION" \
@@ -207,32 +254,169 @@ jobs:
             '{version: $version, tag: $tag, commit: $sha, voltaireRevision: $voltaire}' \
             > release-assets/release-manifest.json
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; built and verified artifacts for ${RELEASE_SHA} without overwriting tagged release."
-            cat .smithers/audit/latest.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-release
+          path: release-assets/*
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release & npm Package
+    needs: [package, audit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      VERSION: ${{ needs.package.outputs.version }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24.12.0'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: verified-release
+          path: release-assets
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release-audit
+          path: release-audit
+      - name: Publish versioned GitHub Release when tag is new
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          cp release-audit/lighthouse-audit-report.{html,json} release-audit/release-notes.md release-assets/
+          errors=$(mktemp)
+          trap 'rm -f "$errors"' EXIT
+          if gh api "repos/$GH_REPO/releases/tags/$TAG" --silent 2>"$errors"; then
+            echo "Release $TAG already exists."
+            cat release-assets/release-notes.md >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          elif ! grep -Fq '(HTTP 404)' "$errors"; then
+            echo "::error::Could not determine whether release $TAG exists." >&2
+            exit 1
+          fi
+          if [[ $GITHUB_SHA != "$RELEASE_SHA" ]]; then
+            echo "::error::A newer main commit owns the next release. Retry on green main." >&2
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>"$errors"; then
+            # The commits endpoint peels annotated tags but returns 422 for missing refs.
+            tagged=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq '.sha')
+            if [[ $tagged != "$RELEASE_SHA" ]]; then
+              echo "::error::Existing tag $TAG points to a different commit." >&2
+              exit 1
+            fi
+          elif ! grep -Fq '(HTTP 404)' "$errors"; then
+            echo "::error::Could not resolve release tag $TAG." >&2
+            exit 1
           fi
 
           gh release create "$TAG" release-assets/* \
             --target "$RELEASE_SHA" \
             --title "$TAG" \
             --generate-notes \
-            --notes-file .smithers/audit/latest.md
+            --notes-file release-assets/release-notes.md
           echo "Published GitHub Release ${TAG} at ${RELEASE_SHA}."
 
-      - name: Publish @tevm/guillotine-mini to npm with provenance (when NPM_TOKEN is configured)
+      - name: Publish verified npm archive
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          RELEASE_ARCHIVE: ${{ steps.npm_archive.outputs.archive }}
+          RELEASE_ARCHIVE: release-assets/${{ needs.package.outputs.tarball }}
         run: |
+          # npm tries the workflow's trusted publisher identity before any configured token.
           set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::notice::NPM_TOKEN secret is not set; verified installed tarball and skipped registry publish."
-            exit 0
+
+          registry=https://registry.npmjs.org
+          version=${VERSION:?Missing verified package version}
+          url="$registry/@tevm%2fguillotine-mini/$version"
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          read_registry() {
+            curl --silent --show-error --retry 3 --output "$work/metadata" --write-out '%{http_code}' "$url"
+          }
+
+          gh release download "v$version" --pattern npm-integrity.txt --output "$work/tag-integrity"
+          tagged_integrity=$(cat "$work/tag-integrity")
+          if [[ ! $tagged_integrity =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
+            echo "::error::The release does not contain a valid npm archive SHA-512." >&2
+            exit 1
           fi
-          VERSION=$(jq -r .version package.json)
-          if npm view "@tevm/guillotine-mini@${VERSION}" version >/dev/null 2>&1; then
-            echo "@tevm/guillotine-mini@${VERSION} is already published on npm."
-            exit 0
+          status=$(read_registry)
+          case "$status" in
+            200) if ! jq -e --arg version "$version" --arg sri "$tagged_integrity" \
+                   '.name == "@tevm/guillotine-mini" and .version == $version and .dist.integrity == $sri' "$work/metadata" >/dev/null; then
+                   echo "::error::Published npm metadata differs from the recorded release." >&2
+                   exit 1
+                 fi
+                 echo "@tevm/guillotine-mini@$version is already on npm."
+                 exit 0 ;;
+            404) ;;
+            *) echo "::error::npm version lookup returned HTTP $status." >&2; exit 1 ;;
+          esac
+
+          # npm provenance records GITHUB_SHA. A newer main commit may retry an
+          # older tag only when it independently produced that release's exact bytes.
+          if [[ $GITHUB_SHA != "$RELEASE_SHA" ]]; then
+            echo "::error::Main advanced. Retry Release on the current green main revision." >&2
+            exit 1
           fi
-          npm publish "$RELEASE_ARCHIVE" --provenance --access public
+          archive=${RELEASE_ARCHIVE:?Missing verified npm archive}
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          if [[ $integrity != "$tagged_integrity" ]]; then
+            echo "::error::Built npm archive differs from the SHA-512 recorded on the versioned GitHub release." >&2
+            exit 1
+          fi
+          if [[ -z ${NODE_AUTH_TOKEN:-} ]]; then
+            # setup-node otherwise leaves a token placeholder in the generated npmrc.
+            export NPM_CONFIG_USERCONFIG=/dev/null
+          fi
+          # Verbose output identifies the OIDC exchange stage. Expose only fixed diagnostic
+          # messages and npm error codes; request URLs and token responses stay off stdout.
+          result=0
+          npm publish "$archive" --registry="$registry" --provenance --access public --loglevel=verbose >"$work/publish" 2>&1 || result=$?
+          if (( result != 0 )); then
+            if grep -Fq 'Successfully retrieved and set token' "$work/publish"; then
+              echo 'npm accepted the workflow OIDC identity.'
+            elif grep -Fq 'Failed token exchange request' "$work/publish"; then
+              echo 'npm rejected the workflow OIDC exchange.'
+            else
+              echo 'npm did not report a successful OIDC exchange.'
+            fi
+            grep -E '^npm (error|ERR!) code [A-Z0-9_-]+$' "$work/publish" || true
+            if [[ -z ${NODE_AUTH_TOKEN:-} ]]; then
+              echo 'No fallback npm token was configured.'
+            elif npm whoami --registry="$registry" >/dev/null 2>&1; then
+              echo 'npm authenticated the fallback token. Check its package publishing permission.'
+            else
+              echo 'npm could not authenticate the fallback token.'
+            fi
+          fi
+
+          # The registry can commit a write even when the client loses the response.
+          for ((attempt=1; attempt<=12; attempt++)); do
+            status=$(read_registry)
+            if [[ $status == 200 ]]; then
+              if ! jq -e --arg integrity "$integrity" --arg version "$version" \
+                '.name == "@tevm/guillotine-mini" and .version == $version and .dist.integrity == $integrity' "$work/metadata" >/dev/null; then
+                echo "::error::Public npm metadata differs from the verified archive." >&2
+                exit 1
+              fi
+              echo "Verified public npm integrity for @tevm/guillotine-mini@$version."
+              exit 0
+            fi
+            if [[ $status != 404 ]]; then
+              echo "::error::npm verification returned HTTP $status." >&2
+              exit 1
+            fi
+            if (( attempt < 12 )); then sleep 5; fi
+          done
+          echo "::error::@tevm/guillotine-mini@$version is absent after the npm publish attempt (exit $result)." >&2
+          exit 1
