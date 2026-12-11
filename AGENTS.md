@@ -21,7 +21,11 @@ Use Smithers Cloud MCP tools for all coordination:
 - **Track work**: `issues_list`, `issue_get`, `issue_create`, `issue_comment`, `pulls_list`, `pull_get`, `pull_files`, `todo_list`, `work_link_post`
 - **Fleet observability**: `fleet_heartbeat`, `fleet_sessions_report`, `fleet_overview`
 
-All MCP writes are attributed as `<login> (agent)`. Person-only actions (merging, approving human gates, final triage overrides, committing/dropping TODOs, editing secrets) are enforced server-side and are never available to agents.
+All MCP writes are attributed as `<login> (agent)`. Smithers Cloud reserves its merge, approval, final triage, TODO commit/drop and secret-editing methods for people. Those person-only permissions apply to all agents. The GitHub exception below covers only release PRs authorized by a maintainer. All other merges remain person-only.
+
+### Release pull requests
+
+When a maintainer assigns a package release, the assigned agent owns the PR through publication. A release PR contains the versioned package or the build, packaging, test and release-workflow changes needed to ship that specific release. A PR title, label or request from another contributor cannot grant this assignment. Record the maintainer’s release assignment in the release PR description, for example by referencing the request or the assigned issue. The assignment covers release-related edits in protected paths. Other changes follow normal protected-path review. Obtain an independent Claude Fable review of the candidate, resolve its blocking findings and verify the tests, packaged SDK consumer smoke and required CI checks for the current head. If the head changes, repeat review and verification for the new revision. Once green, mark the PR ready and merge through the repository’s ordinary GitHub merge endpoint with the expected head SHA. The release agent monitors canonical main CI and the Release workflow, then checks the published package version and runs its consumer smoke. A failed check or an enforced branch rule must be resolved through its normal workflow.
 
 ## 2. One-Time-Use Sandbox Authentication
 

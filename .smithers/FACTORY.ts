@@ -226,6 +226,7 @@ export const factory = S.Factory({
   }),
   policy: {
     lifecycle: { docs: "evergreen", tests: "evergreen" },
+    // Smithers Cloud MCP permission scopes. The release PR workflow in AGENTS.md uses GitHub.
     approvals: { approve: "person", merge: "person" },
   },
   machine: {
