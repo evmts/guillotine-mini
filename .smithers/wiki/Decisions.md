@@ -36,7 +36,7 @@ Durable product and engineering decisions for `evmts/guillotine-mini`. Every dec
 - **Why**: Makes engineering health, regressions, and top score opportunities immediately legible to maintainers, contributors, and prospective open-source adopters. See [[Backpressure-and-Quality]].
 
 ## ADR-008: One-Time-Use Auth & Authenticated Cloud MCP for All Agents
-- **Decision**: Connect every agent (Claude Code, Codex, Antigravity, Cursor, sandboxed workers) via `https://smithers.sh/evmts/guillotine-mini/mcp` using OAuth 2.1 + PKCE S256 or one-time-use attach/scoped tokens (`.smithers/scripts/mint-sandbox-auth.ts`). Person-only actions (merge, approve, triage override, secrets) are enforced server-side and never delegated.
+- **Decision**: Connect every agent (Claude Code, Codex, Antigravity, Cursor, sandboxed workers) via `https://smithers.sh/evmts/guillotine-mini/mcp` using OAuth 2.1 + PKCE S256 or one-time-use attach/scoped tokens (`.smithers/scripts/mint-sandbox-auth.ts`). The Smithers Cloud server reserves its merge, approval, triage override and secret operations for people. The release agent uses the GitHub merge procedure in `AGENTS.md` after independent Fable review and passing CI.
 - **Why**: Eliminates long-lived static credentials in sandboxes and gives every agent first-class, attributed access to issues, PRs, TODOs, docs, and flows.
 
 ## ADR-009: Minimalist Carve-Out of `client/` & `client-ts/` and Zero-Dep Universal TS SDK

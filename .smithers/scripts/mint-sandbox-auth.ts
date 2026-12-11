@@ -221,7 +221,7 @@ export function renderAgentBootstrapPrompt(origin = DEFAULT_ORIGIN): string {
     "1. Read repo state, docs (`docs_list` / `docs_read`), flows (`flows_list` / `flow_get`), issues, PRs, and TODOs via Smithers Cloud MCP.",
     "2. Use `jj --no-pager` for stacked changesets (never raw git CLI).",
     "3. Run local checks untrusted via `bun .smithers/scripts/run-trusted-ci.ts --untrusted ci '//...'` and `uphill --compact`.",
-    "4. Never attempt person-only acts (merging, final triage, committing TODOs, writing secrets). Only a human maintainer merges.",
+    "4. Do not perform person-only MCP actions, final triage, TODO commits or secret edits. Only a maintainer-assigned release agent may merge its verified release PR on GitHub under AGENTS.md. Other merges remain person-only.",
     "5. Refresh the Lighthouse Backpressure Audit (`bun .smithers/scripts/generate-audit-report.ts`) before handing work off.",
   ].join("\n")
 }
