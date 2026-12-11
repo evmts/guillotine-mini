@@ -1,40 +1,40 @@
 {
   "name": "@tevm/guillotine-mini",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Minimal, formally verified Ethereum Virtual Machine (EVM) in Zig with universal zero-dependency TypeScript/WASM SDK",
   "type": "module",
-  "main": "./ts/index.ts",
+  "main": "./dist/index.js",
   "types": "./ts/index.ts",
   "exports": {
     ".": {
       "types": "./ts/index.ts",
-      "import": "./ts/index.ts",
-      "default": "./ts/index.ts"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./evm": {
       "types": "./ts/evm.ts",
-      "import": "./ts/evm.ts",
-      "default": "./ts/evm.ts"
+      "import": "./dist/evm.js",
+      "default": "./dist/evm.js"
     },
     "./abi": {
       "types": "./ts/abi.ts",
-      "import": "./ts/abi.ts",
-      "default": "./ts/abi.ts"
+      "import": "./dist/abi.js",
+      "default": "./dist/abi.js"
     },
     "./wasi-shim": {
       "types": "./ts/wasi-shim.ts",
-      "import": "./ts/wasi-shim.ts",
-      "default": "./ts/wasi-shim.ts"
+      "import": "./dist/wasi-shim.js",
+      "default": "./dist/wasi-shim.js"
     },
     "./precompiles": {
       "types": "./ts/precompiles.ts",
-      "import": "./ts/precompiles.ts",
-      "default": "./ts/precompiles.ts"
+      "import": "./dist/precompiles.js",
+      "default": "./dist/precompiles.js"
     },
     "./fork": {
       "types": "./ts/fork.ts",
-      "import": "./ts/fork.ts",
-      "default": "./ts/fork.ts"
+      "import": "./dist/fork.js",
+      "default": "./dist/fork.js"
     },
     "./wasm": "./zig-out/bin/guillotine_mini.wasm",
     "./wasm/core": "./zig-out/bin/guillotine_mini_core.wasm",
@@ -43,6 +43,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "dist/*.js",
     "ts/*.ts",
     "!ts/*.test.ts",
     "!ts/PACKAGE.ts",
@@ -70,7 +71,8 @@
     "smithers:audit:docs": "bun .smithers/scripts/generate-audit-report.ts --publish-docs",
     "smithers:wiki:check": "bun .smithers/scripts/sync-wiki-feed.ts --check",
     "smithers:home:write": "bun .smithers/scripts/project-home.ts --write",
-    "smithers:auth": "bun .smithers/scripts/mint-sandbox-auth.ts"
+    "smithers:auth": "bun .smithers/scripts/mint-sandbox-auth.ts",
+    "build:sdk": "bun build --target=browser --format=esm --splitting --root ./ts --outdir ./dist ./ts/index.ts ./ts/evm.ts ./ts/abi.ts ./ts/wasi-shim.ts ./ts/precompiles.ts ./ts/fork.ts"
   },
   "keywords": [
     "ethereum",

@@ -153,6 +153,46 @@ jobs:
           cp .smithers/audit/index.html release-assets/lighthouse-audit-report.html
           cp .smithers/audit/report.json release-assets/lighthouse-audit-report.json
 
+      - name: Verify the npm archive in an isolated installation
+        id: npm_archive
+        run: |
+          set -euo pipefail
+          mkdir -p zig-out/bin
+          cp release-assets/guillotine_mini.wasm zig-out/bin/
+          cp release-assets/guillotine_mini_core.wasm zig-out/bin/
+          cp release-assets/precompile-*.wasm zig-out/bin/
+          cp release-assets/precompiles.mjs zig-out/bin/
+          bun run build:sdk
+          tarball=$(npm pack --json | jq -er '.[0].filename')
+          archive="$PWD/$tarball"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          smoke=$(mktemp -d)
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$smoke" "$archive"
+          (
+            cd "$smoke"
+            node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          import { createEvm, SDK_VERSION } from '@tevm/guillotine-mini';
+
+          const manifest = JSON.parse(await readFile(new URL(import.meta.resolve('@tevm/guillotine-mini/package.json'))));
+          assert.equal(SDK_VERSION, manifest.version);
+          for (const name of ['evm', 'abi', 'wasi-shim', 'precompiles', 'fork']) {
+            await import(`@tevm/guillotine-mini/${name}`);
+          }
+          const wasm = await readFile(new URL(import.meta.resolve('@tevm/guillotine-mini/wasm')));
+          const evm = await createEvm({ wasm, hardfork: 'osaka' });
+          try {
+            const result = await evm.call({ bytecode: '0x602a60005260206000f3' });
+            assert.equal(result.success, true);
+            assert.equal(result.gasUsed, 18n);
+            assert.equal(result.outputHex, '0x' + '00'.repeat(31) + '2a');
+          } finally {
+            evm[Symbol.dispose]();
+          }
+          JS
+          )
+
       - name: Combine checksums and publish versioned GitHub Release when tag is new
         run: |
           set -euo pipefail
@@ -168,7 +208,7 @@ jobs:
             > release-assets/release-manifest.json
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; verified reproducible artifacts for ${RELEASE_SHA} without overwriting tagged release."
+            echo "Release ${TAG} already exists; built and verified artifacts for ${RELEASE_SHA} without overwriting tagged release."
             cat .smithers/audit/latest.md >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -183,16 +223,11 @@ jobs:
       - name: Publish @tevm/guillotine-mini to npm with provenance (when NPM_TOKEN is configured)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_ARCHIVE: ${{ steps.npm_archive.outputs.archive }}
         run: |
           set -euo pipefail
-          mkdir -p zig-out/bin
-          cp release-assets/guillotine_mini.wasm zig-out/bin/
-          cp release-assets/guillotine_mini_core.wasm zig-out/bin/
-          cp release-assets/precompile-*.wasm zig-out/bin/
-          cp release-assets/precompiles.mjs zig-out/bin/
-          npm pack --dry-run
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::notice::NPM_TOKEN secret is not set; verified npm pack dry-run and skipped registry publish."
+            echo "::notice::NPM_TOKEN secret is not set; verified installed tarball and skipped registry publish."
             exit 0
           fi
           VERSION=$(jq -r .version package.json)
@@ -200,4 +235,4 @@ jobs:
             echo "@tevm/guillotine-mini@${VERSION} is already published on npm."
             exit 0
           fi
-          npm publish --provenance --access public
+          npm publish "$RELEASE_ARCHIVE" --provenance --access public

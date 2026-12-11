@@ -3,7 +3,7 @@
  * for the Guillotine Mini Ethereum Virtual Machine.
  */
 
-export const SDK_VERSION = "0.2.0";
+export const SDK_VERSION = "0.2.1";
 
 export {
   ASYNC_CONTINUE,

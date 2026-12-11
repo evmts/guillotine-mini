@@ -38,7 +38,7 @@ npm install @tevm/guillotine-mini
 ```
 
 ```ts
-import { createEvm, encodeCalldata } from "@tevm/guillotine-mini";
+import { createEvm } from "@tevm/guillotine-mini";
 
 // Works in browsers, Cloudflare Workers, Deno, Bun, and Node with zero dependencies
 using evm = await createEvm({
@@ -46,15 +46,14 @@ using evm = await createEvm({
   hardfork: "osaka",
 });
 
-// PUSH1 42, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
-const result = evm.execute({
-  bytecode: "0x602a5f5260205ff3",
-  gas: 100_000n,
+// PUSH1 42, PUSH1 0, MSTORE, PUSH1 32, PUSH1 0, RETURN
+const result = await evm.call({
+  bytecode: "0x602a60005260206000f3",
 });
 console.log(result.outputHex, result.gasUsed); // 0x0000...002a, 18n
 
 // Capture an interactive SVG gas flamegraph + EIP-3155 trace
-const { svg } = evm.executeWithFlamegraph({ bytecode: "0x602a5f5260205ff3" });
+const { svg } = await evm.flamegraphSvg({ bytecode: "0x602a60005260206000f3" });
 ```
 
 See [ts/](ts/) for the zero-dependency SDK (`GuillotineEvm`, modular precompiles, async JSON-RPC state forking) and [cloudflare/evm-worker.ts](cloudflare/evm-worker.ts) for the edge `eth_call` / `eth_estimateGas` / `debug_traceCall` Worker.
@@ -64,7 +63,7 @@ See [ts/](ts/) for the zero-dependency SDK (`GuillotineEvm`, modular precompiles
 Guillotine Mini pins `evmts/voltaire` by URL and content hash in `build.zig.zon`, so any Zig `0.15.2` project can fetch it standalone with one command:
 
 ```bash
-zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.0.tar.gz
+zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.1.tar.gz
 ```
 
 ```zig
