@@ -47,3 +47,6 @@ zig_*.txt
 
 # Uphill generated reports
 .uphill/
+
+# Compiled npm SDK
+/dist/

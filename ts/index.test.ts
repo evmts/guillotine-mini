@@ -22,7 +22,7 @@ function findWasmDir(): string | null {
 
 describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
   test("exports version, factory, codecs, WASI shim, precompiles, and fork helpers", () => {
-    expect(sdk.SDK_VERSION).toBe("0.2.0");
+    expect(sdk.SDK_VERSION).toBe("0.2.1");
     expect(typeof sdk.createEvm).toBe("function");
     expect(typeof sdk.GuillotineEvm).toBe("function");
     expect(typeof sdk.createWasiShim).toBe("function");
@@ -52,7 +52,7 @@ describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
       {},
     );
     const verJson = (await verRes.json()) as { result: string };
-    expect(verJson.result).toBe("guillotine-mini/0.2.0/wasm32-wasi");
+    expect(verJson.result).toBe("guillotine-mini/0.2.1/wasm32-wasi");
 
     const dir = findWasmDir();
     if (!dir) return;
