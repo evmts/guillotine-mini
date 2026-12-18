@@ -154,7 +154,7 @@ jobs:
       - *checkout_project
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.2'
+          bun-version: 1.4.5
       - *install_zig
       - name: Run factory trust, auth, home, wiki, and audit tests
         run: bun test ./.smithers/scripts/
@@ -194,10 +194,10 @@ jobs:
       - *cache_cargo
       - uses: actions/setup-node@v5
         with:
-          node-version: '26'
+          node-version: "26.15.1"
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.2'
+          bun-version: 1.4.5
       - name: Install WASM optimizer
         run: npm install --global --ignore-scripts binaryen@132.0.0
       - name: Install Rust WASM target
@@ -219,10 +219,10 @@ jobs:
       - *checkout_project
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.12.0'
+          node-version: "26.15.1"
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.2'
+          bun-version: 1.4.5
       - name: Install devDependencies for typechecking
         run: bun install
       - name: Type-check TypeScript SDK (strict)

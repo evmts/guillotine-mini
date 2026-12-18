@@ -88,7 +88,7 @@ jobs:
         if: matrix.build_wasm
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '24.12.0'
+          node-version: "26.15.1"
 
       - name: Build WASI WASM and modular precompile artifacts
         if: matrix.build_wasm
@@ -134,11 +134,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '24.12.0'
+          node-version: "26.15.1"
           registry-url: 'https://registry.npmjs.org'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: '1.4.2'
+          bun-version: 1.4.5
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
           version: 0.17.1
@@ -181,11 +181,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '24.12.0'
+          node-version: "26.15.1"
           registry-url: 'https://registry.npmjs.org'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: '1.4.2'
+          bun-version: 1.4.5
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
           version: 0.17.1
@@ -207,7 +207,7 @@ jobs:
           bun install --ignore-scripts --no-save
           bun run build:sdk
           node --test test/sdk-package.test.mjs
-          tarball=$(npm pack --json | jq -er '.[0].filename')
+          tarball=$(npm pack --json | jq -er '.[] | .filename')
           archive="$PWD/$tarball"
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
           echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
@@ -279,7 +279,7 @@ jobs:
     steps:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '24.12.0'
+          node-version: "26.15.1"
           registry-url: 'https://registry.npmjs.org'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
@@ -329,10 +329,8 @@ jobs:
 
       - name: Publish verified npm archive
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_ARCHIVE: release-assets/${{ needs.package.outputs.tarball }}
         run: |
-          # npm tries the workflow's trusted publisher identity before any configured token.
           set -euo pipefail
 
           registry=https://registry.npmjs.org
@@ -377,10 +375,7 @@ jobs:
             echo "::error::Built npm archive differs from the SHA-512 recorded on the versioned GitHub release." >&2
             exit 1
           fi
-          if [[ -z ${NODE_AUTH_TOKEN:-} ]]; then
-            # setup-node otherwise leaves a token placeholder in the generated npmrc.
-            export NPM_CONFIG_USERCONFIG=/dev/null
-          fi
+          export NPM_CONFIG_USERCONFIG=/dev/null
           # Verbose output identifies the OIDC exchange stage. Expose only fixed diagnostic
           # messages and npm error codes; request URLs and token responses stay off stdout.
           result=0
@@ -394,13 +389,6 @@ jobs:
               echo 'npm did not report a successful OIDC exchange.'
             fi
             grep -E '^npm (error|ERR!) code [A-Z0-9_-]+$' "$work/publish" || true
-            if [[ -z ${NODE_AUTH_TOKEN:-} ]]; then
-              echo 'No fallback npm token was configured.'
-            elif npm whoami --registry="$registry" >/dev/null 2>&1; then
-              echo 'npm authenticated the fallback token. Check its package publishing permission.'
-            else
-              echo 'npm could not authenticate the fallback token.'
-            fi
           fi
 
           # The registry can commit a write even when the client loses the response.
