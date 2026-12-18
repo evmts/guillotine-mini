@@ -13,11 +13,11 @@ export function GasCostVisual() {
 				<span className="gm-diagram-title">EVM Gas Mechanics (Berlin → Osaka)</span>
 				<span className="gm-diagram-badge">interactive</span>
 			</div>
-			<div className="gm-tabs" role="tablist">
+			<div className="gm-tabs" role="group" aria-label="Gas calculation">
 				<button
 					type="button"
 					className="gm-tab"
-					data-active={tab === 'access'}
+					aria-pressed={tab === 'access'}
 					onClick={() => setTab('access')}
 				>
 					Cold vs Warm (EIP-2929)
@@ -25,7 +25,7 @@ export function GasCostVisual() {
 				<button
 					type="button"
 					className="gm-tab"
-					data-active={tab === 'memory'}
+					aria-pressed={tab === 'memory'}
 					onClick={() => setTab('memory')}
 				>
 					Memory Expansion Curve
@@ -33,7 +33,7 @@ export function GasCostVisual() {
 				<button
 					type="button"
 					className="gm-tab"
-					data-active={tab === 'sstore'}
+					aria-pressed={tab === 'sstore'}
 					onClick={() => setTab('sstore')}
 				>
 					SSTORE &amp; Refunds (EIP-3529)
@@ -313,7 +313,7 @@ export function HardforkTimeline() {
 						type="button"
 						key={f.id}
 						className="gm-fork-node"
-						data-selected={f.id === selected}
+						aria-pressed={f.id === selected}
 						onClick={() => setSelected(f.id)}
 					>
 						<div className="gm-fork-name">

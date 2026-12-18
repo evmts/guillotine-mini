@@ -509,6 +509,7 @@ export function OpcodeStepper() {
 	}
 
 	const halted = state.halted
+	const canRun = !halted && !parsed.error && instructions.length > 0
 
 	return (
 		<div className="gm-stepper">
@@ -526,6 +527,8 @@ export function OpcodeStepper() {
 				</select>
 				<input
 					aria-label="Bytecode (hex)"
+					aria-invalid={!!parsed.error}
+					autoCapitalize="off"
 					spellCheck={false}
 					value={source}
 					onChange={(e) => {
@@ -535,14 +538,15 @@ export function OpcodeStepper() {
 				/>
 				<input
 					aria-label="Gas limit"
+					inputMode="numeric"
 					style={{ flex: '0 0 7rem' }}
 					value={String(gasLimit)}
 					onChange={(e) => onGasChange(e.target.value)}
 				/>
-				<button type="button" className="gm-btn gm-btn--primary" onClick={doStep} disabled={!!halted}>
+				<button type="button" className="gm-btn gm-btn--primary" onClick={doStep} disabled={!canRun}>
 					Step
 				</button>
-				<button type="button" className="gm-btn" onClick={runToEnd} disabled={!!halted}>
+				<button type="button" className="gm-btn" onClick={runToEnd} disabled={!canRun}>
 					Run
 				</button>
 				<button type="button" className="gm-btn" onClick={() => reset()}>
@@ -554,7 +558,7 @@ export function OpcodeStepper() {
 				<div className="gm-pane">
 					<p className="gm-pane-title">Bytecode</p>
 					{parsed.error ? (
-						<p className="gm-note gm-note--error">{parsed.error}</p>
+						<p className="gm-note gm-note--error" role="alert">{parsed.error}</p>
 					) : instructions.length === 0 ? (
 						<p className="gm-empty">Paste some hex bytecode to disassemble it.</p>
 					) : (
@@ -577,14 +581,14 @@ export function OpcodeStepper() {
 				</div>
 
 				<div className="gm-pane">
-					<div className="gm-meters">
+					<div className="gm-meters" aria-live="polite" aria-atomic="true">
 						<div className="gm-meter">
 							<span className="gm-meter-label">Gas used</span>
-							<span className="gm-meter-value">{state.gasUsed.toLocaleString()}</span>
+							<span className="gm-meter-value">{state.gasUsed.toLocaleString('en-US')}</span>
 						</div>
 						<div className="gm-meter">
 							<span className="gm-meter-label">Gas left</span>
-							<span className="gm-meter-value">{state.gasLeft.toLocaleString()}</span>
+							<span className="gm-meter-value">{state.gasLeft.toLocaleString('en-US')}</span>
 						</div>
 						<div className="gm-meter">
 							<span className="gm-meter-label">Memory</span>

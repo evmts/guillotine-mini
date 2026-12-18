@@ -1338,11 +1338,11 @@ export function WasmPlayground() {
 
 			{/* Status & Mode Bar */}
 			<div className="wp-header">
-				<div className="wp-mode-pills">
+				<div className="wp-mode-pills" role="group" aria-label="Execution mode">
 					<button
 						type="button"
 						className="gm-tab"
-						data-active={mode === 'local'}
+						aria-pressed={mode === 'local'}
 						onClick={() => setMode('local')}
 					>
 						Local Bytecode Sandbox
@@ -1350,13 +1350,13 @@ export function WasmPlayground() {
 					<button
 						type="button"
 						className="gm-tab"
-						data-active={mode === 'rpc'}
+						aria-pressed={mode === 'rpc'}
 						onClick={() => setMode('rpc')}
 					>
 						RPC Tx Replay (Async FFI)
 					</button>
 				</div>
-				<div className="wp-status">
+				<div className="wp-status" role="status">
 					<span className={`wp-dot wp-dot--${wasmStatus}`} />
 					<span>
 						{wasmStatus === 'loading' && 'Loading WASI reactor…'}
@@ -1614,11 +1614,11 @@ export function WasmPlayground() {
 			{/* Results Tabs */}
 			{result && (
 				<div className="wp-results">
-					<div className="gm-tabs">
+					<div className="gm-tabs" role="group" aria-label="Result view">
 						<button
 							type="button"
 							className="gm-tab"
-							data-active={activeTab === 'trace'}
+							aria-pressed={activeTab === 'trace'}
 							onClick={() => setActiveTab('trace')}
 						>
 							Time-Travel Trace ({result.steps.length})
@@ -1626,7 +1626,7 @@ export function WasmPlayground() {
 						<button
 							type="button"
 							className="gm-tab"
-							data-active={activeTab === 'flamegraph'}
+							aria-pressed={activeTab === 'flamegraph'}
 							onClick={() => setActiveTab('flamegraph')}
 						>
 							Gas Flamegraph
@@ -1634,7 +1634,7 @@ export function WasmPlayground() {
 						<button
 							type="button"
 							className="gm-tab"
-							data-active={activeTab === 'calls'}
+							aria-pressed={activeTab === 'calls'}
 							onClick={() => setActiveTab('calls')}
 						>
 							Call Tree
@@ -1642,7 +1642,7 @@ export function WasmPlayground() {
 						<button
 							type="button"
 							className="gm-tab"
-							data-active={activeTab === 'output'}
+							aria-pressed={activeTab === 'output'}
 							onClick={() => setActiveTab('output')}
 						>
 							Output &amp; Access List ({result.accessList.length})
@@ -1936,6 +1936,7 @@ export default WasmPlayground
 
 const PLAYGROUND_CSS = `
 .wp-root {
+	overflow-wrap: anywhere;
 	margin: 1.5rem 0 2.5rem;
 	border: 1px solid var(--tevm-border);
 	border-radius: var(--tevm-radius);
@@ -1958,6 +1959,7 @@ const PLAYGROUND_CSS = `
 	gap: 0.4rem;
 }
 .wp-status {
+	min-width: 0;
 	display: inline-flex;
 	align-items: center;
 	gap: 0.45rem;
@@ -1966,6 +1968,7 @@ const PLAYGROUND_CSS = `
 	color: var(--tevm-text-muted);
 }
 .wp-dot {
+	flex-shrink: 0;
 	width: 8px;
 	height: 8px;
 	border-radius: 999px;
@@ -2029,10 +2032,11 @@ const PLAYGROUND_CSS = `
 }
 .wp-row-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
 	gap: 0.7rem;
 }
 .wp-field {
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 0.28rem;
@@ -2148,7 +2152,7 @@ const PLAYGROUND_CSS = `
 }
 @media (max-width: 780px) {
 	.wp-trace-grid {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 .wp-pane {

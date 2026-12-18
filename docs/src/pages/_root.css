@@ -7,7 +7,8 @@
  * with `light-dark()` so both color schemes are correct by construction.
  */
 :root {
-	--tevm-accent: light-dark(#0085ff, #4da6ff);
+	--tevm-accent: light-dark(#0665bd, #71b9ff);
+	--tevm-on-accent: light-dark(#fff, #081827);
 	--tevm-accent-strong: light-dark(#0066cc, #2e8ce6);
 	--tevm-accent-soft: light-dark(#0085ff14, #4da6ff1f);
 	--tevm-bg-raised: light-dark(#ffffff, #14161a);
@@ -133,7 +134,7 @@
 .tevm-button--primary {
 	border-color: transparent;
 	background: var(--tevm-accent);
-	color: #fff;
+	color: var(--tevm-on-accent);
 }
 
 .tevm-button--primary:hover {
@@ -217,7 +218,7 @@
 
 .tevm-features {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
 	gap: 1rem;
 	margin: 2rem 0;
 }
@@ -247,7 +248,7 @@
 
 .tevm-sites {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
 	gap: 0.6rem;
 	margin: 1.5rem 0 2rem;
 }
@@ -308,6 +309,8 @@
 
 .gm-stepper-bar select,
 .gm-stepper-bar input {
+	max-width: 100%;
+	min-height: 2.5rem;
 	padding: 0.35rem 0.5rem;
 	border: 1px solid var(--tevm-border-strong);
 	border-radius: var(--tevm-radius-sm);
@@ -323,6 +326,7 @@
 }
 
 .gm-btn {
+	min-height: 2.5rem;
 	padding: 0.35rem 0.7rem;
 	border: 1px solid var(--tevm-border-strong);
 	border-radius: var(--tevm-radius-sm);
@@ -345,7 +349,7 @@
 .gm-btn--primary {
 	border-color: transparent;
 	background: var(--tevm-accent);
-	color: #fff;
+	color: var(--tevm-on-accent);
 }
 
 .gm-stepper-body {
@@ -394,7 +398,7 @@
 
 .gm-row {
 	display: grid;
-	grid-template-columns: 4rem 5rem 1fr auto;
+	grid-template-columns: 3.5ch 9ch minmax(0, 1fr) auto;
 	gap: 0.5rem;
 	padding: 0.2rem 0.4rem;
 	border-radius: var(--tevm-radius-sm);
@@ -421,6 +425,8 @@
 }
 
 .gm-arg {
+	white-space: normal;
+	overflow-wrap: anywhere;
 	color: var(--tevm-text-muted);
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -754,6 +760,7 @@
 }
 
 .gm-tab {
+	min-height: 2.5rem;
 	padding: 0.3rem 0.65rem;
 	border: 1px solid var(--tevm-border-strong);
 	border-radius: 999px;
@@ -765,15 +772,15 @@
 	cursor: pointer;
 }
 
-.gm-tab[data-active='true'] {
+.gm-tab[aria-pressed='true'] {
 	border-color: var(--tevm-accent);
 	background: var(--tevm-accent);
-	color: #fff;
+	color: var(--tevm-on-accent);
 }
 
 .gm-gas-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
 	gap: 0.75rem;
 	padding: 1rem;
 }
@@ -826,7 +833,7 @@
 
 .gm-trace-strip {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr));
 	gap: 0.7rem;
 	margin: 1.5rem 0;
 }
@@ -894,7 +901,7 @@
 
 .gm-fork-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
 	gap: 0.55rem;
 	padding: 1rem;
 }
@@ -913,7 +920,7 @@
 	border-color: var(--tevm-accent);
 }
 
-.gm-fork-node[data-selected='true'] {
+.gm-fork-node[aria-pressed='true'] {
 	border-color: var(--tevm-accent);
 	background: var(--tevm-accent-soft);
 }
@@ -972,4 +979,38 @@
 	color: var(--tevm-text);
 	font-family: var(--tevm-mono);
 	font-size: 0.74rem;
+}
+
+:is(.gm-btn, .gm-tab, .gm-fork-node, .tevm-button, .tevm-site-card):focus-visible,
+:is(.gm-stepper, .wp-root) :is(select, input, textarea, button):focus-visible {
+	outline: 2px solid var(--tevm-accent);
+	outline-offset: 2px;
+}
+
+.gm-stepper-bar input[aria-invalid='true'] {
+	border-color: light-dark(#b42318, #fda29b);
+}
+
+@media (max-width: 36rem) {
+	.gm-stepper-bar {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+	.gm-stepper-bar :is(input, select) {
+		grid-column: 1 / -1;
+		min-width: 0;
+		width: 100%;
+	}
+	.gm-stepper-bar .gm-btn {
+		padding-inline: 0.3rem;
+	}
+	.gm-row {
+		column-gap: 0.3rem;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.gm-btn, .gm-tab, .gm-fork-node {
+		transition: border-color 140ms ease, background-color 140ms ease;
+	}
 }
