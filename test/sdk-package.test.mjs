@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { packFilename } from '../scripts/npm-pack-filename.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
@@ -21,12 +22,21 @@ function runOrThrow(command, args, cwd) {
   return result.stdout
 }
 
+test('npm pack accepts one matching tarball in npm 11 and npm 12 output', () => {
+  const filename = 'tevm-guillotine-mini-' + pkg.version + '.tgz'
+  assert.equal(packFilename(JSON.stringify([{ filename }])), filename)
+  assert.equal(packFilename(JSON.stringify({ [pkg.name]: { filename } })), filename)
+  for (const invalid of [[], {}, [{ filename }, { filename }], { a: { filename }, b: { filename } },
+    [{}], [{ filename: '../' + filename }], [{ filename: 'other.tgz' }]]) {
+    assert.throws(() => packFilename(JSON.stringify(invalid)))
+  }
+})
+
 test('packed npm tarball imports in Node and typechecks cleanly under NodeNext tsc', () => {
   const workDir = mkdtempSync(join(tmpdir(), 'guillotine-mini-pkg-'))
   try {
     const packOut = runOrThrow('npm', ['pack', '--json', '--pack-destination', workDir], root)
-    const packed = JSON.parse(packOut)
-    const tarball = resolve(workDir, packed[0].filename)
+    const tarball = resolve(workDir, packFilename(packOut))
 
     const consumerDir = join(workDir, 'consumer')
     runOrThrow('mkdir', ['-p', consumerDir], workDir)
