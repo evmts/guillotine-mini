@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": false,
+    "rewriteRelativeImportExtensions": true,
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "../dist"
+  },
+  "files": [
+    "index.ts",
+    "wasi-shim.ts",
+    "abi.ts",
+    "precompiles.ts",
+    "fork.ts",
+    "evm.ts"
+  ]
+}

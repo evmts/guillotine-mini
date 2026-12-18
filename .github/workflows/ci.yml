@@ -230,6 +230,10 @@ jobs:
         run: bun x tsc -p ts/tsconfig.json
       - name: Run TypeScript SDK & ExEx tests
         run: bun test ./ts/
+      - name: Build and verify packed Node/TypeScript SDK tarball
+        run: |
+          bun run build:sdk
+          node --test test/sdk-package.test.mjs
 
   lean-diff:
     runs-on: ubuntu-24.04

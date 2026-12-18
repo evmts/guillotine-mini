@@ -204,7 +204,9 @@ jobs:
           cp release-assets/guillotine_mini_core.wasm zig-out/bin/
           cp release-assets/precompile-*.wasm zig-out/bin/
           cp release-assets/precompiles.mjs zig-out/bin/
+          bun install --ignore-scripts --no-save
           bun run build:sdk
+          node --test test/sdk-package.test.mjs
           tarball=$(npm pack --json | jq -er '.[0].filename')
           archive="$PWD/$tarball"
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"

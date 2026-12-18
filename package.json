@@ -4,35 +4,35 @@
   "description": "Minimal, formally verified Ethereum Virtual Machine (EVM) in Zig with universal zero-dependency TypeScript/WASM SDK",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./ts/index.ts",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./ts/index.ts",
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./evm": {
-      "types": "./ts/evm.ts",
+      "types": "./dist/evm.d.ts",
       "import": "./dist/evm.js",
       "default": "./dist/evm.js"
     },
     "./abi": {
-      "types": "./ts/abi.ts",
+      "types": "./dist/abi.d.ts",
       "import": "./dist/abi.js",
       "default": "./dist/abi.js"
     },
     "./wasi-shim": {
-      "types": "./ts/wasi-shim.ts",
+      "types": "./dist/wasi-shim.d.ts",
       "import": "./dist/wasi-shim.js",
       "default": "./dist/wasi-shim.js"
     },
     "./precompiles": {
-      "types": "./ts/precompiles.ts",
+      "types": "./dist/precompiles.d.ts",
       "import": "./dist/precompiles.js",
       "default": "./dist/precompiles.js"
     },
     "./fork": {
-      "types": "./ts/fork.ts",
+      "types": "./dist/fork.d.ts",
       "import": "./dist/fork.js",
       "default": "./dist/fork.js"
     },
@@ -44,6 +44,7 @@
   },
   "files": [
     "dist/*.js",
+    "dist/*.d.ts",
     "ts/*.ts",
     "!ts/*.test.ts",
     "!ts/PACKAGE.ts",
@@ -72,7 +73,8 @@
     "smithers:wiki:check": "bun .smithers/scripts/sync-wiki-feed.ts --check",
     "smithers:home:write": "bun .smithers/scripts/project-home.ts --write",
     "smithers:auth": "bun .smithers/scripts/mint-sandbox-auth.ts",
-    "build:sdk": "bun build --target=browser --format=esm --splitting --root ./ts --outdir ./dist ./ts/index.ts ./ts/evm.ts ./ts/abi.ts ./ts/wasi-shim.ts ./ts/precompiles.ts ./ts/fork.ts"
+    "build:sdk": "node scripts/build-sdk.mjs",
+    "test:sdk-package": "node --test test/sdk-package.test.mjs"
   },
   "keywords": [
     "ethereum",
