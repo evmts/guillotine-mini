@@ -104,7 +104,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         pub noinline fn calldataload(frame: *FrameType) FrameType.EvmError!void {
             try charge(frame, GasConstants.GasFastestStep);
             const offset = try frame.popStack();
-            var word: [32]u8 = [_]u8{0} ** 32;
+            var word: [32]u8 = @as([32]u8, @splat(0));
             if (offset < frame.calldata.len) {
                 const start: usize = @intCast(offset);
                 const n = @min(32, frame.calldata.len - start);

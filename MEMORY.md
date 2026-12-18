@@ -167,7 +167,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evmc_adapter.zig` | `selfdestructCb` | ABI:1 |
 | `src/evmc_adapter.zig` | `setStorageCb` | ABI:1 |
 | `src/evmc_adapter.zig` | `setTransientStorageCb` | ABI:1 |
-| `src/evmc_exports.zig` | `<module>` | GeneralPurposeAllocator:1 |
+| `src/evmc_exports.zig` | `<module>` | DebugAllocator:1 |
 | `src/evmc_exports.zig` | `HostProxy.getCode` | alloc:1, put:1 |
 | `src/evmc_exports.zig` | `HostProxy.setBalance` | put:1 |
 | `src/evmc_exports.zig` | `HostProxy.setCode` | dupe:1, put:1 |
@@ -254,11 +254,11 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/precompiles/wasm_host.zig` | `run` | ABI:1 |
 | `src/precompiles/wasm_module.zig` | `<module>` | ArenaAllocator:1, wasm_allocator:1 |
 | `src/precompiles/wasm_module.zig` | `address` | ABI:1 |
-| `src/precompiles/wasm_module.zig` | `execute` | ABI:1 |
+| `src/precompiles/wasm_module.zig` | `execute` | ABI:1, free:1, wasm_allocator:1 |
 | `src/precompiles/wasm_module.zig` | `gas_used` | ABI:1 |
 | `src/precompiles/wasm_module.zig` | `output_ptr` | ABI:1 |
-| `src/precompiles/wasm_module.zig` | `prepare` | ABI:1, alloc:1 |
-| `src/root_c.zig` | `<module>` | GeneralPurposeAllocator:1, wasm_allocator:1 |
+| `src/precompiles/wasm_module.zig` | `prepare` | ABI:1, alloc:1, free:2, wasm_allocator:1 |
+| `src/root_c.zig` | `<module>` | DebugAllocator:1, wasm_allocator:1 |
 | `src/root_c.zig` | `ExecutionContext.BufferWriter.deinit` | deinit:1 |
 | `src/root_c.zig` | `ExecutionContext.BufferWriter.drain` | appendSlice:2 |
 | `src/root_c.zig` | `ExecutionContext.BufferWriter.toOwnedSlice` | toOwnedSlice:1 |
@@ -371,6 +371,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/storage.zig` | `Storage.set_transient` | ensureUnusedCapacity:1, put:1 |
 | `src/storage.zig` | `UndoLog.deinit` | deinit:1 |
 | `src/storage.zig` | `UndoLog.push` | append:1 |
+| `src/storage_injector.zig` | `ListWriter.writeAll` | appendSlice:1 |
 | `src/storage_injector.zig` | `LruCache.deinit` | deinit:1 |
 | `src/storage_injector.zig` | `LruCache.destroyNodes` | destroy:1 |
 | `src/storage_injector.zig` | `LruCache.evictLru` | destroy:1 |

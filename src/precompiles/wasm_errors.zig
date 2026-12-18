@@ -9,7 +9,7 @@ const errors = [_]Error{
 };
 
 comptime {
-    if (errors.len != @typeInfo(Error).error_set.?.len) {
+    if (errors.len != @typeInfo(Error).error_set.error_names.?.len) {
         @compileError("update the WASM precompile error ABI");
     }
     for (errors, 0..) |err, idx| {

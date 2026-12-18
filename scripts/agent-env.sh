@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Zero-friction Agent environment bootstrap & doctor for guillotine-mini (Zig 0.15.2).
+# Zero-friction Agent environment bootstrap & doctor for guillotine-mini (Zig 0.17.1).
 set -euo pipefail
 
-PINNED_ZIG="0.15.2"
+PINNED_ZIG="0.17.1"
 
 _prepend_if_dir() {
   local dir="$1"

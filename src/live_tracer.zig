@@ -436,7 +436,7 @@ pub const SupplyTracer = struct {
     closed: bool = false,
     current_block: ?BlockSupplyRecord = null,
     explicit_fee_burn_in_block: bool = false,
-    records: std.ArrayList(BlockSupplyRecord) = .{},
+    records: std.ArrayList(BlockSupplyRecord) = .empty,
     err: ?anyerror = null,
 
     pub fn init(allocator: Allocator, options: Options) SupplyTracer {

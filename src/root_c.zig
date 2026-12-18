@@ -18,6 +18,13 @@ const builtin = @import("builtin");
 const js_callbacks = @import("js_callbacks.zig");
 const is_wasm = builtin.target.cpu.arch == .wasm32 or builtin.target.cpu.arch == .wasm64;
 
+pub const std_options_debug_threaded_io: ?*std.Io.Threaded =
+    if (builtin.os.tag == .wasi) null else std.Io.Threaded.global_single_threaded;
+pub const std_options_debug_io: std.Io = if (builtin.os.tag == .wasi)
+    @import("precompiles/wasm_debug_io.zig").io
+else
+    std.Io.Threaded.global_single_threaded.io();
+
 /// Enable calls to the JS opcode handler for this WASM instance.
 export fn evm_set_js_opcode_callbacks_enabled(enabled: bool) void {
     js_callbacks.setJsOpcodeCallbacksEnabled(enabled);
@@ -42,7 +49,7 @@ const ZERO_ADDRESS = primitives.ZERO_ADDRESS;
 
 // Global allocator for C interface. A `var` so tests can substitute a
 // leak-checking allocator.
-var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+var gpa = std.heap.DebugAllocator(.{}){};
 // The single-threaded reactor reuses linear-memory blocks across calls and handles.
 var allocator = if (is_wasm and builtin.single_threaded) std.heap.wasm_allocator else gpa.allocator();
 
@@ -128,7 +135,7 @@ const ExecutionContext = struct {
     flamegraph_collector: ?flamegraph.FlamegraphCollector = null,
     inspectors: [3]inspector.Inspector = undefined,
     mux: inspector.MuxInspector = undefined,
-    trace_json: [@typeInfo(TraceKind).@"enum".fields.len]?[]const u8 = @splat(null),
+    trace_json: [@typeInfo(TraceKind).@"enum".field_names.len]?[]const u8 = @splat(null),
     origin_overridden: bool = false,
 
     fn clearTracing(self: *ExecutionContext) void {
@@ -202,7 +209,7 @@ const ExecutionContext = struct {
             };
         }
 
-        fn stubSendFile(_: *std.Io.Writer, _: *std.fs.File.Reader, _: std.Io.Limit) std.Io.Writer.FileError!usize {
+        fn stubSendFile(_: *std.Io.Writer, _: *std.Io.File.Reader, _: std.Io.Limit) std.Io.Writer.FileError!usize {
             return error.Unimplemented;
         }
 
@@ -245,7 +252,7 @@ const ExecutionContext = struct {
 
     noinline fn tracePayload(self: *ExecutionContext, kind: TraceKind) []const u8 {
         const result = self.result orelse return &.{};
-        const cached = &self.trace_json[@intFromEnum(kind)];
+        const cached = &self.trace_json[@backingInt(kind)];
         if (cached.*) |bytes| return bytes;
 
         var writer = BufferWriter.init(allocator);
@@ -552,7 +559,8 @@ pub export fn evm_decode_revert_json(handle: ?*EvmHandle, buffer: ?[*]u8, buffer
 /// with a non-zero length, or a log level above 4.
 pub export fn evm_create(hardfork_name: ?[*]const u8, hardfork_len: usize, log_level: u8) ?*EvmHandle {
     const log = @import("logger.zig");
-    const log_level_enum = std.meta.intToEnum(log.LogLevel, log_level) catch return null;
+    if (log_level > @backingInt(log.LogLevel.debug)) return null;
+    const log_level_enum: log.LogLevel = @fromBackingInt(@intCast(log_level));
 
     const Hardfork = primitives.Hardfork;
     const hardfork_slice = inputSlice(hardfork_name, hardfork_len) orelse return null;
@@ -1520,9 +1528,9 @@ const TestAllocatorScope = struct {
     }
 };
 
-const test_zero_address = [_]u8{0} ** 20;
-const test_zero_word = [_]u8{0} ** 32;
-const test_target = [_]u8{0} ** 18 ++ [_]u8{ 0x02, 0x00 };
+const test_zero_address = @as([20]u8, @splat(0));
+const test_zero_word = @as([32]u8, @splat(0));
+const test_target = @as([18]u8, @splat(0)) ++ [_]u8{ 0x02, 0x00 };
 
 fn testHandle() !*EvmHandle {
     return evm_create("osaka", 5, 0) orelse error.OutOfMemory;
@@ -1716,7 +1724,7 @@ test "C ABI - repeated evm_set_code frees every replaced copy" {
     var other = test_target;
     var round: usize = 0;
     while (round < 64) : (round += 1) {
-        var code = [_]u8{0x5b} ** 96;
+        var code = @as([96]u8, @splat(0x5b));
         code[0] = @truncate(round);
         try testing.expect(evm_set_code(handle, &test_target, &code, code.len));
         // A second address, a shrinking size, and an empty replacement.
@@ -1777,9 +1785,9 @@ test "C ABI - create, configure and destroy cycles leak nothing" {
 }
 
 test "buildAccessList groups keys by address and keeps keys of unlisted addresses" {
-    const a = Address{ .bytes = [_]u8{0xaa} ** 20 };
-    const b = Address{ .bytes = [_]u8{0xbb} ** 20 };
-    const c = Address{ .bytes = [_]u8{0xcc} ** 20 };
+    const a = Address{ .bytes = @as([20]u8, @splat(0xaa)) };
+    const b = Address{ .bytes = @as([20]u8, @splat(0xbb)) };
+    const c = Address{ .bytes = @as([20]u8, @splat(0xcc)) };
 
     try testing.expect((try buildAccessList(testing.allocator, &.{}, &.{})) == null);
 
@@ -1809,8 +1817,8 @@ test "buildAccessList leaks nothing when any allocation fails" {
         fn run(gpa_allocator: std.mem.Allocator) !void {
             var addresses: [6]Address = undefined;
             var keys: [12]AccessListStorageKey = undefined;
-            for (&addresses, 0..) |*address, i| address.* = .{ .bytes = [_]u8{@intCast(i)} ** 20 };
-            for (&keys, 0..) |*key, i| key.* = .{ .address = [_]u8{@intCast(i % 8)} ** 20, .slot = i };
+            for (&addresses, 0..) |*address, i| address.* = .{ .bytes = @as([20]u8, @splat(@intCast(i))) };
+            for (&keys, 0..) |*key, i| key.* = .{ .address = @as([20]u8, @splat(@intCast(i % 8))), .slot = i };
             const list = try buildAccessList(gpa_allocator, &addresses, &keys);
             freeAccessList(gpa_allocator, list);
         }
@@ -1830,7 +1838,7 @@ test "C ABI - access list storage keys warm their slot without a separate addres
     try testing.expect(evm_execute(handle));
     try testing.expectEqual(@as(i64, 2103), evm_get_gas_used(handle));
 
-    const slot_one = [_]u8{0} ** 31 ++ [_]u8{1};
+    const slot_one = @as([31]u8, @splat(0)) ++ [_]u8{1};
     try testing.expect(evm_set_access_list_storage_keys(handle, &test_target, &slot_one, 1));
     try testing.expect(evm_execute(handle));
     try testing.expectEqual(@as(i64, 103), evm_get_gas_used(handle));
@@ -1855,8 +1863,8 @@ test "C ABI - evm_set_origin and evm_set_gas_price reach ORIGIN and GASPRICE" {
     try testing.expect(evm_execute(handle));
     try testing.expect(std.mem.allEqual(u8, testOutput(handle, &buffer), 0));
 
-    const origin = [_]u8{0xab} ** 20;
-    const gas_price = [_]u8{0} ** 30 ++ [_]u8{ 0x12, 0x34 };
+    const origin = @as([20]u8, @splat(0xab));
+    const gas_price = @as([30]u8, @splat(0)) ++ [_]u8{ 0x12, 0x34 };
     try testing.expect(evm_set_origin(handle, &origin));
     try testing.expect(evm_set_gas_price(handle, &gas_price));
 
@@ -1881,8 +1889,8 @@ test "C ABI - blob hashes are replaced and cleared between executions" {
     const code = [_]u8{ 0x60, 0x00, 0x49, 0x60, 0x00, 0x52, 0x60, 0x01, 0x49, 0x60, 0x20, 0x52, 0x60, 0x40, 0x60, 0x00, 0xf3 };
     try testSetCall(handle, &code, 100_000);
 
-    const two = ([_]u8{0x01} ++ [_]u8{0xaa} ** 31) ++ ([_]u8{0x01} ++ [_]u8{0xbb} ** 31);
-    const one = [_]u8{0x01} ++ [_]u8{0xcc} ** 31;
+    const two = ([_]u8{0x01} ++ @as([31]u8, @splat(0xaa))) ++ ([_]u8{0x01} ++ @as([31]u8, @splat(0xbb)));
+    const one = [_]u8{0x01} ++ @as([31]u8, @splat(0xcc));
     var buffer: [64]u8 = undefined;
     var request: AsyncRequest = undefined;
 
@@ -1956,7 +1964,7 @@ test "C ABI - async SSTORE commits the new value and a revert offers no commit" 
     var request: AsyncRequest = undefined;
     var buffer: [32]u8 = undefined;
     // address(20) + slot(32) + value(32): slot 0 currently holds 5.
-    var reply = [_]u8{0} ** 84;
+    var reply = @as([84]u8, @splat(0));
     @memcpy(reply[0..20], &test_target);
     reply[83] = 5;
 
@@ -2018,7 +2026,7 @@ test "C ABI - storage change list reports cleared slots and skips slots only rea
     try testing.expectEqual(@as(usize, 1), evm_get_storage_change_count(handle));
     var address: [20]u8 = undefined;
     var slot: [32]u8 = undefined;
-    var value = [_]u8{0xff} ** 32;
+    var value = @as([32]u8, @splat(0xff));
     try testing.expect(evm_get_storage_change(handle, 0, &address, &slot, &value));
     try testing.expectEqualSlices(u8, &test_target, &address);
     try testing.expectEqual(@as(u8, 1), slot[31]);
@@ -2092,7 +2100,7 @@ test "C ABI - evm_execute cancels a suspended async transaction" {
     try testing.expectEqual(@as(u8, 0x2a), testOutput(handle, &buffer)[31]);
 
     // The abandoned request cannot be answered, and the sync result survives.
-    var reply = [_]u8{0} ** 84;
+    var reply = @as([84]u8, @splat(0));
     @memcpy(reply[0..20], &test_target);
     reply[83] = 5;
     try testing.expect(!evm_continue_ffi(handle, 1, &reply, reply.len, &request));
@@ -2177,7 +2185,7 @@ const r3_own_code_size = [_]u8{ 0x30, 0x3b, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 
 const r3_return_42 = [_]u8{ 0x60, 0x2a, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3 };
 
 fn r3Word(value: u8) [32]u8 {
-    return [_]u8{0} ** 31 ++ [_]u8{value};
+    return @as([31]u8, @splat(0)) ++ [_]u8{value};
 }
 
 test "C ABI R3-002 - a sync call rolls back the transfer of the async call it supersedes" {
@@ -2262,7 +2270,7 @@ test "C ABI R3-006 - environment setters are rejected while an async call is sus
     var request: AsyncRequest = undefined;
     var buffer: [64]u8 = undefined;
     const word = r3Word(9);
-    const hash = [_]u8{0x01} ++ [_]u8{0x77} ** 31;
+    const hash = [_]u8{0x01} ++ @as([31]u8, @splat(0x77));
 
     try testing.expect(evm_set_blockchain_context(handle, &test_zero_word, 1, 1_720_000_000, &test_zero_word, &test_zero_word, &test_zero_address, 30_000_000, &test_zero_word, &test_zero_word));
 
@@ -2283,7 +2291,7 @@ test "C ABI R3-006 - environment setters are rejected while an async call is sus
     try testing.expectEqual(@as(u64, 1_720_000_000), handle_evm(handle).block_context.block_timestamp);
     try testing.expectEqual(@as(u256, 0), handle_evm(handle).gas_price);
 
-    var reply = [_]u8{0} ** 84;
+    var reply = @as([84]u8, @splat(0));
     @memcpy(reply[0..20], &test_target);
     try testing.expect(evm_continue_ffi(handle, 1, &reply, reply.len, &request));
     try testing.expectEqual(@as(u8, 5), request.output_type);
@@ -2313,7 +2321,7 @@ test "C ABI R3-046, R3-015 - a stale continuation keeps the last result and a re
     try testing.expect(evm_execute(handle));
 
     // Nothing is suspended: every continuation is stale and changes nothing.
-    var reply = [_]u8{0} ** 84;
+    var reply = @as([84]u8, @splat(0));
     @memcpy(reply[0..20], &test_target);
     try testing.expect(!evm_continue_ffi(handle, 5, null, 0, &request));
     try testing.expectEqual(@as(u8, 255), request.output_type);
@@ -2353,7 +2361,7 @@ test "destroy releases FFI pre-state, inspectors, and cached JSON" {
     {
         defer evm_destroy(handle);
         const address = Address.fromU256(0x100);
-        const zero = [_]u8{0} ** 32;
+        const zero = @as([32]u8, @splat(0));
         const code = &[_]u8{ 0x5f, 0x54, 0x50, 0x5f, 0x5f, 0xa0, 0x00 };
         try testing.expect(evm_set_code(handle, &address.bytes, code, code.len));
         try testing.expect(evm_set_storage(handle, &address.bytes, &zero, &zero));
@@ -2372,7 +2380,7 @@ test "destroy releases FFI pre-state, inspectors, and cached JSON" {
             try testing.expectEqual(@as(usize, 0), evm_decode_revert_json_len(handle));
         }
     }
-    try testing.expect(!gpa.detectLeaks());
+    try testing.expect(gpa.detectLeaks() == 0);
 }
 
 test "C ABI - flamegraph SVG and folded stacks export cleanly with zero leaks" {
@@ -2385,7 +2393,7 @@ test "C ABI - flamegraph SVG and folded stacks export cleanly with zero leaks" {
     const handle = evm_create("osaka", "osaka".len, 0) orelse return error.OutOfMemory;
     {
         defer evm_destroy(handle);
-        const callee = [_]u8{0} ** 18 ++ [_]u8{ 0x02, 0x02 };
+        const callee = @as([18]u8, @splat(0)) ++ [_]u8{ 0x02, 0x02 };
         // Callee: SLOAD(1); POP; SSTORE(2, 7); STOP
         const callee_code = [_]u8{ 0x60, 0x01, 0x54, 0x50, 0x60, 0x07, 0x60, 0x02, 0x55, 0x00 };
         try testing.expect(evm_set_code(handle, &callee, &callee_code, callee_code.len));
@@ -2427,7 +2435,7 @@ test "C ABI - flamegraph SVG and folded stacks export cleanly with zero leaks" {
         try testing.expectEqual(full_len, evm_get_flamegraph_folded(handle, full_buf.ptr, full_buf.len));
         try testing.expect(std.mem.indexOf(u8, full_buf, "0x0000000000000000000000000000000000000202") != null);
     }
-    try testing.expect(!gpa.detectLeaks());
+    try testing.expect(gpa.detectLeaks() == 0);
 }
 
 test "C ABI - evm_decode_revert_json decodes Error(string), Panic, custom errors, and halts with zero leaks" {
@@ -2443,7 +2451,7 @@ test "C ABI - evm_decode_revert_json decodes Error(string), Panic, custom errors
         try testing.expect(evm_set_bytecode(handle, &revert_calldata, revert_calldata.len));
 
         // 1. Solidity Error("boom")
-        var err_payload = [_]u8{0} ** 100;
+        var err_payload = @as([100]u8, @splat(0));
         @memcpy(err_payload[0..4], &[_]u8{ 0x08, 0xc3, 0x79, 0xa0 });
         err_payload[35] = 32;
         err_payload[67] = 4;
@@ -2469,7 +2477,7 @@ test "C ABI - evm_decode_revert_json decodes Error(string), Panic, custom errors
         try testing.expectEqualStrings("boom", parsed_err.value.object.get("reason").?.string);
 
         // 2. Solidity Panic(0x11) -> arithmetic underflow or overflow
-        var panic_payload = [_]u8{0} ** 36;
+        var panic_payload = @as([36]u8, @splat(0));
         @memcpy(panic_payload[0..4], &[_]u8{ 0x4e, 0x48, 0x7b, 0x71 });
         panic_payload[35] = 0x11;
         try testing.expect(evm_set_execution_context(
@@ -2528,5 +2536,5 @@ test "C ABI - evm_decode_revert_json decodes Error(string), Panic, custom errors
         try testing.expect(evm_execute(handle));
         try testing.expectEqual(@as(usize, 0), evm_decode_revert_json_len(handle));
     }
-    try testing.expect(!gpa.detectLeaks());
+    try testing.expect(gpa.detectLeaks() == 0);
 }

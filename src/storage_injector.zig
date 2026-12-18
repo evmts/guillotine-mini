@@ -192,15 +192,12 @@ pub fn LruCache(comptime K: type, comptime V: type, comptime capacity: usize) ty
 pub const CountingWriter = struct {
     bytes_written: usize = 0,
 
-    pub const Writer = std.io.GenericWriter(*CountingWriter, error{}, write);
-
-    pub fn writer(self: *CountingWriter) Writer {
-        return .{ .context = self };
+    pub fn writer(self: *CountingWriter) *CountingWriter {
+        return self;
     }
 
-    fn write(self: *CountingWriter, bytes: []const u8) error{}!usize {
+    pub fn writeAll(self: *CountingWriter, bytes: []const u8) error{}!void {
         self.bytes_written += bytes.len;
-        return bytes.len;
     }
 };
 
@@ -211,21 +208,27 @@ pub const FixedWriter = struct {
     len: usize = 0,
 
     pub const Error = error{NoSpaceLeft};
-    pub const Writer = std.io.GenericWriter(*FixedWriter, Error, write);
-
-    pub fn writer(self: *FixedWriter) Writer {
-        return .{ .context = self };
+    pub fn writer(self: *FixedWriter) *FixedWriter {
+        return self;
     }
 
     pub fn written(self: *const FixedWriter) []u8 {
         return self.buffer[0..self.len];
     }
 
-    fn write(self: *FixedWriter, bytes: []const u8) Error!usize {
+    pub fn writeAll(self: *FixedWriter, bytes: []const u8) Error!void {
         if (bytes.len > self.buffer.len - self.len) return error.NoSpaceLeft;
         @memcpy(self.buffer[self.len..][0..bytes.len], bytes);
         self.len += bytes.len;
-        return bytes.len;
+    }
+};
+
+const ListWriter = struct {
+    allocator: std.mem.Allocator,
+    list: std.ArrayList(u8) = .empty,
+
+    pub fn writeAll(self: *ListWriter, bytes: []const u8) error{OutOfMemory}!void {
+        try self.list.appendSlice(self.allocator, bytes);
     }
 };
 
@@ -535,10 +538,10 @@ pub const StorageInjector = struct {
         // Fold account mutations into the dirty sets before serializing.
         try self.markChangedAccounts(evm);
 
-        var buffer: std.ArrayList(u8) = .{};
-        defer buffer.deinit(self.allocator);
-        try self.writeChanges(evm, buffer.writer(self.allocator));
-        return buffer.toOwnedSlice(self.allocator);
+        var buffer: ListWriter = .{ .allocator = self.allocator };
+        defer buffer.list.deinit(self.allocator);
+        try self.writeChanges(evm, &buffer);
+        return buffer.list.toOwnedSlice(self.allocator);
     }
 
     /// Serialize the dirty sets as the commit JSON. Allocates nothing itself and
@@ -546,9 +549,7 @@ pub const StorageInjector = struct {
     /// buffer sized beforehand. Does not mark account changes: call
     /// `markChangedAccounts` first (`dumpChanges` does both).
     pub fn writeChanges(self: *StorageInjector, evm: anytype, writer: anytype) !void {
-        const T = @TypeOf(writer);
-        const Writer = if (@typeInfo(T) == .pointer) @typeInfo(T).pointer.child else T;
-        return self.writeChangesJson(evm, if (@hasDecl(Writer, "any")) writer.any() else writer);
+        return self.writeChangesJson(evm, writer);
     }
 
     fn writeChangesJson(self: *StorageInjector, evm: anytype, writer: anytype) !void {
@@ -1214,7 +1215,7 @@ test "StorageInjector - nonce, code and balance cleared to zero or empty are rep
     const never_set = primitives.Address.fromHex("0x00000000000000000000000000000000000000c3") catch unreachable;
 
     // Pre-state: `cleared` holds a balance, a nonce and an EIP-7702 designator.
-    const designator = [_]u8{ 0xef, 0x01, 0x00 } ++ [_]u8{0x11} ** 20;
+    const designator = [_]u8{ 0xef, 0x01, 0x00 } ++ @as([20]u8, @splat(0x11));
     try accounts.balances.put(cleared, 9);
     try accounts.nonces.put(cleared, 4);
     try accounts.code.put(cleared, &designator);

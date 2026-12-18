@@ -6,7 +6,14 @@ const primitives = @import("voltaire");
 const abi = @import("wasm_errors.zig");
 const id = @import("options").address;
 
+pub const std_options_debug_threaded_io: ?*std.Io.Threaded = null;
+pub const std_options_debug_io = @import("wasm_debug_io.zig").io;
+
+// These precompiles allocate a single owned result and use no heap scratch.
+const direct_allocation = id == 0x03 or id == 0x04 or id == 0x09;
+
 var arena = std.heap.ArenaAllocator.init(std.heap.wasm_allocator);
+var previous_output: ?[]u8 = null;
 var input: ?[]u8 = null;
 var result: builtins.PrecompileResult = undefined;
 
@@ -15,8 +22,15 @@ export fn address() u32 {
 }
 
 export fn prepare(len: usize) usize {
-    _ = arena.reset(.retain_capacity);
-    input = arena.allocator().alloc(u8, len) catch null;
+    const allocator = if (direct_allocation) std.heap.wasm_allocator else arena.allocator();
+    if (direct_allocation) {
+        if (input) |bytes| allocator.free(bytes);
+        if (previous_output) |bytes| allocator.free(bytes);
+        previous_output = null;
+    } else {
+        _ = arena.reset(.retain_capacity);
+    }
+    input = allocator.alloc(u8, len) catch null;
     const buffer = input orelse return 0;
     return if (len == 0) 0 else @intFromPtr(buffer.ptr);
 }
@@ -47,11 +61,17 @@ export fn execute(fork_id: u32, gas: u64) i32 {
         0x100 => builtins.p256verify.execute,
         else => @compileError("unknown precompile address"),
     };
-    const args = .{ arena.allocator(), bytes, gas };
-    result = (if (@typeInfo(@TypeOf(run)).@"fn".params.len == 4)
+    const allocator = if (direct_allocation) std.heap.wasm_allocator else arena.allocator();
+    const args = .{ allocator, bytes, gas };
+    const next = (if (@typeInfo(@TypeOf(run)).@"fn".param_types.len == 4)
         @call(.auto, run, args ++ .{fork})
     else
         @call(.auto, run, args)) catch |err| return abi.encode(err);
+    if (direct_allocation) {
+        if (previous_output) |old| allocator.free(old);
+        previous_output = next.output;
+    }
+    result = next;
     return std.math.cast(i32, result.output.len) orelse abi.encode(error.OutOfMemory);
 }
 

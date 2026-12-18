@@ -5,7 +5,7 @@ const test_utils = @import("test_utils");
 
 const Hardfork = evm.Hardfork;
 
-const fork_count = std.meta.fields(Hardfork).len;
+const fork_count = @typeInfo(Hardfork).@"enum".field_names.len;
 const unknown_fork_idx = fork_count;
 const bucket_count = fork_count + 1;
 
@@ -54,9 +54,9 @@ const ForkMask = std.StaticBitSet(fork_count);
 const CliConfig = struct {
     dir: []const u8 = ".cache/eest-fixtures/current/fixtures/state_tests",
     jobs: usize = 0,
-    include_forks: ForkMask = ForkMask.initEmpty(),
+    include_forks: ForkMask = .empty,
     has_include_forks: bool = false,
-    exclude_forks: ForkMask = ForkMask.initEmpty(),
+    exclude_forks: ForkMask = .empty,
     filter: ?[]const u8 = null,
     json_output: bool = false,
     max_failures: usize = 0,
@@ -64,7 +64,7 @@ const CliConfig = struct {
     check_leaks: bool = false,
 
     fn allowsFork(self: CliConfig, hf: Hardfork) bool {
-        const idx = @intFromEnum(hf);
+        const idx = @backingInt(hf);
         if (self.has_include_forks and !self.include_forks.isSet(idx)) return false;
         if (self.exclude_forks.isSet(idx)) return false;
         return true;
@@ -73,13 +73,15 @@ const CliConfig = struct {
 
 const SharedState = struct {
     allocator: std.mem.Allocator,
+    io: std.Io,
+    spec_config: runner.Config,
     config: CliConfig,
     files: []const DiscoveredFile,
     next_file: std.atomic.Value(usize),
     failed_total: std.atomic.Value(usize),
-    mutex: std.Thread.Mutex = .{},
-    stats: [bucket_count]ForkStats = [_]ForkStats{.{}} ** bucket_count,
-    failures: std.ArrayList(FailureRecord) = .{},
+    mutex: std.Io.Mutex = .init,
+    stats: [bucket_count]ForkStats = @as([bucket_count]ForkStats, @splat(.{})),
+    failures: std.ArrayList(FailureRecord) = .empty,
     parse_errors: usize = 0,
 
     fn shouldStop(self: *const SharedState) bool {
@@ -87,19 +89,20 @@ const SharedState = struct {
     }
 };
 
-pub fn main() !u8 {
-    var gpa_impl = std.heap.GeneralPurposeAllocator(.{ .thread_safe = true }){};
+pub fn main(init: std.process.Init) !u8 {
+    const io = init.io;
+    var gpa_impl = std.heap.DebugAllocator(.{ .thread_safe = true }){};
     defer _ = gpa_impl.deinit();
     const allocator = gpa_impl.allocator();
 
     var config = CliConfig{};
-    const parse_action = parseArgs(allocator, &config) catch |err| {
+    const parse_action = parseArgs(init.minimal.args, allocator, &config) catch |err| {
         std.debug.print("error: {s}\n", .{@errorName(err)});
-        try printUsage(std.fs.File.stderr());
+        try printUsage(io, std.Io.File.stderr());
         return 2;
     };
     if (parse_action == .show_help) {
-        try printUsage(std.fs.File.stdout());
+        try printUsage(io, std.Io.File.stdout());
         return 0;
     }
     defer if (config.filter) |f| allocator.free(f);
@@ -114,15 +117,15 @@ pub fn main() !u8 {
     // thread before spawning workers (avoids first-call lock contention on 0x0a).
     try runner.initKzgTrustedSetup();
 
-    const start_ns = std.time.nanoTimestamp();
+    const start_ns = std.Io.Clock.awake.now(io).toNanoseconds();
 
-    var files = std.ArrayList(DiscoveredFile){};
+    var files: std.ArrayList(DiscoveredFile) = .empty;
     defer {
         for (files.items) |*f| f.deinit(allocator);
         files.deinit(allocator);
     }
 
-    try discoverJsonFiles(allocator, config, config.dir, "", null, &files);
+    try discoverJsonFiles(io, allocator, config, config.dir, "", null, &files);
 
     // Longest-processing-time-first scheduling reduces worker tail latency.
     std.mem.sort(DiscoveredFile, files.items, {}, struct {
@@ -134,6 +137,8 @@ pub fn main() !u8 {
 
     var shared = SharedState{
         .allocator = allocator,
+        .io = io,
+        .spec_config = runner.Config.fromEnv(init.minimal.environ),
         .config = config,
         .files = files.items,
         .next_file = std.atomic.Value(usize).init(0),
@@ -166,7 +171,7 @@ pub fn main() !u8 {
         }
     }
 
-    const elapsed_ns: u64 = @intCast(@max(std.time.nanoTimestamp() - start_ns, 0));
+    const elapsed_ns: u64 = @intCast(@max(std.Io.Clock.awake.now(io).toNanoseconds() - start_ns, 0));
 
     // Sort failures deterministically by fork, file, and test name.
     std.mem.sort(FailureRecord, shared.failures.items, {}, struct {
@@ -181,24 +186,24 @@ pub fn main() !u8 {
     var totals = ForkStats{};
     for (shared.stats) |s| totals.merge(s);
 
-    var out = std.ArrayList(u8){};
-    defer out.deinit(allocator);
-    const writer = out.writer(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const writer = &out.writer;
 
     if (config.json_output) {
         try writeJsonReport(writer, config, worker_count, files.items.len, elapsed_ns, &shared.stats, totals, shared.failures.items, shared.parse_errors);
     } else {
         try writeTableReport(writer, config, worker_count, files.items.len, elapsed_ns, &shared.stats, totals, shared.failures.items, shared.parse_errors);
     }
-    try std.fs.File.stdout().writeAll(out.items);
+    try std.Io.File.stdout().writeStreamingAll(io, out.written());
 
     return if (totals.failed > 0 or shared.parse_errors > 0) 1 else 0;
 }
 
 const ParseAction = enum { run, show_help };
 
-fn parseArgs(allocator: std.mem.Allocator, config: *CliConfig) !ParseAction {
-    var args = try std.process.argsWithAllocator(allocator);
+fn parseArgs(process_args: std.process.Args, allocator: std.mem.Allocator, config: *CliConfig) !ParseAction {
+    var args = try process_args.iterateAllocator(allocator);
     defer args.deinit();
     _ = args.skip();
 
@@ -266,8 +271,8 @@ fn parseArgs(allocator: std.mem.Allocator, config: *CliConfig) !ParseAction {
     return .run;
 }
 
-fn printUsage(file: std.fs.File) !void {
-    try file.writeAll(
+fn printUsage(io: std.Io, file: std.Io.File) !void {
+    try file.writeStreamingAll(io,
         \\Usage: eest-runner [OPTIONS]
         \\
         \\Parallel native runner for official Ethereum Execution Spec Tests (EEST) JSON fixtures.
@@ -298,7 +303,7 @@ fn addForkList(spec: []const u8, mask: *ForkMask) !void {
             std.debug.print("unknown fork name: '{s}'\n", .{trimmed});
             return error.UnknownFork;
         };
-        mask.set(@intFromEnum(hf));
+        mask.set(@backingInt(hf));
         count += 1;
     }
     if (count == 0) return error.UnknownFork;
@@ -346,7 +351,7 @@ fn parseForkName(raw: []const u8) ?Hardfork {
 
 fn forkDisplayName(idx: usize) []const u8 {
     if (idx == unknown_fork_idx) return "Unknown";
-    const hf: Hardfork = @enumFromInt(idx);
+    const hf: Hardfork = @fromBackingInt(@intCast(idx));
     return switch (hf) {
         .FRONTIER => "Frontier",
         .HOMESTEAD => "Homestead",
@@ -368,10 +373,12 @@ fn forkDisplayName(idx: usize) []const u8 {
         .PRAGUE => "Prague",
         .OSAKA => "Osaka",
         .AMSTERDAM => "Amsterdam",
+        .BOGOTA => "Bogota",
     };
 }
 
 fn discoverJsonFiles(
+    io: std.Io,
     allocator: std.mem.Allocator,
     config: CliConfig,
     full_dir: []const u8,
@@ -379,22 +386,22 @@ fn discoverJsonFiles(
     inherited_fork: ?Hardfork,
     out: *std.ArrayList(DiscoveredFile),
 ) !void {
-    var dir = std.fs.cwd().openDir(full_dir, .{ .iterate = true }) catch |err| {
+    const dir = std.Io.Dir.cwd().openDir(io, full_dir, .{ .iterate = true }) catch |err| {
         std.debug.print("failed to open fixture directory '{s}': {s}\n", .{ full_dir, @errorName(err) });
         return err;
     };
-    defer dir.close();
+    defer dir.close(io);
 
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (std.mem.eql(u8, entry.name, ".meta")) continue;
 
-        const child_full = try std.fs.path.join(allocator, &.{ full_dir, entry.name });
+        const child_full = try std.Io.Dir.path.join(allocator, &.{ full_dir, entry.name });
         errdefer allocator.free(child_full);
         const child_rel = if (rel_dir.len == 0)
             try allocator.dupe(u8, entry.name)
         else
-            try std.fs.path.join(allocator, &.{ rel_dir, entry.name });
+            try std.Io.Dir.path.join(allocator, &.{ rel_dir, entry.name });
         errdefer allocator.free(child_rel);
 
         switch (entry.kind) {
@@ -414,7 +421,7 @@ fn discoverJsonFiles(
                     }
                 }
                 if (entry.kind == .sym_link) {
-                    const st = dir.statFile(entry.name) catch {
+                    const st = dir.statFile(io, entry.name, .{}) catch {
                         allocator.free(child_full);
                         allocator.free(child_rel);
                         continue;
@@ -434,7 +441,7 @@ fn discoverJsonFiles(
                         continue;
                     }
                 }
-                try discoverJsonFiles(allocator, config, child_full, child_rel, sub_fork, out);
+                try discoverJsonFiles(io, allocator, config, child_full, child_rel, sub_fork, out);
                 allocator.free(child_full);
                 allocator.free(child_rel);
             },
@@ -444,7 +451,7 @@ fn discoverJsonFiles(
                     allocator.free(child_rel);
                     continue;
                 }
-                const st = dir.statFile(entry.name) catch null;
+                const st = dir.statFile(io, entry.name, .{}) catch null;
                 try out.append(allocator, .{
                     .full_path = child_full,
                     .rel_path = child_rel,
@@ -479,7 +486,7 @@ fn detectCaseFork(test_case: std.json.Value, fallback: ?Hardfork) ?Hardfork {
 }
 
 fn workerMain(shared: *SharedState) void {
-    var local_stats = [_]ForkStats{.{}} ** bucket_count;
+    var local_stats = @as([bucket_count]ForkStats, @splat(.{}));
     var local_parse_errors: usize = 0;
 
     var file_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -496,7 +503,7 @@ fn workerMain(shared: *SharedState) void {
         _ = file_arena.reset(.{ .retain_with_limit = 16 * 1024 * 1024 });
         const file_alloc = file_arena.allocator();
 
-        const content = std.fs.cwd().readFileAlloc(file_alloc, file_info.full_path, 256 * 1024 * 1024) catch |err| {
+        const content = std.Io.Dir.cwd().readFileAlloc(shared.io, file_info.full_path, file_alloc, .limited(256 * 1024 * 1024)) catch |err| {
             local_parse_errors += 1;
             recordFailure(shared, forkIndex(file_info.dir_fork), file_info.rel_path, "<read>", @errorName(err));
             continue;
@@ -532,7 +539,7 @@ fn workerMain(shared: *SharedState) void {
             }
 
             const fidx = forkIndex(detected_fork);
-            const run_result = runSingleCase(shared.config.check_leaks, &case_arena, test_case, file_info.full_path, test_name);
+            const run_result = runSingleCase(shared, &case_arena, test_case, file_info.full_path, test_name);
             if (run_result) |_| {
                 local_stats[fidx].passed += 1;
             } else |err| {
@@ -547,8 +554,8 @@ fn workerMain(shared: *SharedState) void {
         }
     }
 
-    shared.mutex.lock();
-    defer shared.mutex.unlock();
+    shared.mutex.lockUncancelable(shared.io);
+    defer shared.mutex.unlock(shared.io);
     for (&shared.stats, local_stats) |*dst, src| {
         dst.merge(src);
     }
@@ -556,26 +563,26 @@ fn workerMain(shared: *SharedState) void {
 }
 
 fn runSingleCase(
-    check_leaks: bool,
+    shared: *const SharedState,
     case_arena: *std.heap.ArenaAllocator,
     test_case: std.json.Value,
     full_path: []const u8,
     test_name: []const u8,
 ) anyerror!void {
-    if (check_leaks) {
-        var gpa = std.heap.GeneralPurposeAllocator(.{ .thread_safe = false }){};
-        const res = runner.runJsonTestWithPathAndName(gpa.allocator(), test_case, full_path, test_name);
+    if (shared.config.check_leaks) {
+        var gpa = std.heap.DebugAllocator(.{ .thread_safe = false }){};
+        const res = runner.runJsonTestWithConfig(gpa.allocator(), shared.io, shared.spec_config, test_case, full_path, test_name);
         const leak_status = gpa.deinit();
         try res;
         if (leak_status == .leak) return error.MemoryLeakDetected;
         return;
     }
     _ = case_arena.reset(.{ .retain_with_limit = 4 * 1024 * 1024 });
-    return runner.runJsonTestWithPathAndName(case_arena.allocator(), test_case, full_path, test_name);
+    return runner.runJsonTestWithConfig(case_arena.allocator(), shared.io, shared.spec_config, test_case, full_path, test_name);
 }
 
 fn forkIndex(hf: ?Hardfork) usize {
-    return if (hf) |f| @intFromEnum(f) else unknown_fork_idx;
+    return if (hf) |f| @backingInt(f) else unknown_fork_idx;
 }
 
 fn recordFailure(
@@ -585,8 +592,8 @@ fn recordFailure(
     test_name: []const u8,
     err_name: []const u8,
 ) void {
-    shared.mutex.lock();
-    defer shared.mutex.unlock();
+    shared.mutex.lockUncancelable(shared.io);
+    defer shared.mutex.unlock(shared.io);
 
     const cap = if (shared.config.max_failures > 0)
         shared.config.max_failures
@@ -632,7 +639,7 @@ fn writeTableReport(
         "Total",
         "Pass Rate",
     });
-    try writer.print("{s}\n", .{"-" ** 71});
+    try writer.print("{s}\n", .{&@as([71]u8, @splat('-'))});
 
     for (stats, 0..) |s, idx| {
         if (s.total() == 0) continue;
@@ -648,7 +655,7 @@ fn writeTableReport(
         });
     }
 
-    try writer.print("{s}\n", .{"-" ** 71});
+    try writer.print("{s}\n", .{&@as([71]u8, @splat('-'))});
     const total_executed = totals.passed + totals.failed;
     const total_pct: f64 = if (total_executed == 0) 100.0 else (@as(f64, @floatFromInt(totals.passed)) * 100.0) / @as(f64, @floatFromInt(total_executed));
     try writer.print("{s:<20} {d:>9} {d:>9} {d:>9} {d:>9} {d:>9.2}%\n", .{

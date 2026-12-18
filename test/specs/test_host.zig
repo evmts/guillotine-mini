@@ -155,7 +155,7 @@ pub const TestHost = struct {
 
     fn getCode(ptr: *anyopaque, address: Address) []const u8 {
         const self: *Self = @ptrCast(@alignCast(ptr));
-        return self.code.get(address) orelse &[_]u8{};
+        return self.code.get(address) orelse @as([]const u8, &.{});
     }
 
     fn setCodeVTable(ptr: *anyopaque, address: Address, code: []const u8) void {
@@ -235,7 +235,7 @@ pub const TestHost = struct {
 // =============================================================================
 
 fn testAddress(byte: u8) Address {
-    return .{ .bytes = [_]u8{byte} ++ [_]u8{0} ** 19 };
+    return .{ .bytes = [_]u8{byte} ++ @as([19]u8, @splat(0)) };
 }
 
 test "TestHost deleteAccount removes storage, balance, nonce, and code" {

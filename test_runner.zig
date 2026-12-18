@@ -6,17 +6,20 @@ const Color = utils.Color;
 const Icons = utils.Icons;
 const TestResult = utils.TestResult;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const env = init.environ_map;
+    std.testing.environ = init.minimal.environ;
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    const stdout_file = std.fs.File.stdout();
-    var stdout_buffer = try std.ArrayList(u8).initCapacity(allocator, 8192);
-    defer stdout_buffer.deinit(allocator);
-    const stdout = stdout_buffer.writer(allocator);
+    const stdout_file = std.Io.File.stdout();
+    var stdout_buffer: std.Io.Writer.Allocating = try .initCapacity(allocator, 8192);
+    defer stdout_buffer.deinit();
+    const stdout = &stdout_buffer.writer;
 
-    var results = std.ArrayListUnmanaged(TestResult){};
+    var results: std.ArrayListUnmanaged(TestResult) = .empty;
     defer {
         for (results.items) |*result| {
             if (result.error_msg) |msg| {
@@ -27,11 +30,11 @@ pub fn main() !void {
     }
 
     // Check for test filter from environment variable
-    const test_filter = std.posix.getenv("TEST_FILTER");
+    const test_filter = env.get("TEST_FILTER");
 
     // Check for output format
     const output_format: utils.OutputFormat = blk: {
-        if (std.posix.getenv("TEST_FORMAT")) |fmt| {
+        if (env.get("TEST_FORMAT")) |fmt| {
             if (std.mem.eql(u8, fmt, "json")) break :blk .json;
             if (std.mem.eql(u8, fmt, "junit")) break :blk .junit;
         }
@@ -41,22 +44,22 @@ pub fn main() !void {
     // Check for parallel execution (default ON, disable with TEST_SEQUENTIAL=1).
     // TEST_NOFORK=1 runs tests in this process, which shares the testing
     // allocator, so it always runs sequentially.
-    const parallel = std.posix.getenv("TEST_SEQUENTIAL") == null and std.posix.getenv("TEST_NOFORK") == null;
+    const parallel = env.get("TEST_SEQUENTIAL") == null and env.get("TEST_NOFORK") == null;
     // Default to CPU count - each test runs an isolated EVM instance.
     // TEST_WORKERS=0 is clamped to 1 so a nonempty selection always runs.
     const cpu_count = std.Thread.getCpuCount() catch 4;
-    const max_workers = utils.parseWorkerCount(std.posix.getenv("TEST_WORKERS"), cpu_count);
+    const max_workers = utils.parseWorkerCount(env.get("TEST_WORKERS"), cpu_count);
 
     const total_tests = builtin.test_functions.len;
-    const start_time = std.time.nanoTimestamp();
+    const start_time = std.Io.Clock.awake.now(io).toNanoseconds();
 
     // Check if output is a TTY
-    const has_tty = stdout_file.isTty();
+    const has_tty = try stdout_file.isTty(io);
 
     // Only print header for pretty format
     if (output_format == .pretty) {
-        try std.fmt.format(stdout, "\n", .{});
-        try std.fmt.format(stdout, " {s}{s} RUN {s} {s}zig {s}{s}\n", .{
+        try stdout.print("\n", .{});
+        try stdout.print(" {s}{s} RUN {s} {s}zig {s}{s}\n", .{
             Color.bg_blue,
             Color.white,
             Color.reset,
@@ -64,20 +67,20 @@ pub fn main() !void {
             builtin.zig_version_string,
             Color.reset,
         });
-        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd = std.process.getCwd(&cwd_buf) catch ".";
-        try std.fmt.format(stdout, " {s}{s}{s}{s}\n\n", .{
+        var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const cwd = if (std.process.currentPath(io, &cwd_buf)) |len| cwd_buf[0..len] else |_| ".";
+        try stdout.print(" {s}{s}{s}{s}\n\n", .{
             Color.cyan,
             Icons.arrow,
             cwd,
             Color.reset,
         });
-        try stdout_file.writeAll(stdout_buffer.items);
+        try stdout_file.writeStreamingAll(io, stdout_buffer.written());
         stdout_buffer.clearRetainingCapacity();
     }
 
     // Collect test indices to run
-    var test_indices = std.ArrayListUnmanaged(usize){};
+    var test_indices: std.ArrayListUnmanaged(usize) = .empty;
     defer test_indices.deinit(allocator);
 
     for (builtin.test_functions, 0..) |t, i| {
@@ -93,7 +96,7 @@ pub fn main() !void {
     // A filter that selects nothing is a misnamed or empty target, not a pass.
     // TEST_ALLOW_EMPTY=1 opts out for callers that probe optional suites.
     if (test_filter) |filter| {
-        if (test_indices.items.len == 0 and std.posix.getenv("TEST_ALLOW_EMPTY") == null) {
+        if (test_indices.items.len == 0 and env.get("TEST_ALLOW_EMPTY") == null) {
             std.debug.print("error: TEST_FILTER \"{s}\" matched 0 of {d} tests\n", .{ filter, total_tests });
             return error.NoMatchingTests;
         }
@@ -109,7 +112,7 @@ pub fn main() !void {
                 max_workers,
                 Color.reset,
             });
-            try stdout_file.writeAll(stdout_buffer.items);
+            try stdout_file.writeStreamingAll(io, stdout_buffer.written());
             stdout_buffer.clearRetainingCapacity();
         }
 
@@ -127,7 +130,7 @@ pub fn main() !void {
 
             if (has_tty and output_format == .pretty) {
                 try utils.printProgress(stdout, i + 1, test_indices.items.len, suite_name);
-                try stdout_file.writeAll(stdout_buffer.items);
+                try stdout_file.writeStreamingAll(io, stdout_buffer.written());
                 stdout_buffer.clearRetainingCapacity();
             }
 
@@ -137,13 +140,13 @@ pub fn main() !void {
 
         if (has_tty and output_format == .pretty) {
             try utils.clearLine(stdout);
-            try stdout_file.writeAll(stdout_buffer.items);
+            try stdout_file.writeStreamingAll(io, stdout_buffer.written());
             stdout_buffer.clearRetainingCapacity();
         }
     }
 
     // Display results based on format
-    const end_time = std.time.nanoTimestamp();
+    const end_time = std.Io.Clock.awake.now(io).toNanoseconds();
     const total_duration = @as(u64, @intCast(end_time - start_time));
 
     switch (output_format) {
@@ -156,11 +159,11 @@ pub fn main() !void {
         .pretty => {
             try utils.displayResults(stdout, allocator, results.items);
             try utils.printSlowestTests(stdout, allocator, results.items, 10);
-            try printPrettySummary(stdout, results.items, total_duration, total_tests);
+            try printPrettySummary(io, stdout, results.items, total_duration, total_tests);
         },
     }
 
-    try stdout_file.writeAll(stdout_buffer.items);
+    try stdout_file.writeStreamingAll(io, stdout_buffer.written());
     stdout_buffer.clearRetainingCapacity();
 
     // Count results to determine exit code
@@ -176,7 +179,7 @@ pub fn main() !void {
     }
 }
 
-fn printPrettySummary(writer: anytype, results: []TestResult, duration_ns: u64, total_tests: usize) !void {
+fn printPrettySummary(io: std.Io, writer: anytype, results: []TestResult, duration_ns: u64, total_tests: usize) !void {
     var passed_count: u32 = 0;
     var failed_count: u32 = 0;
     var todo_count: u32 = 0;
@@ -307,7 +310,7 @@ fn printPrettySummary(writer: anytype, results: []TestResult, duration_ns: u64, 
         Color.bold,
         Color.reset,
     });
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = std.Io.Clock.real.now(io).toMilliseconds();
     const now_s = @divTrunc(now_ms, 1000);
     const hours: u32 = @intCast(@mod(@divTrunc(now_s, 3600), 24));
     const minutes: u32 = @intCast(@mod(@divTrunc(now_s, 60), 60));

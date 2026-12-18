@@ -29,25 +29,25 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
 }
 
 pub fn warn(comptime fmt: []const u8, args: anytype) void {
-    if (!is_wasm and @intFromEnum(current_log_level) >= @intFromEnum(LogLevel.warn)) {
+    if (!is_wasm and @backingInt(current_log_level) >= @backingInt(LogLevel.warn)) {
         std.log.warn(fmt, args);
     }
 }
 
 pub fn err(comptime fmt: []const u8, args: anytype) void {
-    if (!is_wasm and @intFromEnum(current_log_level) >= @intFromEnum(LogLevel.err)) {
+    if (!is_wasm and @backingInt(current_log_level) >= @backingInt(LogLevel.err)) {
         std.log.err(fmt, args);
     }
 }
 
 pub fn info(comptime fmt: []const u8, args: anytype) void {
-    if (!is_wasm and @intFromEnum(current_log_level) >= @intFromEnum(LogLevel.info)) {
+    if (!is_wasm and @backingInt(current_log_level) >= @backingInt(LogLevel.info)) {
         std.log.info(fmt, args);
     }
 }
 
 pub fn debug(comptime fmt: []const u8, args: anytype) void {
-    if (!is_wasm and @intFromEnum(current_log_level) >= @intFromEnum(LogLevel.debug)) {
+    if (!is_wasm and @backingInt(current_log_level) >= @backingInt(LogLevel.debug)) {
         std.log.debug(fmt, args);
     }
 }
@@ -57,10 +57,10 @@ test "logger setLogLevel and getLogLevel preserve ordered levels and restore cle
     const saved = getLogLevel();
     defer setLogLevel(saved);
 
-    try testing.expect(@intFromEnum(LogLevel.none) < @intFromEnum(LogLevel.err));
-    try testing.expect(@intFromEnum(LogLevel.err) < @intFromEnum(LogLevel.warn));
-    try testing.expect(@intFromEnum(LogLevel.warn) < @intFromEnum(LogLevel.info));
-    try testing.expect(@intFromEnum(LogLevel.info) < @intFromEnum(LogLevel.debug));
+    try testing.expect(@backingInt(LogLevel.none) < @backingInt(LogLevel.err));
+    try testing.expect(@backingInt(LogLevel.err) < @backingInt(LogLevel.warn));
+    try testing.expect(@backingInt(LogLevel.warn) < @backingInt(LogLevel.info));
+    try testing.expect(@backingInt(LogLevel.info) < @backingInt(LogLevel.debug));
 
     for ([_]LogLevel{ .none, .err, .warn, .info, .debug }) |lvl| {
         setLogLevel(lvl);

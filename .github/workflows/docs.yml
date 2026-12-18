@@ -43,7 +43,7 @@ jobs:
           bun-version: '1.4.2'
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -102,7 +102,7 @@ jobs:
           bun-version: '1.4.2'
       - uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - uses: actions/setup-node@v5
         with:
           node-version: 24

@@ -21,11 +21,14 @@ pub const TestTodo = error.TestTodo;
 // and are not core EVM execution tests. They're disabled by default but can be enabled
 // via the INCLUDE_ENGINE_TESTS environment variable for comprehensive testing.
 pub const Config = struct {
-    include_engine_tests: bool,
+    include_engine_tests: bool = false,
+    trace_on_failure: bool = true,
 
-    pub fn fromEnv() Config {
-        const include_engine = std.process.hasEnvVarConstant("INCLUDE_ENGINE_TESTS");
-        return .{ .include_engine_tests = include_engine };
+    pub fn fromEnv(environ: std.process.Environ) Config {
+        return .{
+            .include_engine_tests = environ.containsConstant("INCLUDE_ENGINE_TESTS"),
+            .trace_on_failure = !environ.containsConstant("SPEC_NO_TRACE_DIFF"),
+        };
     }
 };
 
@@ -410,7 +413,7 @@ fn replaceHostCode(host: *TestHost, address: Address, code: []const u8) !void {
 fn hostAccountExists(host: *TestHost, address: Address) bool {
     if ((host.balances.get(address) orelse 0) != 0) return true;
     if (host.getNonce(address) != 0) return true;
-    if ((host.code.get(address) orelse &[_]u8{}).len != 0) return true;
+    if ((host.code.get(address) orelse @as([]const u8, &.{})).len != 0) return true;
     var it = host.storage.keyIterator();
     while (it.next()) |key| {
         if (key.address.equals(address)) return true;
@@ -445,7 +448,7 @@ fn applyAuthorization(host: *TestHost, tx_chain_id: u256, auth: AuthorizationTup
     if (auth.nonce >= std.math.maxInt(u64)) return .skipped;
     const authority = auth.authority orelse return .skipped;
 
-    const authority_code = host.code.get(authority) orelse &[_]u8{};
+    const authority_code = host.code.get(authority) orelse @as([]const u8, &.{});
     if (authority_code.len != 0 and !isDelegationDesignator(authority_code)) return .skipped;
 
     const authority_nonce = host.getNonce(authority);
@@ -503,9 +506,20 @@ pub fn runJsonTestWithPath(allocator: std.mem.Allocator, test_case: std.json.Val
 }
 
 pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.json.Value, test_file_path: ?[]const u8, test_name: ?[]const u8) !void {
-    // Load configuration
-    const config = Config.fromEnv();
+    const is_test = @import("builtin").is_test;
+    const io = if (is_test) std.testing.io else std.Io.Threaded.global_single_threaded.io();
+    const config: Config = if (is_test) .fromEnv(std.testing.environ) else .{};
+    return runJsonTestWithConfig(allocator, io, config, test_case, test_file_path, test_name);
+}
 
+pub fn runJsonTestWithConfig(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    config: Config,
+    test_case: std.json.Value,
+    test_file_path: ?[]const u8,
+    test_name: ?[]const u8,
+) !void {
     // Check if this is an Engine API format test (blockchain_test_engine)
     const is_engine_test = blk: {
         // Check for engineNewPayloads field (primary indicator)
@@ -545,7 +559,7 @@ pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.j
     }
 
     // A fork-keyed `post` runs every fork it lists, each on a fresh host.
-    var forks: std.ArrayList(Hardfork) = .{};
+    var forks: std.ArrayList(Hardfork) = .empty;
     defer forks.deinit(allocator);
     if (try postForks(allocator, test_case, &forks)) {
         var skipped: usize = 0;
@@ -556,7 +570,7 @@ pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.j
                     continue;
                 }
                 std.debug.print("fork {s} failed: {s}\n", .{ hardforkToString(hf), @errorName(err) });
-                generateTraceDiffOnFailure(allocator, test_case, test_file_path, test_name) catch |trace_err| {
+                generateTraceDiffOnFailure(allocator, io, config, test_case, test_file_path) catch |trace_err| {
                     std.debug.print("Warning: Failed to generate trace diff for failed test: {}\n", .{trace_err});
                 };
                 return err;
@@ -570,7 +584,7 @@ pub fn runJsonTestWithPathAndName(allocator: std.mem.Allocator, test_case: std.j
     // No fork-keyed post section - use original logic
     runJsonTestImpl(allocator, test_case, null) catch |err| {
         if (err == error.SkipZigTest) return err;
-        generateTraceDiffOnFailure(allocator, test_case, test_file_path, test_name) catch |trace_err| {
+        generateTraceDiffOnFailure(allocator, io, config, test_case, test_file_path) catch |trace_err| {
             std.debug.print("Warning: Failed to generate trace diff for failed test: {}\n", .{trace_err});
         };
         return err;
@@ -587,7 +601,7 @@ fn matchesFixtureFork(fork: Hardfork, constraints: []const u8) !bool {
         const fork_end = std.mem.indexOfAny(u8, rest, "<>=") orelse rest.len;
         const label = std.mem.trim(u8, rest[0..fork_end], " \t");
         const bound = Hardfork.fromString(label) orelse return error.InvalidFixtureFork;
-        const order = std.math.order(@intFromEnum(fork), @intFromEnum(bound));
+        const order = std.math.order(@backingInt(fork), @backingInt(bound));
         const matches = if (std.mem.eql(u8, op, ">="))
             order != .lt
         else if (std.mem.eql(u8, op, "<="))
@@ -629,15 +643,15 @@ fn runStaticStateTest(
     gas: []const std.json.Value,
     value: []const std.json.Value,
 ) !void {
-    var fixture = try test_case.object.cloneWithAllocator(allocator);
-    defer fixture.deinit();
-    var tx = try test_case.object.get("transaction").?.object.cloneWithAllocator(allocator);
-    defer tx.deinit();
+    var fixture = try test_case.object.clone(allocator);
+    defer fixture.deinit(allocator);
+    var tx = try test_case.object.get("transaction").?.object.clone(allocator);
+    defer tx.deinit(allocator);
     var sender_hex: [42]u8 = undefined;
     if (!tx.contains("sender")) {
         if (tx.get("secretKey")) |key| {
             sender_hex = (try fixtureSenderFromSecretKey(key.string)).toHex();
-            try tx.put("sender", .{ .string = &sender_hex });
+            try tx.put(allocator, "sender", .{ .string = &sender_hex });
         }
     }
     var selected_expectation = std.json.Array.init(allocator);
@@ -823,13 +837,16 @@ test "reference trace parser preserves stack, return data and faults" {
     try std.testing.expectEqualStrings("execution reverted", entry.error_msg.?);
 }
 
-fn generateTraceDiffOnFailure(allocator: std.mem.Allocator, test_case: std.json.Value, opt_test_file_path: ?[]const u8, opt_test_name: ?[]const u8) !void {
-    _ = opt_test_name; // Currently unused parameter
-
-    // Avoid redundant traced re-runs and concurrent `trace_ref.jsonl` races
-    // when the optional Python reference runner is absent or explicitly disabled.
-    if (std.posix.getenv("SPEC_NO_TRACE_DIFF") != null) return;
-    std.fs.cwd().access("execution-specs/.venv/bin/ethereum-spec-evm", .{}) catch return;
+fn generateTraceDiffOnFailure(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    config: Config,
+    test_case: std.json.Value,
+    opt_test_file_path: ?[]const u8,
+) !void {
+    if (!config.trace_on_failure) return;
+    const reference_runner = "execution-specs/.venv/bin/ethereum-spec-evm";
+    std.Io.Dir.cwd().access(io, reference_runner, .{}) catch return;
 
     // Re-run with trace capture
     var tracer = trace.Tracer.init(allocator);
@@ -883,34 +900,18 @@ fn generateTraceDiffOnFailure(allocator: std.mem.Allocator, test_case: std.json.
         return;
     }
 
-    // Generate reference trace using Python ethereum-spec-evm
-    const ref_trace_path = "trace_ref.jsonl";
-    defer std.fs.cwd().deleteFile(ref_trace_path) catch |err| {
-        std.debug.print("Warning: failed to delete {s}: {}\n", .{ ref_trace_path, err });
-    };
-
-    const python_cmd = try std.fmt.allocPrint(
-        allocator,
-        "execution-specs/.venv/bin/ethereum-spec-evm statetest --json {s} 1>{s} 2>/dev/null",
-        .{ test_file_path.?, ref_trace_path },
-    );
-    defer allocator.free(python_cmd);
-
-    var child = std.process.Child.init(&.{ "sh", "-c", python_cmd }, allocator);
-    _ = child.spawnAndWait() catch {
+    const result = try std.process.run(allocator, io, .{
+        .argv = &.{ reference_runner, "statetest", "--json", test_file_path.? },
+        .stdout_limit = .limited(100 * 1024 * 1024),
+        .stderr_limit = .limited(1024 * 1024),
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    if (result.term != .exited or result.term.exited != 0) {
         std.debug.print("\n  Failed to generate reference trace (Python execution-specs error)\n", .{});
         return;
-    };
-
-    // Parse reference trace
-    const ref_trace_file = std.fs.cwd().openFile(ref_trace_path, .{}) catch {
-        std.debug.print("\n  Reference trace file not found\n", .{});
-        return;
-    };
-    defer ref_trace_file.close();
-
-    const ref_trace_content = try ref_trace_file.readToEndAlloc(allocator, 100 * 1024 * 1024);
-    defer allocator.free(ref_trace_content);
+    }
+    const ref_trace_content = result.stdout;
 
     // Parse JSONL format (one JSON object per line)
     var ref_tracer = trace.Tracer.init(allocator);
@@ -996,6 +997,7 @@ fn hardforkToString(hf: Hardfork) []const u8 {
         .PRAGUE => "Prague",
         .OSAKA => "Osaka",
         .AMSTERDAM => "Amsterdam",
+        .BOGOTA => "Bogota",
     };
 }
 
@@ -1240,7 +1242,7 @@ const HostSnapshot = struct {
     fn sameCode(a: *const std.AutoHashMap(Address, []const u8), b: *const std.AutoHashMap(Address, []const u8)) bool {
         var it = a.iterator();
         while (it.next()) |kv| {
-            if (!std.mem.eql(u8, b.get(kv.key_ptr.*) orelse &[_]u8{}, kv.value_ptr.*)) return false;
+            if (!std.mem.eql(u8, b.get(kv.key_ptr.*) orelse @as([]const u8, &.{}), kv.value_ptr.*)) return false;
         }
         return true;
     }
@@ -1251,7 +1253,7 @@ const HostSnapshot = struct {
 fn hostAccountNonEmpty(host: *TestHost, address: Address) bool {
     if ((host.balances.get(address) orelse 0) != 0) return true;
     if (host.getNonce(address) != 0) return true;
-    if ((host.code.get(address) orelse &[_]u8{}).len != 0) return true;
+    if ((host.code.get(address) orelse @as([]const u8, &.{})).len != 0) return true;
     var it = host.storage.iterator();
     while (it.next()) |kv| {
         if (kv.key_ptr.address.equals(address) and kv.value_ptr.* != 0) return true;
@@ -1293,7 +1295,7 @@ fn expectCode(allocator: std.mem.Allocator, host: *TestHost, address: Address, e
     const hex = expected_json.string;
     const expected: []u8 = if (hex.len <= 2) try allocator.alloc(u8, 0) else try primitives.Hex.hexToBytes(allocator, hex);
     defer allocator.free(expected);
-    const actual = host.code.get(address) orelse &[_]u8{};
+    const actual = host.code.get(address) orelse @as([]const u8, &.{});
     if (!std.mem.eql(u8, expected, actual)) {
         std.debug.print("CODE MISMATCH: addr={any} expected {x}, found {x}\n", .{ address.bytes, expected, actual });
         return error.CodeMismatch;
@@ -1376,7 +1378,7 @@ fn rlpItem(bytes: []const u8) !RlpItem {
 
 /// Splits a list payload into the raw encodings of its items.
 fn rlpListItems(allocator: std.mem.Allocator, payload: []const u8) ![]const []const u8 {
-    var items: std.ArrayList([]const u8) = .{};
+    var items: std.ArrayList([]const u8) = .empty;
     errdefer items.deinit(allocator);
     var rest = payload;
     while (rest.len > 0) {
@@ -1421,7 +1423,7 @@ fn rlpAppendUint(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: u
 fn hashRlpList(allocator: std.mem.Allocator, prefix: []const u8, items: []const []const u8) ![32]u8 {
     var payload_len: usize = 0;
     for (items) |item| payload_len += item.len;
-    var out: std.ArrayList(u8) = .{};
+    var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     try out.appendSlice(allocator, prefix);
     try rlpAppendHeader(&out, allocator, 0xc0, payload_len);
@@ -1433,27 +1435,27 @@ fn hashRlpList(allocator: std.mem.Allocator, prefix: []const u8, items: []const 
 
 /// keccak256(rlp(logs)), each log encoded as [address, [topics], data].
 fn logsHash(allocator: std.mem.Allocator, logs: []const evm_mod.Log) ![32]u8 {
-    var encoded: std.ArrayList([]const u8) = .{};
+    var encoded: std.ArrayList([]const u8) = .empty;
     defer {
         for (encoded.items) |item| allocator.free(item);
         encoded.deinit(allocator);
     }
     for (logs) |log| {
-        var topics: std.ArrayList(u8) = .{};
+        var topics: std.ArrayList(u8) = .empty;
         defer topics.deinit(allocator);
         for (log.topics) |topic| {
             var buf: [32]u8 = undefined;
             std.mem.writeInt(u256, &buf, topic, .big);
             try rlpAppendString(&topics, allocator, &buf);
         }
-        var fields: std.ArrayList(u8) = .{};
+        var fields: std.ArrayList(u8) = .empty;
         defer fields.deinit(allocator);
         try rlpAppendString(&fields, allocator, &log.address.bytes);
         try rlpAppendHeader(&fields, allocator, 0xc0, topics.items.len);
         try fields.appendSlice(allocator, topics.items);
         try rlpAppendString(&fields, allocator, log.data);
 
-        var item: std.ArrayList(u8) = .{};
+        var item: std.ArrayList(u8) = .empty;
         errdefer item.deinit(allocator);
         try rlpAppendHeader(&item, allocator, 0xc0, fields.items.len);
         try item.appendSlice(allocator, fields.items);
@@ -1537,7 +1539,7 @@ fn validateTxBytesEnvelope(
             const tx_chain_id = (v - 35) / 2;
             if (tx_chain_id != block_chain_id) return .invalid_chain_id;
             y_parity = (v - 35) % 2;
-            var chain_fields: std.ArrayList(u8) = .{};
+            var chain_fields: std.ArrayList(u8) = .empty;
             defer chain_fields.deinit(allocator);
             try rlpAppendUint(&chain_fields, allocator, tx_chain_id);
             const chain_id_len = chain_fields.items.len;
@@ -1654,7 +1656,7 @@ fn decodeRawTransaction(allocator: std.mem.Allocator, hf: Hardfork, raw: []const
             // EIP-155: sign [nonce, gasPrice, gas, to, value, data, chainId, 0, 0].
             y_parity = (v - 35) % 2;
             tx.chain_id = (v - 35) / 2;
-            var chain_fields: std.ArrayList(u8) = .{};
+            var chain_fields: std.ArrayList(u8) = .empty;
             defer chain_fields.deinit(allocator);
             try rlpAppendUint(&chain_fields, allocator, (v - 35) / 2);
             const chain_id_len = chain_fields.items.len;
@@ -2182,7 +2184,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
 
     // State tests and Engine payloads run as one segment of transactions.
     // Blockchain fixtures run block by block (below).
-    var transactions_list = std.ArrayList(std.json.Value){};
+    var transactions_list: std.ArrayList(std.json.Value) = .empty;
     defer transactions_list.deinit(allocator);
 
     if (has_transactions) {
@@ -2232,7 +2234,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
     // The first transaction the runner refused to include, and why.
     var rejection: ?TxRejection = null;
     // Logs of included transactions, for the post entry's `logs` hash.
-    var tx_logs: std.ArrayList(evm_mod.Log) = .{};
+    var tx_logs: std.ArrayList(evm_mod.Log) = .empty;
     defer tx_logs.deinit(allocator);
     // Base fee the transactions see: block header first, then env.
     var tx_base_fee: u256 = block_header_base_fee orelse if (block_ctx) |ctx| ctx.block_base_fee else 0;
@@ -2718,7 +2720,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             }
             // EIP-3607 (and EIP-7702 in Prague+): reject transactions from accounts with
             // non-empty code unless Prague+ and the code is a valid delegation designator.
-            const sender_code = test_host.code.get(sender) orelse &[_]u8{};
+            const sender_code = test_host.code.get(sender) orelse @as([]const u8, &.{});
             if (sender_code.len != 0 and !(evm_instance.hardfork.isAtLeast(.PRAGUE) and isDelegationDesignator(sender_code))) {
                 rejection = rejection orelse .sender_not_eoa;
                 continue;
@@ -2800,7 +2802,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             // Process authorization list for EIP-7702 (Prague+), following
             // EELS `set_delegation`. Authorities are warm for the transaction.
             var auth_refund_count: u64 = 0;
-            var warm_authorities: std.ArrayList(Address) = .{};
+            var warm_authorities: std.ArrayList(Address) = .empty;
             defer warm_authorities.deinit(allocator);
             if (tx.object.get("authorizationList")) |auth_list_json| {
                 if (auth_list_json == .array) {
@@ -3119,9 +3121,7 @@ fn checkExpectedAccounts(allocator: std.mem.Allocator, host: *TestHost, accounts
         if (expected.object.get("storage")) |storage| {
             try expectStorage(host, address, storage);
         } else if (opts.full_state) {
-            var none = std.json.ObjectMap.init(allocator);
-            defer none.deinit();
-            try expectStorage(host, address, .{ .object = none });
+            try expectStorage(host, address, .{ .object = .empty });
         }
     }
     // A complete snapshot: no other account may exist.
@@ -3154,7 +3154,7 @@ fn parseFixedHexBytes(comptime N: usize, allocator: std.mem.Allocator, value: st
 
     if (bytes.len > N) return primitives.Hex.HexError.InvalidLength;
 
-    var out: [N]u8 = [_]u8{0} ** N;
+    var out: [N]u8 = @as([N]u8, @splat(0));
     @memcpy(out[N - bytes.len ..], bytes);
     return out;
 }
@@ -3257,7 +3257,7 @@ fn parseHexData(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
 
     // Handle placeholders in :raw data
     if (std.mem.indexOf(u8, clean_data, "<") != null) {
-        var result = std.ArrayList(u8){};
+        var result: std.ArrayList(u8) = .empty;
         defer result.deinit(allocator);
 
         var hex_data = clean_data;
@@ -3594,7 +3594,7 @@ fn floorFixture(comptime post: []const u8) []const u8 {
     return "{" ++ fixture_env ++
         \\,"pre": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00", "code": "0x", "storage": {}}},
         \\"transaction": {"data": ["0x
-    ++ ("ff" ** 1000) ++
+    ++ (@as([2000]u8, @splat('f'))) ++
         \\"], "gasLimit": ["0x9088"], "gasPrice": "0x0a", "nonce": "0x00",
         \\  "sender": "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b", "to": "0x1000000000000000000000000000000000000000", "value": ["0x00"]},
         \\"post": {"Prague": [
@@ -3834,7 +3834,7 @@ test "set-code transactions need Prague and a destination" {
 
 /// Signs an EIP-155 (chain 1) legacy transaction from `key` and returns it as hex.
 fn signedLegacyTxHex(allocator: std.mem.Allocator, key: [32]u8, gas_limit: u64, to: ?Address, value: u256) ![]u8 {
-    var unsigned: std.ArrayList(u8) = .{};
+    var unsigned: std.ArrayList(u8) = .empty;
     defer unsigned.deinit(allocator);
     try rlpAppendUint(&unsigned, allocator, 0); // nonce
     try rlpAppendUint(&unsigned, allocator, 10); // gas price
@@ -3843,7 +3843,7 @@ fn signedLegacyTxHex(allocator: std.mem.Allocator, key: [32]u8, gas_limit: u64, 
     try rlpAppendUint(&unsigned, allocator, value);
     try rlpAppendString(&unsigned, allocator, &.{});
 
-    var signing: std.ArrayList(u8) = .{};
+    var signing: std.ArrayList(u8) = .empty;
     defer signing.deinit(allocator);
     try signing.appendSlice(allocator, unsigned.items);
     try rlpAppendUint(&signing, allocator, 1);
@@ -3852,13 +3852,13 @@ fn signedLegacyTxHex(allocator: std.mem.Allocator, key: [32]u8, gas_limit: u64, 
     const hash = try hashRlpList(allocator, &.{}, &.{signing.items});
     const signature = try primitives.crypto.Crypto.unaudited_signHash(hash, key);
 
-    var fields: std.ArrayList(u8) = .{};
+    var fields: std.ArrayList(u8) = .empty;
     defer fields.deinit(allocator);
     try fields.appendSlice(allocator, unsigned.items);
     try rlpAppendUint(&fields, allocator, 37 + @as(u256, signature.recoveryId()));
     try rlpAppendUint(&fields, allocator, signature.r);
     try rlpAppendUint(&fields, allocator, signature.s);
-    var tx: std.ArrayList(u8) = .{};
+    var tx: std.ArrayList(u8) = .empty;
     defer tx.deinit(allocator);
     try rlpAppendHeader(&tx, allocator, 0xc0, fields.items.len);
     try tx.appendSlice(allocator, fields.items);
@@ -4065,7 +4065,7 @@ test "multi-fork post runs every fork" {
 /// pays a withdrawal to 0xee..ee; block 2 runs the contract again and spends
 /// that withdrawal; block 3 is rejected and its withdrawal is dropped.
 fn multiBlockFixture(comptime block3: []const u8, comptime post: []const u8) []const u8 {
-    return 
+    return
     \\{"pre": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00", "code": "0x", "storage": {}},
     \\  "0xc0de000000000000000000000000000000000000": {"balance": "0x00", "nonce": "0x01", "code": "0x434355", "storage": {}}},
     \\"blocks": [
@@ -4082,10 +4082,10 @@ fn multiBlockFixture(comptime block3: []const u8, comptime post: []const u8) []c
     \\   "transactions": [{"data": "0x", "gasLimit": "0x5208", "gasPrice": "0x0a", "nonce": "0x00",
     \\     "sender": "0xdddddddddddddddddddddddddddddddddddddddd", "to": "0x1000000000000000000000000000000000000000", "value": "0x00"}],
     \\   "withdrawals": [{"index": "0x01", "validatorIndex": "0x00", "address": "0xffffffffffffffffffffffffffffffffffffff00", "amount": "0x05"}]
-++ block3 ++
-    \\}],
-    \\"postState": {
-++ post ++ "}}";
+    ++ block3 ++
+        \\}],
+        \\"postState": {
+    ++ post ++ "}}";
 }
 
 test "multi-block fixtures run each block in its own context with its own withdrawals" {
@@ -4120,7 +4120,7 @@ test "multi-block fixtures run each block in its own context with its own withdr
 /// A Shanghai chain whose only block raises its gas limit far beyond the
 /// 1/1024 bound, so header validation fails with INVALID_GASLIMIT.
 fn badGasLimitFixture(comptime expect: []const u8) []const u8 {
-    return 
+    return
     \\{"network": "Shanghai",
     \\"genesisBlockHeader": {"number": "0x00", "timestamp": "0x00", "gasLimit": "0x01000000", "gasUsed": "0x00", "baseFeePerGas": "0x07",
     \\  "difficulty": "0x00", "nonce": "0x0000000000000000", "uncleHash": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347"},
@@ -4130,9 +4130,9 @@ fn badGasLimitFixture(comptime expect: []const u8) []const u8 {
     \\    "withdrawalsRoot": "0x0000000000000000000000000000000000000000000000000000000000000000"},
     \\  "withdrawals": [{"index": "0x00", "validatorIndex": "0x00", "address": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "amount": "0x01"}],
     \\  "expectException": "
-++ expect ++
-    \\"}],
-    \\"postState": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00"}}}
+    ++ expect ++
+        \\"}],
+        \\"postState": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00"}}}
     ;
 }
 

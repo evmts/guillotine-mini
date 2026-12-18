@@ -75,6 +75,6 @@ test "js_callbacks: native no-op defaults" {
     var out_len: usize = 0;
     var out_ptr: [*]u8 = undefined;
     var gas_used: u64 = 0;
-    const dummy = [_]u8{0} ** 20;
+    const dummy = @as([20]u8, @splat(0));
     try std.testing.expect(!tryCallJsPrecompileHandler(&dummy, &dummy, 0, 0, &out_len, &out_ptr, &gas_used));
 }

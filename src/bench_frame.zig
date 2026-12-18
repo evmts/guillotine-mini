@@ -7,8 +7,8 @@ const EvmType = evm_mod.Evm(.{});
 const FrameType = evm_mod.Frame(.{});
 const Address = primitives.Address.Address;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+pub fn main(init: std.process.Init) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -20,13 +20,18 @@ pub fn main() !void {
     try evm.init(allocator, null, .CANCUN, null, origin, 0, .none);
     defer evm.deinit();
 
-    const sample_code = [_]u8{ 0x60, 0x01, 0x60, 0x02, 0x01, 0x5b, 0x00 } ** 64;
+    const sample_code = sample_program: {
+        const pattern = [_]u8{ 0x60, 0x01, 0x60, 0x02, 0x01, 0x5b, 0x00 };
+        var code: [pattern.len * 64]u8 = undefined;
+        for (0..64) |i| @memcpy(code[i * pattern.len ..][0..pattern.len], &pattern);
+        break :sample_program code;
+    };
 
     // 1. Frame init/deinit
     suite.section("Frame Lifecycle");
     {
         const iters: usize = 20_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var sink: usize = 0;
         for (0..iters) |_| {
             var frame = try FrameType.init(allocator, &sample_code, 10_000_000, origin, origin, 0, &.{}, @ptrCast(&evm), .CANCUN, false);
@@ -44,7 +49,7 @@ pub fn main() !void {
     suite.section("Stack Operations");
     {
         const iters: usize = 5_000_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var acc: u256 = 0;
         for (0..iters) |i| {
             try frame.pushStack(@intCast(i));
@@ -61,7 +66,7 @@ pub fn main() !void {
     {
         const iters: usize = 10_000_000;
         frame.gas_remaining = 1_000_000_000_000;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         for (0..iters) |_| {
             try frame.consumeGas(3);
         }
@@ -74,7 +79,7 @@ pub fn main() !void {
     {
         const iters: usize = 5_000_000;
         frame.memory_size = 4096;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         var acc: u64 = 0;
         for (0..iters) |i| {
             const target: u64 = if ((i & 3) == 0) 8192 else 2048;
@@ -90,7 +95,7 @@ pub fn main() !void {
         // Write 4KB repeatedly
         const write_iters: usize = 2_000;
         const block_size: u32 = 4096;
-        var timer = try std.time.Timer.start();
+        const timer = bench.Timer.start();
         for (0..write_iters) |iter| {
             const val: u8 = @truncate(iter);
             var off: u32 = 0;
@@ -113,5 +118,5 @@ pub fn main() !void {
         try suite.record(bench.make_result("readMemory 4KB byte-by-byte", read_iters, timer.read()));
     }
 
-    try suite.finish();
+    try suite.finish(init.io, init.environ_map);
 }

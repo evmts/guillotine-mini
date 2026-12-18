@@ -22,7 +22,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Zig 0.15.x cannot link against newer macOS SDKs.
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -34,12 +33,12 @@ jobs:
         run: |
           set -euo pipefail
           pin=$(jq -r .voltaire.revision native-dependencies.json)
-          grep -Fq "evmts/voltaire/archive/${pin}.tar.gz" build.zig.zon
+          grep -Fq "git+https://github.com/evmts/voltaire#${pin}\"" build.zig.zon
       - &install_zig
-        name: Install Zig 0.15.2
+        name: Install Zig 0.17.1
         uses: xyzzylabs/setup-zig@c0fdcf100ed8a4e5619d2bf55fae0bf0dab9ba0a # v1
         with:
-          version: 0.15.2
+          version: 0.17.1
       - name: Check Zig build formatting
         run: zig fmt --check build.zig build.zig.zon
       - &install_rust
@@ -87,7 +86,7 @@ jobs:
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           mkdir -p "$tmp/pkg/guillotine-mini"
-          tar --exclude=.git --exclude=.jj --exclude=.zig-cache --exclude=zig-out --exclude=node_modules --exclude=docs/node_modules --exclude=execution-specs --exclude=ethereum-tests --exclude=execution-spec-tests -cf - . | tar -xf - -C "$tmp/pkg/guillotine-mini"
+          tar --exclude=.git --exclude=.jj --exclude=.zig-cache --exclude=zig-pkg --exclude=zig-out --exclude=node_modules --exclude=docs/node_modules --exclude=execution-specs --exclude=ethereum-tests --exclude=execution-spec-tests -cf - . | tar -xf - -C "$tmp/pkg/guillotine-mini"
           tar -czf "$tmp/guillotine-mini.tar.gz" -C "$tmp/pkg" guillotine-mini
           mkdir -p "$tmp/consumer"
           cd "$tmp/consumer"

@@ -1301,7 +1301,7 @@ test "Frame.execute: loop_quota enforces exact step limit" {
     const FrameT = @import("../frame.zig").Frame(cfg_tight);
 
     // Ten JUMPDESTs: exactly ten steps, then pc reaches end of code.
-    const code = [_]u8{0x5b} ** 10;
+    const code = @as([10]u8, @splat(0x5b));
 
     var evm_q = try createConfiguredEvm(EvmQ, allocator);
     defer {

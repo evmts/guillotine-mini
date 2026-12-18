@@ -16,7 +16,7 @@ pub const Bytecode = struct {
     allocator: std.mem.Allocator,
 
     /// Inline bitset for contracts <= 128 bytes (zero heap allocations)
-    inline_bits: [INLINE_WORDS]u64 = .{0} ** INLINE_WORDS,
+    inline_bits: [INLINE_WORDS]u64 = @as([INLINE_WORDS]u64, @splat(0)),
 
     /// Heap-allocated bitset for contracts > 128 bytes (1 bit per code byte)
     heap_bits: ?[]u64 = null,
@@ -113,7 +113,7 @@ pub const Bytecode = struct {
                 20 => std.mem.readInt(u160, self.code[start..][0..20], .big),
                 32 => u256_math.readBe(self.code[start..][0..32]),
                 else => blk: {
-                    var buf: [32]u8 = [_]u8{0} ** 32;
+                    var buf: [32]u8 = @as([32]u8, @splat(0));
                     @memcpy(buf[32 - n .. 32], self.code[start .. start + n]);
                     break :blk u256_math.readBe(&buf);
                 },
@@ -121,7 +121,7 @@ pub const Bytecode = struct {
         }
 
         // Truncated PUSH at end of bytecode: right-pad missing trailing bytes with zeros
-        var buf: [32]u8 = [_]u8{0} ** 32;
+        var buf: [32]u8 = @as([32]u8, @splat(0));
         const avail = self.code.len - start;
         if (avail > 0) {
             const copy_len = @min(avail, n);
@@ -289,7 +289,7 @@ fn runJumpdestWorker(first_seed: u64, failure: *?anyerror) void {
 }
 
 test "parallel jumpdest analysis survives allocation failures and arbitrary PUSH data" {
-    var failures = [_]?anyerror{null} ** 4;
+    var failures = @as([4]?anyerror, @splat(null));
     var threads: [failures.len]std.Thread = undefined;
     var started: usize = 0;
     {

@@ -1,4 +1,4 @@
-//! Cross-architecture hardware PMU and OS resource counter collector for guillotine-mini (Zig 0.15.2).
+//! Cross-architecture hardware PMU and OS resource counter collector for guillotine-mini (Zig 0.17.1).
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -77,19 +77,21 @@ const RusageSnapshot = struct {
 };
 
 fn readRusage() RusageSnapshot {
-    if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
-        if (comptime @hasDecl(std.posix, "getrusage")) {
-            const ru = std.posix.getrusage(std.posix.rusage.SELF);
-            return .{
-                .minflt = @intCast(ru.minflt),
-                .majflt = @intCast(ru.majflt),
-                .nvcsw = @intCast(ru.nvcsw),
-                .nivcsw = @intCast(ru.nivcsw),
-                .available = true,
-            };
-        }
-    }
-    return .{};
+    if (comptime builtin.os.tag != .linux and builtin.os.tag != .macos) return .{};
+    var ru: std.c.rusage = undefined;
+    if (comptime builtin.link_libc) {
+        if (std.c.getrusage(std.c.rusage.SELF, &ru) != 0) return .{};
+    } else if (comptime builtin.os.tag == .linux) {
+        const linux = std.os.linux;
+        if (linux.errno(linux.getrusage(linux.rusage.SELF, &ru)) != .SUCCESS) return .{};
+    } else return .{};
+    return .{
+        .minflt = @intCast(ru.minflt),
+        .majflt = @intCast(ru.majflt),
+        .nvcsw = @intCast(ru.nvcsw),
+        .nivcsw = @intCast(ru.nivcsw),
+        .available = true,
+    };
 }
 
 fn diffPos(after: i64, before: i64) u64 {
@@ -137,7 +139,7 @@ const linux_events = [_]EventSpec{
 
 pub const Collector = struct {
     backend: Backend,
-    fds: [linux_events.len]i32 = [_]i32{-1} ** linux_events.len,
+    fds: [linux_events.len]i32 = @as([linux_events.len]i32, @splat(-1)),
     status_note: []const u8,
     start_ticks: u64 = 0,
     start_rusage: RusageSnapshot = .{},
@@ -210,7 +212,7 @@ pub const Collector = struct {
             .involuntary_csw = diffPos(end_rusage.nivcsw, self.start_rusage.nivcsw),
         };
         if (comptime builtin.os.tag == .linux) {
-            var vals: [linux_events.len]?u64 = [_]?u64{null} ** linux_events.len;
+            var vals: [linux_events.len]?u64 = @as([linux_events.len]?u64, @splat(null));
             for (self.fds, 0..) |fd, i| {
                 if (fd >= 0) {
                     var count: u64 = 0;

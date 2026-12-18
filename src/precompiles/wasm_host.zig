@@ -13,7 +13,7 @@ extern "precompiles" fn copy_output(address: u32, dest: [*]u8, len: usize) void;
 pub fn execute(allocator: std.mem.Allocator, address: primitives.Address, input: []const u8, gas: u64, fork: primitives.Hardfork) builtins.PrecompileError!builtins.PrecompileResult {
     var used: u64 = 0;
     const id: u32 = @intCast(address.toU256()); // EVM checked isPrecompile first.
-    const len = run(id, @intFromEnum(fork), input.ptr, input.len, gas, &used);
+    const len = run(id, @backingInt(fork), input.ptr, input.len, gas, &used);
     if (len < 0) return abi.decode(len);
     if (used > gas) return error.OutOfGas;
     const output = try allocator.alloc(u8, @intCast(len));
