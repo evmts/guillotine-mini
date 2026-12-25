@@ -14,11 +14,15 @@ This directory contains two Cloudflare Workers:
 ## Supported Edge EVM JSON-RPC Methods
 
 - `eth_call` — stateless or forked execution with decoded Solidity revert errors
-- `eth_estimateGas` — execution gas + calldata intrinsic gas estimation
+- `eth_estimateGas` — lowest gas limit that succeeds (within 1.5%), including calldata,
+  access list and EIP-7623 floor costs
 - `eth_createAccessList` — EIP-2930 access list generation
-- `debug_traceCall` — EIP-3155 `structLogs`, Geth `callTracer`, and `flamegraph`
+- `debug_traceCall` — EIP-3155 `structLogs`, Geth `callTracer`, and `flamegraph`. Other
+  tracers return `-32602`
 - `eth_chainId` & `web3_clientVersion`
 - `GET /health` — runtime status and supported method list
+
+Contract creation (a call without `to`) is not supported and returns `-32602`.
 
 ## Build WASM & Run Locally
 

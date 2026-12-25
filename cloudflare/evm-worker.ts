@@ -9,8 +9,11 @@
 
 import {
   SDK_VERSION,
+  createCachedStateProvider,
   createEvm,
+  createJsonRpcProvider,
   hexToBytes,
+  type AccessListEntry,
   type CallOptions,
   type HardforkName,
   type Hex,
@@ -19,6 +22,7 @@ import {
   type StateProvider,
   type WasmSource,
 } from "../ts/index.ts";
+import { compileWasmModule } from "../ts/precompiles.ts";
 
 export interface EvmWorkerEnv {
   readonly EVM_WASM?: WebAssembly.Module;
@@ -46,6 +50,7 @@ interface RpcCallObject {
   readonly data?: Hex;
   readonly input?: Hex;
   readonly bytecode?: Hex;
+  readonly accessList?: ReadonlyArray<AccessListEntry>;
 }
 
 interface DebugTraceConfig {
@@ -91,14 +96,35 @@ function toHexQuantity(value: bigint): Hex {
   return `0x${value.toString(16)}` as Hex;
 }
 
-function intrinsicGas(dataHex: Hex | undefined): bigint {
-  let gas = 21_000n;
-  if (!dataHex || dataHex === "0x") return gas;
-  const bytes = hexToBytes(dataHex);
-  for (let i = 0; i < bytes.length; i++) {
-    gas += bytes[i] === 0 ? 4n : 16n;
+/** Forks whose transactions pay at least the EIP-7623 calldata floor. */
+const CALLDATA_FLOOR_FORKS: ReadonlySet<string> = new Set(["prague", "osaka", "amsterdam"]);
+
+/** Transaction gas for `executionGas`: intrinsic cost plus execution, at least the calldata floor. */
+function transactionGas(callObj: RpcCallObject, hardfork: string, executionGas: bigint): bigint {
+  let tokens = 0n;
+  for (const byte of hexToBytes(callObj.data ?? callObj.input ?? "0x")) tokens += byte === 0 ? 1n : 4n;
+  let gas = 21_000n + 4n * tokens + executionGas;
+  for (const entry of callObj.accessList ?? []) gas += 2_400n + 1_900n * BigInt(entry.storageKeys?.length ?? 0);
+  const floor = 21_000n + 10n * tokens;
+  return CALLDATA_FLOOR_FORKS.has(hardfork.toLowerCase()) && floor > gas ? floor : gas;
+}
+
+/**
+ * Execution gas limit at which the call succeeds. `used` can be too low: EIP-150 withholds
+ * 1/64 of the gas from each nested call, so a proxy needs more than it spends. Bisect as
+ * Geth does, to within 1.5%.
+ */
+async function searchExecutionGas(used: bigint, cap: bigint, succeedsAt: (gas: bigint) => Promise<boolean>): Promise<bigint> {
+  if (used === 0n || (await succeedsAt(used))) return used;
+  let lo = used;
+  let hi = cap;
+  while (lo + 1n < hi && (hi - lo) * 1_000n >= hi * 15n) {
+    const half = lo + (hi - lo) / 2n;
+    const mid = half > lo * 2n ? lo * 2n : half;
+    if (await succeedsAt(mid)) hi = mid;
+    else lo = mid;
   }
-  return gas;
+  return hi;
 }
 
 function collectPrecompileBindings(env: EvmWorkerEnv): WebAssembly.Module[] {
@@ -121,6 +147,7 @@ function buildCallOptions(callObj: RpcCallObject, blockTag: RpcBlockTag): CallOp
     value: parseHexQuantity(callObj.value, 0n),
     data,
     bytecode: callObj.bytecode,
+    accessList: callObj.accessList ?? undefined,
     blockTag,
   };
 }
@@ -172,15 +199,24 @@ async function handleSingleRpc(
   const precompiles = overrides?.precompiles ?? collectPrecompileBindings(env);
   const hardfork = (env.HARDFORK ?? "osaka") as HardforkName;
 
-  const evm = await createEvm({
-    wasm: wasmSource,
+  // The EVM would run a creation as a call to the default target and report plausible nonsense.
+  const calldata = callObj.data ?? callObj.input ?? "0x";
+  if (SUPPORTED_METHODS.some((name) => name === req.method) && !callObj.to && !callObj.bytecode && calldata !== "0x") {
+    return rpcErr(id, -32602, "Contract creation is not supported: `to` is required");
+  }
+
+  const upstream = overrides?.stateProvider ?? (rpcUrl ? createJsonRpcProvider(rpcUrl) : undefined);
+  const evmOptions = {
+    wasm: await compileWasmModule(wasmSource),
     hardfork,
     precompiles,
-    rpcUrl: overrides?.stateProvider ? undefined : rpcUrl,
-    stateProvider: overrides?.stateProvider,
+    // One cache per request: gas probes run on fresh EVMs without repeating upstream reads.
+    stateProvider: upstream && createCachedStateProvider(upstream),
+    cacheRpc: false,
     blockTag,
     blockContext: { chainId: BigInt(env.CHAIN_ID ?? "1") },
-  });
+  };
+  const evm = await createEvm(evmOptions);
 
   try {
     const callOpts = buildCallOptions(callObj, blockTag);
@@ -202,16 +238,23 @@ async function handleSingleRpc(
         const reason = decoded?.reason ? `execution reverted: ${decoded.reason}` : "execution reverted";
         return rpcErr(id, 3, reason, res.outputHex);
       }
-      const total = intrinsicGas(callObj.data ?? callObj.input) + res.gasUsed;
-      return rpcOk(id, toHexQuantity(total));
+      const executionGas = await searchExecutionGas(res.gasUsed, res.gasUsed + res.gasRemaining, async (gas) => {
+        // The first run changed its own EVM's state, so probe on a fresh one.
+        const probe = await createEvm(evmOptions);
+        try {
+          return (await probe.call({ ...callOpts, gas })).success;
+        } finally {
+          probe.dispose();
+        }
+      });
+      return rpcOk(id, toHexQuantity(transactionGas(callObj, hardfork, executionGas)));
     }
 
     if (req.method === "eth_createAccessList") {
       const { result, accessList } = await evm.createAccessList(callOpts);
-      const total = intrinsicGas(callObj.data ?? callObj.input) + result.gasUsed;
       return rpcOk(id, {
         accessList,
-        gasUsed: toHexQuantity(total),
+        gasUsed: toHexQuantity(transactionGas(callObj, hardfork, result.gasUsed)),
         ...(result.success ? {} : { error: "execution reverted" }),
       });
     }
@@ -229,6 +272,7 @@ async function handleSingleRpc(
         const fg = await evm.flamegraphSvg(callOpts);
         return rpcOk(id, { svg: fg.svg, folded: fg.folded, gasUsed: toHexQuantity(fg.result.gasUsed) });
       }
+      if (cfg.tracer) return rpcErr(id, -32602, `Unsupported tracer: ${cfg.tracer}`);
       const traced = await evm.trace(callOpts, {
         enableMemory: cfg.enableMemory,
         disableStack: cfg.disableStack,
@@ -249,6 +293,23 @@ async function handleSingleRpc(
     return rpcErr(id, -32000, message);
   } finally {
     evm.dispose();
+  }
+}
+
+/** Answer one request or batch entry. A malformed or failing entry never fails its siblings. */
+async function handleRpcEntry(
+  entry: unknown,
+  env: EvmWorkerEnv,
+  rpcUrl: string | undefined,
+  overrides?: WorkerDispatchOverrides,
+): Promise<Record<string, unknown>> {
+  const req = (typeof entry === "object" && entry !== null ? entry : {}) as Partial<JsonRpcRequest>;
+  const id = typeof req.id === "string" || typeof req.id === "number" ? req.id : null;
+  if (typeof req.method !== "string") return rpcErr(id, -32600, "Invalid Request");
+  try {
+    return await handleSingleRpc(req as JsonRpcRequest, env, rpcUrl, overrides);
+  } catch (err) {
+    return rpcErr(id, -32000, err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -294,14 +355,13 @@ export async function handleEvmWorkerRequest(
   const customRpc = env.ALLOW_CUSTOM_RPC === "true" ? request.headers.get("x-rpc-url") ?? undefined : undefined;
   const rpcUrl = customRpc ?? env.UPSTREAM_RPC_URL;
 
-  if (Array.isArray(body)) {
-    const responses = await Promise.all(
-      body.map((item) => handleSingleRpc(item as JsonRpcRequest, env, rpcUrl, overrides)),
-    );
+  if (Array.isArray(body) && body.length > 0) {
+    const responses = await Promise.all(body.map((entry) => handleRpcEntry(entry, env, rpcUrl, overrides)));
     return new Response(JSON.stringify(responses), { status: 200, headers: CORS_HEADERS });
   }
 
-  const response = await handleSingleRpc(body as JsonRpcRequest, env, rpcUrl, overrides);
+  // An empty batch is one invalid request, not an empty list of answers (JSON-RPC 2.0).
+  const response = await handleRpcEntry(body, env, rpcUrl, overrides);
   return new Response(JSON.stringify(response), { status: 200, headers: CORS_HEADERS });
 }
 

@@ -67,6 +67,14 @@ export class GuillotineEvm {
   private disposed = false;
   private provider: StateProvider | null;
   private defaultBlockTag: RpcBlockTag;
+  private origin: BytesInput | undefined;
+  private gasPrice: bigint | number = 0n;
+  private accessList: ReadonlyArray<AccessListEntry> = [];
+  private blobHashes: ReadonlyArray<BytesInput> = [];
+  /** Setter values the previous call replaced with its own options. */
+  private readonly overridden = { origin: false, gasPrice: false, accessList: false, blobHashes: false };
+  /** Settles when the last queued execution finishes; null while idle. Never rejects. */
+  private busy: Promise<void> | null = null;
   private blockCtx: BlockContextOptions = {
     chainId: 1n, blockNumber: 1n, timestamp: 1_720_000_000n, difficulty: 0n,
     prevRandao: 0n, coinbase: ZERO_ADDRESS, gasLimit: 30_000_000n, baseFee: 0n, blobBaseFee: 0n,
@@ -115,18 +123,27 @@ export class GuillotineEvm {
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(address), (a) => assertOk(this.bridge.exports.evm_set_nonce(h, a, BigInt(nonce)), "evm_set_nonce"));
   }
+  /** Default ORIGIN for every call. `CallOptions.origin` overrides it for one call. */
   setOrigin(origin: BytesInput): void {
+    this.applyOrigin(origin);
+    this.origin = origin;
+  }
+  private applyOrigin(origin: BytesInput): void {
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(origin), (p) => assertOk(this.bridge.exports.evm_set_origin(h, p), "evm_set_origin"));
   }
+  /** Default GASPRICE for every call. `CallOptions.gasPrice` overrides it for one call. */
   setGasPrice(gasPrice: bigint | number): void {
+    this.applyGasPrice(gasPrice);
+    this.gasPrice = gasPrice;
+  }
+  private applyGasPrice(gasPrice: bigint | number): void {
     const h = this.assertLive();
     this.bridge.withBytes(toWordBytes(gasPrice), (p) => assertOk(this.bridge.exports.evm_set_gas_price(h, p), "evm_set_gas_price"));
   }
   setBlockContext(ctx: Partial<BlockContextOptions>): void {
     const h = this.assertLive();
-    this.blockCtx = { ...this.blockCtx, ...ctx };
-    const b = this.blockCtx;
+    const b = { ...this.blockCtx, ...ctx };
     const buf = new Uint8Array(180);
     buf.set(toWordBytes(b.chainId), 0); buf.set(toWordBytes(b.difficulty), 32);
     buf.set(toWordBytes(b.prevRandao), 64); buf.set(toWordBytes(b.baseFee), 96);
@@ -135,8 +152,15 @@ export class GuillotineEvm {
       this.bridge.exports.evm_set_blockchain_context(h, p, BigInt(b.blockNumber), BigInt(b.timestamp), p + 32, p + 64, p + 160, BigInt(b.gasLimit), p + 96, p + 128),
       "evm_set_blockchain_context",
     ));
+    // Keep the merged context only once the EVM accepted it, so a bad field cannot stick.
+    this.blockCtx = b;
   }
+  /** Default access list for every call. `CallOptions.accessList` overrides it for one call. */
   setAccessList(entries: ReadonlyArray<AccessListEntry>): void {
+    this.applyAccessList(entries);
+    this.accessList = [...entries];
+  }
+  private applyAccessList(entries: ReadonlyArray<AccessListEntry>): void {
     const h = this.assertLive();
     const api = this.bridge.exports;
     if (entries.length === 0) { api.evm_set_access_list_addresses(h, 0, 0); api.evm_set_access_list_storage_keys(h, 0, 0, 0); return; }
@@ -155,7 +179,12 @@ export class GuillotineEvm {
     this.bridge.withBytes(kAddrs, (ap) => this.bridge.withBytes(kSlots, (sp) =>
       assertOk(api.evm_set_access_list_storage_keys(h, ap, sp, pairs.length), "evm_set_access_list_storage_keys")));
   }
+  /** Default blob hashes for every call. `CallOptions.blobHashes` overrides them for one call. */
   setBlobHashes(hashes: ReadonlyArray<BytesInput>): void {
+    this.applyBlobHashes(hashes);
+    this.blobHashes = [...hashes];
+  }
+  private applyBlobHashes(hashes: ReadonlyArray<BytesInput>): void {
     const h = this.assertLive();
     if (hashes.length === 0) { this.bridge.exports.evm_set_blob_hashes(h, 0, 0); return; }
     const packed = new Uint8Array(hashes.length * 32);
@@ -163,13 +192,31 @@ export class GuillotineEvm {
     this.bridge.withBytes(packed, (p) => assertOk(this.bridge.exports.evm_set_blob_hashes(h, p, hashes.length), "evm_set_blob_hashes"));
   }
 
+  /** Apply this call's options and restore the setter values the previous call overrode. */
+  private applyCallEnvironment(params: CallOptions): void {
+    const o = this.overridden;
+    if (params.origin !== undefined || o.origin) {
+      this.applyOrigin(params.origin ?? this.origin ?? params.caller ?? ZERO_ADDRESS);
+      // The EVM cannot return to "origin is the caller", so without a setter value keep following it.
+      o.origin = params.origin !== undefined || this.origin === undefined;
+    }
+    if (params.gasPrice !== undefined || o.gasPrice) {
+      this.applyGasPrice(params.gasPrice ?? this.gasPrice);
+      o.gasPrice = params.gasPrice !== undefined;
+    }
+    if (params.accessList !== undefined || o.accessList) {
+      this.applyAccessList(params.accessList ?? this.accessList);
+      o.accessList = params.accessList !== undefined;
+    }
+    if (params.blobHashes !== undefined || o.blobHashes) {
+      this.applyBlobHashes(params.blobHashes ?? this.blobHashes);
+      o.blobHashes = params.blobHashes !== undefined;
+    }
+  }
   private configureCall(params: CallOptions): void {
     const h = this.assertLive();
     const api = this.bridge.exports;
-    if (params.origin !== undefined) this.setOrigin(params.origin);
-    if (params.gasPrice !== undefined) this.setGasPrice(params.gasPrice);
-    if (params.accessList !== undefined) this.setAccessList(params.accessList);
-    if (params.blobHashes !== undefined) this.setBlobHashes(params.blobHashes);
+    this.applyCallEnvironment(params);
     if (params.bytecode !== undefined) this.bridge.withBytes(toBytes(params.bytecode), (p, n) => assertOk(api.evm_set_bytecode(h, p, n), "evm_set_bytecode"));
     else api.evm_set_bytecode(h, 0, 0);
     const fixed = new Uint8Array(72);
@@ -195,68 +242,112 @@ export class GuillotineEvm {
     this.bridge.exports.evm_execute(h);
     return this.readResult();
   }
-  async call(params: CallOptions): Promise<CallResult> {
-    if (!this.provider) return this.callSync(params);
+  /**
+   * Run executions one at a time, in call order. A handle holds one transaction, and starting
+   * another cancels it, so overlapping calls would answer and read each other's execution.
+   * An idle instance starts `run` synchronously.
+   */
+  private exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const task = this.busy ? this.busy.then(run) : run();
+    const release = (): void => { if (this.busy === settled) this.busy = null; };
+    const settled: Promise<void> = task.then(release, release);
+    this.busy = settled;
+    return task;
+  }
+  /** Execute with an observer enabled and read it before another execution replaces it. */
+  private observe<T>(
+    params: CallOptions, enable: (h: number) => void, read: (h: number, result: CallResult) => T, disable?: (h: number) => void,
+  ): Promise<T> {
+    return this.exclusive(async () => {
+      const h = this.assertLive();
+      enable(h);
+      try {
+        // Without a provider there is nothing to await: read in the same turn as the execution.
+        return read(h, this.provider ? await this.callFork(params, this.provider) : this.callSync(params));
+      } finally { disable?.(h); }
+    });
+  }
+  call(params: CallOptions): Promise<CallResult> {
+    return this.exclusive(async () => this.provider ? this.callFork(params, this.provider) : this.callSync(params));
+  }
+  private async callFork(params: CallOptions, provider: StateProvider): Promise<CallResult> {
     const h = this.assertLive();
     const rawTag = params.blockTag ?? this.defaultBlockTag;
     const blockTag = normalizeBlockTag(rawTag);
-    if (this.provider.getBlockByNumber) {
-      const hdr = await this.provider.getBlockByNumber(blockTag);
+    if (provider.getBlockByNumber) {
+      const hdr = await provider.getBlockByNumber(blockTag);
       if (hdr) this.setBlockContext({ blockNumber: hdr.number, timestamp: hdr.timestamp, gasLimit: hdr.gasLimit, baseFee: hdr.baseFeePerGas, coinbase: hdr.coinbase, prevRandao: hdr.prevRandao });
     }
     this.configureCall(params);
-    const outcome = await driveAsyncExecution(this.bridge, h, this.provider, { blockTag: rawTag });
+    const outcome = await driveAsyncExecution(this.bridge, h, provider, { blockTag: rawTag });
     return this.readResult(outcome.stateChangesJson);
   }
-  async trace(params: CallOptions, opts: TraceOptions = {}): Promise<Eip3155TraceResult> {
-    const h = this.assertLive();
+  trace(params: CallOptions, opts: TraceOptions = {}): Promise<Eip3155TraceResult> {
     const api = this.bridge.exports;
-    api.evm_enable_tracing(h, opts.enableMemory ? 1 : 0, opts.disableStack ? 1 : 0, opts.disableStorage ? 1 : 0, opts.enableReturnData ? 1 : 0);
-    try {
-      const result = await this.call(params);
-      const rawJsonl = this.bridge.readTextGetter(h, api.evm_get_trace_json_len, api.evm_get_trace_json);
-      const parsed = rawJsonl.trim() ? rawJsonl.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>) : [];
-      const summary = parsed.length > 0 && "pass" in (parsed[parsed.length - 1] ?? {}) ? parsed.pop() ?? null : null;
-      return { result, rawJsonl, steps: parsed, summary };
-    } finally { api.evm_disable_tracing(h); }
+    return this.observe(
+      params,
+      (h) => api.evm_enable_tracing(h, opts.enableMemory ? 1 : 0, opts.disableStack ? 1 : 0, opts.disableStorage ? 1 : 0, opts.enableReturnData ? 1 : 0),
+      (h, result) => {
+        const rawJsonl = this.bridge.readTextGetter(h, api.evm_get_trace_json_len, api.evm_get_trace_json);
+        const parsed = rawJsonl.trim() ? rawJsonl.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+        const summary = parsed.length > 0 && "pass" in (parsed[parsed.length - 1] ?? {}) ? parsed.pop() ?? null : null;
+        return { result, rawJsonl, steps: parsed, summary };
+      },
+      (h) => api.evm_disable_tracing(h),
+    );
   }
-  async callTrace(params: CallOptions, opts: CallTraceOptions = {}): Promise<CallTraceResult> {
-    const h = this.assertLive();
+  callTrace(params: CallOptions, opts: CallTraceOptions = {}): Promise<CallTraceResult> {
     const api = this.bridge.exports;
-    api.evm_enable_call_tracer(h, opts.onlyTopCall ? 1 : 0, opts.withLog ? 1 : 0);
-    const result = await this.call(params);
-    const raw = this.bridge.readTextGetter(h, api.evm_get_call_trace_json_len, api.evm_get_call_trace_json);
-    return { result, callFrame: raw ? (JSON.parse(raw) as Record<string, unknown>) : null };
+    return this.observe(
+      params,
+      (h) => api.evm_enable_call_tracer(h, opts.onlyTopCall ? 1 : 0, opts.withLog ? 1 : 0),
+      (h, result) => {
+        const raw = this.bridge.readTextGetter(h, api.evm_get_call_trace_json_len, api.evm_get_call_trace_json);
+        return { result, callFrame: raw ? (JSON.parse(raw) as Record<string, unknown>) : null };
+      },
+    );
   }
-  async createAccessList(params: CallOptions): Promise<CreateAccessListResult> {
-    const h = this.assertLive();
+  createAccessList(params: CallOptions): Promise<CreateAccessListResult> {
     const api = this.bridge.exports;
-    api.evm_enable_access_list_tracker(h);
-    const result = await this.call(params);
-    const raw = this.bridge.readTextGetter(h, api.evm_get_access_list_json_len, api.evm_get_access_list_json);
-    const accessList = raw ? (JSON.parse(raw) as ReadonlyArray<{ readonly address: Hex; readonly storageKeys: ReadonlyArray<Hex> }>) : [];
-    return { result, accessList };
+    return this.observe(
+      params,
+      (h) => api.evm_enable_access_list_tracker(h),
+      (h, result) => {
+        const raw = this.bridge.readTextGetter(h, api.evm_get_access_list_json_len, api.evm_get_access_list_json);
+        const accessList = raw ? (JSON.parse(raw) as CreateAccessListResult["accessList"]) : [];
+        return { result, accessList };
+      },
+    );
   }
-  async flamegraphSvg(params: CallOptions, opts: { readonly compactAddresses?: boolean } = {}): Promise<FlamegraphResult> {
-    const h = this.assertLive();
-    const api = this.bridge.exports;
-    if (!api.evm_enable_flamegraph || !api.evm_get_flamegraph_svg_len || !api.evm_get_flamegraph_svg) {
-      throw new Error("WASM binary does not export evm_enable_flamegraph / evm_get_flamegraph_svg");
-    }
-    api.evm_enable_flamegraph(h, opts.compactAddresses ? 1 : 0);
-    const result = await this.call(params);
-    const svg = this.bridge.readTextGetter(h, api.evm_get_flamegraph_svg_len, api.evm_get_flamegraph_svg);
-    const folded = api.evm_get_flamegraph_folded_len && api.evm_get_flamegraph_folded
-      ? this.bridge.readTextGetter(h, api.evm_get_flamegraph_folded_len, api.evm_get_flamegraph_folded) : "";
-    return { result, svg, folded };
+  flamegraphSvg(params: CallOptions, opts: { readonly compactAddresses?: boolean } = {}): Promise<FlamegraphResult> {
+    const { evm_enable_flamegraph: enable, evm_get_flamegraph_svg_len: svgLen, evm_get_flamegraph_svg: getSvg,
+      evm_get_flamegraph_folded_len: foldedLen, evm_get_flamegraph_folded: getFolded } = this.bridge.exports;
+    return this.observe(
+      params,
+      (h) => {
+        if (!enable || !svgLen || !getSvg) throw new Error("WASM binary does not export evm_enable_flamegraph / evm_get_flamegraph_svg");
+        enable(h, opts.compactAddresses ? 1 : 0);
+      },
+      (h, result) => ({
+        result,
+        svg: svgLen && getSvg ? this.bridge.readTextGetter(h, svgLen, getSvg) : "",
+        folded: foldedLen && getFolded ? this.bridge.readTextGetter(h, foldedLen, getFolded) : "",
+      }),
+    );
   }
+  /** Decode `output`, or the last execution when omitted. Null when that execution succeeded. */
   decodeRevert(output?: BytesInput): DecodedRevert | null {
     if (output !== undefined) return decodeRevertBytes(toBytes(output));
     const h = this.assertLive();
     const api = this.bridge.exports;
+    // A successful call's return data is not revert data.
+    if (api.evm_is_success(h) !== 0) return null;
     if (api.evm_decode_revert_json_len && api.evm_decode_revert_json) {
       const rawJson = this.bridge.readTextGetter(h, api.evm_decode_revert_json_len, api.evm_decode_revert_json);
-      if (rawJson) return JSON.parse(rawJson) as DecodedRevert;
+      if (rawJson) {
+        const decoded = JSON.parse(rawJson) as DecodedRevert & { readonly code?: Hex };
+        return decoded.kind === "panic" && decoded.code !== undefined ? { ...decoded, panicCode: Number(decoded.code) } : decoded;
+      }
     }
     const lastOutput = this.bridge.readBytesGetter(h, api.evm_get_output_len, api.evm_get_output);
     return lastOutput.length === 0 ? null : decodeRevertBytes(lastOutput);
@@ -264,7 +355,13 @@ export class GuillotineEvm {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.handle !== 0) { this.bridge.exports.evm_destroy(this.handle); this.handle = 0; }
+    const handle = this.handle;
+    this.handle = 0;
+    if (handle === 0) return;
+    const destroy = (): void => this.bridge.exports.evm_destroy(handle);
+    // An execution waiting on its state provider resumes this handle. Free it after that.
+    if (this.busy) void this.busy.then(destroy);
+    else destroy();
   }
   [Symbol.dispose](): void { this.dispose(); }
 }
