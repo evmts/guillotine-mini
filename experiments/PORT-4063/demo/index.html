@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Why did it fail?</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5dae1, #353c47); --soft: light-dark(#5b6675, #9aa5b4); --hit: light-dark(#0b62d6, #6cb0ff); --bg2: light-dark(#f5f7f9, #171b21); }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1080px; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 16px; } h2 { font-size: 15px; margin: 24px 0 8px; }
+  code, .mono, #rows { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+  label { display: grid; gap: 2px; font-size: 13px; color: var(--soft); }
+  input, select, button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  button { cursor: pointer; } button:focus-visible, .row:focus-visible, select:focus-visible { outline: 2px solid var(--hit); }
+  #verdict { font-size: 18px; margin: 20px 0 4px; } #detail, #status { color: var(--soft); }
+  table { border-collapse: collapse; width: 100%; } td, th { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; } th { font-weight: 500; color: var(--soft); font-size: 13px; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 720px) { .split { grid-template-columns: minmax(0, 1fr); } }
+  #view { height: 396px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; position: relative; }
+  .row { position: absolute; left: 0; right: 0; height: 22px; display: grid; grid-template-columns: 80px 40px 60px 1fr 90px; border: 0; border-radius: 0; padding: 0 8px; text-align: left; line-height: 22px; font: inherit; }
+  .row[data-cause="true"] { color: var(--hit); font-weight: 600; } .row[aria-current="true"] { background: var(--bg2); }
+  #state { background: var(--bg2); border-radius: 6px; padding: 12px; height: 372px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+</style>
+<h1>Why did it fail?</h1>
+<form id="form">
+  <label>Transaction <select id="pick"></select></label>
+  <button>Explain</button>
+</form>
+<p id="verdict" role="status" aria-live="polite"></p>
+<p id="detail"></p>
+<div id="answer" hidden>
+  <h2>What would change the outcome</h2>
+  <table><thead><tr><th>Input</th><th>Now</th><th>Needs</th><th>Result when run</th><th></th></tr></thead><tbody id="flips"></tbody></table>
+  <p><button id="repair" type="button">Find a full fix from contract state only</button> <span id="fix" role="status"></span></p>
+  <h2>Steps that caused it</h2>
+  <p><label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" id="only" checked> Show only the causes</label></p>
+  <div class="split"><div id="view"><div id="rows"></div></div><pre id="state" class="mono" aria-live="polite">Select a step to see the machine state.</pre></div>
+</div>
+<p id="status" class="mono"></p>
+<script type="module" src="/main.js"></script>
+</html>
