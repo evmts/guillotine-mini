@@ -21,7 +21,7 @@ Use Smithers Cloud MCP tools for all coordination:
 - **Track work**: `issues_list`, `issue_get`, `issue_create`, `issue_comment`, `pulls_list`, `pull_get`, `pull_files`, `todo_list`, `work_link_post`
 - **Fleet observability**: `fleet_heartbeat`, `fleet_sessions_report`, `fleet_overview`
 
-All MCP writes are attributed as `<login> (agent)`. Smithers Cloud reserves its merge, approval, final triage, TODO commit/drop and secret-editing methods for people. Those person-only permissions apply to all agents. The GitHub exception below covers only release PRs authorized by a maintainer. All other merges remain person-only.
+All MCP writes are attributed as `<login> (agent)`. Smithers Cloud reserves its merge, approval, final triage, TODO commit/drop and secret-editing methods for people. Those person-only permissions apply to all agents. When a maintainer authorizes a GitHub PR merge, verify the head and base, respect required reviews and checks, and merge through GitHub without bypassing protections. Confirm the change on remote main. The additional requirements below apply to package releases.
 
 ### Release pull requests
 
