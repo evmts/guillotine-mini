@@ -194,6 +194,20 @@ function readStateChangesJson(bridge: WasmMemoryBridge, handle: number, reqPtr: 
   );
 }
 
+/**
+ * Cancel a transaction left suspended on a data request. The C API rolls one back only when
+ * the next call starts, and until then it rejects the block and transaction setters that
+ * the next call needs. So start a call that cannot run: a transfer the caller cannot pay for
+ * fails before it touches any state.
+ */
+function cancelSuspended(bridge: WasmMemoryBridge, handle: number): void {
+  const context = new Uint8Array(72).fill(0xff, 40); // zero caller, zero target, value 2^256-1
+  bridge.withBytes(context, (p) => {
+    const api = bridge.exports;
+    if (api.evm_set_execution_context(handle, 0n, p, p + 20, p + 40, 0, 0) !== 0) api.evm_execute(handle);
+  });
+}
+
 export async function driveAsyncExecution(
   bridge: WasmMemoryBridge,
   handle: number,
@@ -258,6 +272,10 @@ export async function driveAsyncExecution(
       if (ok === 0) throw new Error(`evm_continue_ffi rejected continuation for output_type=${outputType}`);
     }
     throw new Error(`Async execution exceeded maxSteps (${maxSteps})`);
+  } catch (error) {
+    // The provider, the commit callback or the step limit gave up. Leave the handle usable.
+    try { cancelSuspended(bridge, handle); } catch { /* report the original failure */ }
+    throw error;
   } finally {
     bridge.free(reqPtr, ASYNC_REQUEST.STRUCT_SIZE);
   }

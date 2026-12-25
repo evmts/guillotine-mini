@@ -31,10 +31,13 @@ export interface StorageChange {
 }
 
 export interface DecodedRevert {
-  readonly kind: "error" | "panic" | "custom" | "empty" | "raw";
+  /** `halt` is a failed call that returned no data, such as out of gas or an invalid opcode. */
+  readonly kind: "error" | "panic" | "custom" | "empty" | "halt" | "raw";
   readonly selector?: Hex;
   readonly reason?: string;
   readonly panicCode?: number;
+  /** EVM error name of the last execution, such as "execution reverted" or "out of gas". */
+  readonly error?: string;
   readonly raw: Hex;
 }
 
@@ -106,12 +109,12 @@ export const decodeUtf8 = (bytes: Uint8Array): string => textDecoder.decode(byte
 export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.startsWith("0x") || hex.startsWith("0X") ? hex.slice(2) : hex;
   if (clean.length === 0) return new Uint8Array(0);
+  // `parseInt` stops at the first bad character, so "1g" would silently decode to 0x01.
+  if (!/^[0-9a-fA-F]+$/.test(clean)) throw new Error(`Invalid hex string: ${hex}`);
   const padded = clean.length % 2 === 1 ? `0${clean}` : clean;
   const out = new Uint8Array(padded.length / 2);
   for (let i = 0; i < out.length; i++) {
-    const byte = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) throw new Error(`Invalid hex string: ${hex}`);
-    out[i] = byte;
+    out[i] = Number.parseInt(padded.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
 }

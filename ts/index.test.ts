@@ -37,7 +37,7 @@ describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
   });
 
   describe("edge worker rejects unsupported methods before createEvm", () => {
-    // createEvm rejects on this binary, so any resolved response proves createEvm never ran.
+    // A Response exposes whether dispatch read the WASM bytes, even when it catches a compile error.
     const invalidWasm = new Uint8Array([0]);
     const post = (body: unknown): Request =>
       new Request("https://edge.mini.tevm.sh/", {
@@ -46,14 +46,19 @@ describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
         body: JSON.stringify(body),
       });
 
-    test("control: a supported EVM method reaches createEvm and rejects on the invalid binary", async () => {
-      const req = post({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{}, "latest"] });
-      await expect(handleEvmWorkerRequest(req, {}, { wasm: invalidWasm })).rejects.toThrow();
+    test("control: a supported EVM method reads the invalid binary and returns its RPC error", async () => {
+      const req = post({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to: "0x0000000000000000000000000000000000000200" }, "latest"] });
+      const wasm = new Response(invalidWasm);
+      const res = await handleEvmWorkerRequest(req, {}, { wasm });
+      expect(wasm.bodyUsed).toBe(true);
+      expect(await res.json()).toMatchObject({ jsonrpc: "2.0", id: 1, error: { code: -32000 } });
     });
 
     test("returns -32601 without createEvm work, even when call fields are malformed", async () => {
       const req = post({ jsonrpc: "2.0", id: 7, method: "eth_unsupported", params: [{ gas: "not-hex" }, "latest"] });
-      const res = await handleEvmWorkerRequest(req, {}, { wasm: invalidWasm });
+      const wasm = new Response(invalidWasm);
+      const res = await handleEvmWorkerRequest(req, {}, { wasm });
+      expect(wasm.bodyUsed).toBe(false);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         jsonrpc: "2.0",
