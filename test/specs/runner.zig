@@ -1248,6 +1248,100 @@ const HostSnapshot = struct {
     }
 };
 
+/// The accepted blocks of a blockchain fixture. Blocks name their parent by
+/// hash, so a fixture may grow several branches (`chainname`).
+const FixtureChain = struct {
+    const Block = struct {
+        /// Null when the fixture gives none; such blocks extend the last one.
+        hash: ?[32]u8,
+        parent: ?usize,
+        /// Block or genesis header JSON; null when there is no genesis header.
+        json: ?std.json.Value,
+        /// State after the block, captured before another block runs.
+        state: ?HostSnapshot = null,
+    };
+
+    allocator: std.mem.Allocator,
+    blocks: std.ArrayList(Block) = .empty,
+    /// The block whose post-state the host holds.
+    current: usize = 0,
+
+    fn init(allocator: std.mem.Allocator, genesis: ?std.json.Value) !FixtureChain {
+        var self = FixtureChain{ .allocator = allocator };
+        errdefer self.deinit();
+        const hash = if (genesis) |g| try headerHash(allocator, g, "hash") else null;
+        try self.blocks.append(allocator, .{ .hash = hash, .parent = null, .json = genesis });
+        return self;
+    }
+
+    fn deinit(self: *FixtureChain) void {
+        for (self.blocks.items) |*block| {
+            if (block.state) |*state| state.deinit();
+        }
+        self.blocks.deinit(self.allocator);
+    }
+
+    fn headerHash(allocator: std.mem.Allocator, block: std.json.Value, field: []const u8) !?[32]u8 {
+        const header = extractHeaderJson(block) orelse return null;
+        const value = header.object.get(field) orelse return null;
+        return try parseFixedHexBytes(32, allocator, value);
+    }
+
+    fn find(self: *const FixtureChain, hash: [32]u8) ?usize {
+        for (self.blocks.items, 0..) |block, i| {
+            if (block.hash) |known| {
+                if (std.mem.eql(u8, &known, &hash)) return i;
+            }
+        }
+        return null;
+    }
+
+    /// Index of `block`'s parent. An unknown or missing parent hash resolves
+    /// to the current block, which header validation then checks it against.
+    fn parentOf(self: *const FixtureChain, block: std.json.Value) !usize {
+        const hash = try headerHash(self.allocator, block, "parentHash") orelse return self.current;
+        return self.find(hash) orelse self.current;
+    }
+
+    fn saveState(self: *FixtureChain, host: *TestHost) !void {
+        const block = &self.blocks.items[self.current];
+        if (block.state == null) block.state = try HostSnapshot.capture(self.allocator, host);
+    }
+
+    /// Makes `index` current, moving the host to its state.
+    fn switchTo(self: *FixtureChain, host: *TestHost, index: usize) !void {
+        if (index == self.current) return;
+        try self.saveState(host);
+        // Every block but the current one had its state saved before its
+        // successor ran.
+        try self.blocks.items[index].state.?.restore(host);
+        self.current = index;
+    }
+
+    /// Records `block`, just executed on top of the current block.
+    fn accept(self: *FixtureChain, block: std.json.Value) !void {
+        const hash = try headerHash(self.allocator, block, "hash");
+        try self.blocks.append(self.allocator, .{ .hash = hash, .parent = self.current, .json = block });
+        self.current = self.blocks.items.len - 1;
+    }
+
+    /// Hashes of the current block and its ancestors for BLOCKHASH in its
+    /// child: oldest first, at most 256, ending at the current block.
+    fn blockHashes(self: *const FixtureChain, buffer: *[256][32]u8) []const [32]u8 {
+        var start: usize = buffer.len;
+        var next: ?usize = self.current;
+        while (next) |index| {
+            if (start == 0) break;
+            const block = self.blocks.items[index];
+            const hash = block.hash orelse break;
+            start -= 1;
+            buffer[start] = hash;
+            next = block.parent;
+        }
+        return buffer[start..];
+    }
+};
+
 /// True when the host holds a nonzero balance, nonce, code or storage slot
 /// for `address`. Empty accounts are absent from a post-state listing.
 fn hostAccountNonEmpty(host: *TestHost, address: Address) bool {
@@ -1261,33 +1355,27 @@ fn hostAccountNonEmpty(host: *TestHost, address: Address) bool {
     return false;
 }
 
-fn postStateLists(expected_state: std.json.Value, address: Address) !bool {
-    var it = expected_state.object.iterator();
-    while (it.next()) |kv| {
-        if ((try parseAddress(kv.key_ptr.*)).equals(address)) return true;
-    }
-    return false;
-}
+const AddressSet = std.AutoHashMap(Address, void);
 
-fn expectListed(host: *TestHost, expected_state: std.json.Value, address: Address) !void {
+fn expectListed(host: *TestHost, listed: *const AddressSet, address: Address) !void {
+    // The set lookup is cheap; the emptiness check may scan all storage.
+    if (listed.contains(address)) return;
     if (!hostAccountNonEmpty(host, address)) return;
-    if (try postStateLists(expected_state, address)) return;
     std.debug.print("UNEXPECTED ACCOUNT: addr={any} is not in the expected post state\n", .{address.bytes});
     return error.UnexpectedAccountInPostState;
 }
 
 /// A post entry's `state` lists every account: fail on any other nonempty
 /// account in the host.
-fn expectNoUnlistedAccounts(host: *TestHost, expected_state: std.json.Value) !void {
-    if (expected_state != .object) return error.InvalidPostState;
+fn expectNoUnlistedAccounts(host: *TestHost, listed: *const AddressSet) !void {
     var balances = host.balances.keyIterator();
-    while (balances.next()) |address| try expectListed(host, expected_state, address.*);
+    while (balances.next()) |address| try expectListed(host, listed, address.*);
     var nonces = host.nonces.keyIterator();
-    while (nonces.next()) |address| try expectListed(host, expected_state, address.*);
+    while (nonces.next()) |address| try expectListed(host, listed, address.*);
     var code = host.code.keyIterator();
-    while (code.next()) |address| try expectListed(host, expected_state, address.*);
+    while (code.next()) |address| try expectListed(host, listed, address.*);
     var storage = host.storage.keyIterator();
-    while (storage.next()) |key| try expectListed(host, expected_state, key.address);
+    while (storage.next()) |key| try expectListed(host, listed, key.address);
 }
 
 fn expectCode(allocator: std.mem.Allocator, host: *TestHost, address: Address, expected_json: std.json.Value) !void {
@@ -2245,23 +2333,24 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
         null;
     defer if (pre_snapshot) |*snapshot| snapshot.deinit();
 
-    // Blockchain fixtures: the last accepted block is the next one's parent.
-    var parent_block: ?std.json.Value = test_case.object.get("genesisBlockHeader");
+    // Blockchain fixtures: accepted blocks with their states, and the hashes
+    // BLOCKHASH sees in the running block.
+    var chain = try FixtureChain.init(allocator, test_case.object.get("genesisBlockHeader"));
+    defer chain.deinit();
+    var ancestor_hashes: [256][32]u8 = undefined;
     const segment_count: usize = if (has_blocks_field) blocks.len else 1;
     block_loop: for (0..segment_count) |segment_index| {
         const block: ?std.json.Value = if (has_blocks_field) blocks[segment_index] else null;
         var segment_txs: []const std.json.Value = transactions_list.items;
         // State tests: the post entry's expectation. Blocks: the block's own.
         var expected_exception: ?[]const u8 = variant.expectedException();
-        // Pre-block state, restored when the block is rejected.
-        var block_snapshot: ?HostSnapshot = null;
-        defer if (block_snapshot) |*snapshot| snapshot.deinit();
 
         if (block) |b| {
             if (b != .object) return error.InvalidBlock;
             expected_exception = jsonString(b.object.get("expectException"));
+            const parent = try chain.parentOf(b);
             if (hardfork) |hf| {
-                validateBlockHeaderConstants(allocator, hf, b, parent_block) catch |err| {
+                validateBlockHeaderConstants(allocator, hf, b, chain.blocks.items[parent].json) catch |err| {
                     const names = headerErrorNames(err);
                     const want = expected_exception orelse return err;
                     if (names.len == 0) return err;
@@ -2269,23 +2358,26 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                         std.debug.print("block {d} header failed ({s}) but the fixture expects {s}\n", .{ segment_index, @errorName(err), want });
                         return error.WrongExceptionRaised;
                     }
-                    // Rejected header: no body, no withdrawals, parent unchanged.
+                    // Rejected header: no body, no withdrawals, chain unchanged.
                     continue :block_loop;
                 };
             }
+            try chain.switchTo(&test_host, parent);
             segment_txs = if (b.object.get("transactions")) |txs|
                 (if (txs == .array) txs.array.items else return error.InvalidBlockTransactions)
             else
                 &.{};
             const header = extractHeaderJson(b);
             if (header) |h| {
-                const ctx = try blockContextFromHeader(test_case, hardfork, h);
+                var ctx = try blockContextFromHeader(test_case, hardfork, h);
+                ctx.block_hashes = chain.blockHashes(&ancestor_hashes);
                 evm_instance.block_context = ctx;
                 coinbase = ctx.block_coinbase;
                 block_header_base_fee = ctx.block_base_fee;
                 tx_base_fee = ctx.block_base_fee;
             }
-            block_snapshot = try HostSnapshot.capture(allocator, &test_host);
+            // The parent's state, restored when the block is rejected.
+            try chain.saveState(&test_host);
             if (header) |h| {
                 try runBlockSystemCalls(
                     allocator,
@@ -2949,7 +3041,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                 return error.WrongExceptionRaised;
             }
             // Rejected block: discard its effects; the parent stays.
-            try block_snapshot.?.restore(&test_host);
+            try chain.blocks.items[chain.current].state.?.restore(&test_host);
             rejection = null;
             continue;
         }
@@ -2961,7 +3053,18 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
         }
         // EIP-4895: withdrawals apply at the end of their own accepted block.
         try applyBlockWithdrawals(&test_host, b);
-        parent_block = b;
+        try chain.accept(b);
+    }
+
+    // `postState` describes the canonical head, which need not run last.
+    if (has_blocks_field) {
+        if (test_case.object.get("lastblockhash")) |head_json| {
+            const head = chain.find(try parseFixedHexBytes(32, allocator, head_json)) orelse {
+                std.debug.print("canonical head {s} was not accepted\n", .{head_json.string});
+                return error.CanonicalHeadNotAccepted;
+            };
+            try chain.switchTo(&test_host, head);
+        }
     }
 
     // Validate post-state
@@ -3044,9 +3147,11 @@ fn parseStorageWord(text: []const u8) !u256 {
     return std.fmt.parseInt(u256, text, 0);
 }
 
-/// Compares `address`'s storage with `expected` in both directions: every
-/// listed slot holds its value, and every nonzero host slot is listed.
-fn expectStorage(host: *TestHost, address: Address, expected: std.json.Value) !void {
+const SlotSet = std.AutoHashMap(StorageSlotKey, void);
+
+/// Checks that every slot listed for `address` holds its value, and records
+/// the slot in `listed` for `expectNoUnlistedStorage`.
+fn expectStorage(host: *TestHost, address: Address, expected: std.json.Value, listed: *SlotSet) !void {
     if (expected != .object) return error.InvalidPostState;
     var it = expected.object.iterator();
     while (it.next()) |kv| {
@@ -3058,30 +3163,36 @@ fn expectStorage(host: *TestHost, address: Address, expected: std.json.Value) !v
             std.debug.print("STORAGE MISMATCH: addr={any} slot={} expected {}, found {}\n", .{ address.bytes, slot, want, actual });
             return error.StorageMismatch;
         }
-    }
-    var host_it = host.storage.iterator();
-    while (host_it.next()) |kv| {
-        if (!kv.key_ptr.address.equals(address) or kv.value_ptr.* == 0) continue;
-        if (try storageLists(expected, kv.key_ptr.slot)) continue;
-        std.debug.print("UNEXPECTED STORAGE SLOT: addr={any} slot={} holds {}\n", .{ address.bytes, kv.key_ptr.slot, kv.value_ptr.* });
-        return error.UnexpectedStorageSlot;
+        try listed.put(.{ .address = address, .slot = slot }, {});
     }
 }
 
-fn storageLists(expected: std.json.Value, slot: u256) !bool {
-    var it = expected.object.iterator();
+/// The other direction: every nonzero host slot of an account in `checked` is
+/// in `listed`. One pass over the host's storage covers all accounts, so large
+/// post states stay linear.
+fn expectNoUnlistedStorage(host: *TestHost, checked: *const AddressSet, listed: *const SlotSet) !void {
+    var it = host.storage.iterator();
     while (it.next()) |kv| {
-        if (try parseStorageWord(kv.key_ptr.*) == slot) return true;
+        if (kv.value_ptr.* == 0 or !checked.contains(kv.key_ptr.address) or listed.contains(kv.key_ptr.*)) continue;
+        std.debug.print("UNEXPECTED STORAGE SLOT: addr={any} slot={} holds {}\n", .{ kv.key_ptr.address.bytes, kv.key_ptr.slot, kv.value_ptr.* });
+        return error.UnexpectedStorageSlot;
     }
-    return false;
 }
 
 /// Checks every account in an expected listing (`address -> account`).
 fn checkExpectedAccounts(allocator: std.mem.Allocator, host: *TestHost, accounts: std.json.Value, opts: AccountCheck) !void {
     if (accounts != .object) return error.InvalidPostState;
+    var listed_accounts = AddressSet.init(allocator);
+    defer listed_accounts.deinit();
+    var storage_accounts = AddressSet.init(allocator);
+    defer storage_accounts.deinit();
+    var listed_slots = SlotSet.init(allocator);
+    defer listed_slots.deinit();
+
     var it = accounts.object.iterator();
     while (it.next()) |kv| {
         const address = try parseAddress(kv.key_ptr.*);
+        try listed_accounts.put(address, {});
         const expected = kv.value_ptr.*;
         if (expected != .object) return error.InvalidPostState;
 
@@ -3118,14 +3229,13 @@ fn checkExpectedAccounts(allocator: std.mem.Allocator, host: *TestHost, accounts
             }
         }
 
-        if (expected.object.get("storage")) |storage| {
-            try expectStorage(host, address, storage);
-        } else if (opts.full_state) {
-            try expectStorage(host, address, .{ .object = .empty });
-        }
+        const storage = expected.object.get("storage");
+        if (storage) |slots| try expectStorage(host, address, slots, &listed_slots);
+        // A missing storage field denotes empty storage only in complete snapshots.
+        if (storage != null or opts.full_state) try storage_accounts.put(address, {});
     }
-    // A complete snapshot: no other account may exist.
-    if (opts.full_state) try expectNoUnlistedAccounts(host, accounts);
+    try expectNoUnlistedStorage(host, &storage_accounts, &listed_slots);
+    if (opts.full_state) try expectNoUnlistedAccounts(host, &listed_accounts);
 }
 
 fn parseIntFromJson(value: std.json.Value) !u64 {
@@ -4115,6 +4225,63 @@ test "multi-block fixtures run each block in its own context with its own withdr
     , post_spent)));
     // A block expected to be valid may not contain an invalid transaction.
     try testing.expectError(error.InvalidBlockTransaction, runFixtureForTest(multiBlockFixture("", post_spent)));
+}
+
+const branch_g = "0x1111111111111111111111111111111111111111111111111111111111111111";
+const branch_a1 = "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const branch_b1 = "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+const branch_b2 = "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+
+/// Genesis G with children A1 and B1, then B2 on B1. Each block runs
+/// sstore(number, add(sload(number), blockhash(number - 1))) and block 2 also
+/// stores blockhash(0) in slot 0. No fork is named, so headers are not checked.
+fn branchingFixture(comptime head: []const u8, comptime post_storage: []const u8) []const u8 {
+    const tx =
+        \\"transactions": [{"data": "0x", "gasLimit": "0x030d40", "gasPrice": "0x0a", "sender": "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b",
+        \\  "to": "0xc0de000000000000000000000000000000000000", "value": "0x00", "nonce":
+    ;
+    return "{\"genesisBlockHeader\": {\"number\": \"0x00\", \"hash\": \"" ++ branch_g ++ "\"}," ++
+        \\"pre": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00", "code": "0x", "storage": {}},
+        \\  "0xc0de000000000000000000000000000000000000": {"balance": "0x00", "nonce": "0x01", "code": "0x6001430340435401435560024314601257005b60004060005500", "storage": {}}},
+        \\"blocks": [
+    ++ "{\"blockHeader\": {\"number\": \"0x01\", \"hash\": \"" ++ branch_a1 ++ "\", \"parentHash\": \"" ++ branch_g ++ "\"}," ++ tx ++ " \"0x00\"}]}," ++
+        "{\"blockHeader\": {\"number\": \"0x01\", \"hash\": \"" ++ branch_b1 ++ "\", \"parentHash\": \"" ++ branch_g ++ "\"}," ++ tx ++ " \"0x00\"}]}," ++
+        "{\"blockHeader\": {\"number\": \"0x02\", \"hash\": \"" ++ branch_b2 ++ "\", \"parentHash\": \"" ++ branch_b1 ++ "\"}," ++ tx ++ " \"0x01\"}]}]," ++
+        "\"lastblockhash\": \"" ++ head ++ "\"," ++
+        \\"postState": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {},
+        \\  "0x0000000000000000000000000000000000000000": {},
+        \\  "0xc0de000000000000000000000000000000000000": {"storage": {
+    ++ post_storage ++ "}}}}";
+}
+
+test "blocks build on the parent they name and BLOCKHASH follows that branch" {
+    const slot1 = "\"0x01\": \"" ++ branch_g ++ "\"";
+    const b2_storage = "\"0x00\": \"" ++ branch_g ++ "\"," ++ slot1 ++ ",\"0x02\": \"" ++ branch_b1 ++ "\"";
+    // B1 starts from genesis, not A1: slot 1 is written once and nonce 0 is
+    // valid again. B2 sees B1, not A1, as block 1.
+    try runFixtureForTest(branchingFixture(branch_b2, b2_storage));
+    // The post state is the canonical head's, even when it did not run last.
+    try runFixtureForTest(branchingFixture(branch_a1, slot1));
+    try testing.expectError(error.UnexpectedStorageSlot, runFixtureForTest(branchingFixture(branch_b2, slot1)));
+    try testing.expectError(error.CanonicalHeadNotAccepted, runFixtureForTest(branchingFixture("0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", slot1)));
+}
+
+test "BLOCKHASH ancestors are the latest 256, oldest first" {
+    var chain = try FixtureChain.init(testing.allocator, null);
+    defer chain.deinit();
+    var buffer: [256][32]u8 = undefined;
+    // No known hash: BLOCKHASH has nothing to return.
+    try testing.expectEqual(@as(usize, 0), chain.blockHashes(&buffer).len);
+    for (0..300) |i| {
+        var hash: [32]u8 = @splat(0);
+        std.mem.writeInt(u16, hash[30..32], @intCast(i), .big);
+        try chain.blocks.append(testing.allocator, .{ .hash = hash, .parent = chain.current, .json = null });
+        chain.current = chain.blocks.items.len - 1;
+    }
+    const hashes = chain.blockHashes(&buffer);
+    try testing.expectEqual(@as(usize, 256), hashes.len);
+    try testing.expectEqual(@as(u16, 299), std.mem.readInt(u16, hashes[255][30..32], .big));
+    try testing.expectEqual(@as(u16, 44), std.mem.readInt(u16, hashes[0][30..32], .big));
 }
 
 /// A Shanghai chain whose only block raises its gas limit far beyond the

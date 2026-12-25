@@ -251,10 +251,10 @@ fn validate_post_merge_header(
         }
     }
 
-    if (header.gas_used > header.gas_limit) return ValidationError.InvalidGasUsed;
-
-    // Enforce gas-limit delta rule explicitly before base-fee progression.
+    // Check the gas limit against the parent before using it to bound gas_used,
+    // so an invalid limit is reported as such even when gas_used exceeds it.
     try validate_gas_limit_delta(header, parent_header);
+    if (header.gas_used > header.gas_limit) return ValidationError.InvalidGasUsed;
 
     const parent_base_fee = parent_header.base_fee_per_gas orelse return ValidationError.MissingBaseFee;
     const expected_base_fee = try calculate_base_fee_per_gas(
@@ -1017,6 +1017,31 @@ test "validate_gas_limit_delta - rejects below max delta" {
     header.gas_limit = parent.gas_limit - delta - 1;
 
     try std.testing.expectError(ValidationError.InvalidGasLimit, validate_gas_limit_delta(&header, &parent));
+}
+
+test "post-merge: an invalid gas limit is reported before gas_used above it" {
+    const MergeValidator = merge_header_validator(AcceptAllPreMerge);
+    var parent = BlockHeader.init();
+    parent.number = 1;
+    parent.timestamp = 1;
+    parent.gas_limit = 1_000_000;
+    parent.base_fee_per_gas = 100;
+    parent.ommers_hash = BlockHeader.EMPTY_OMMERS_HASH;
+    const ctx = HeaderValidationContext{
+        .allocator = std.testing.allocator,
+        .hardfork = .MERGE,
+        .parent_header = &parent,
+    };
+
+    var header = try test_post_merge_child(.MERGE, &parent, 0);
+    header.gas_used = 21_000;
+    header.gas_limit = 0;
+    try std.testing.expectError(ValidationError.InvalidGasLimit, MergeValidator.validate(&header, ctx));
+
+    // With a valid limit, excess gas_used is still its own error.
+    header.gas_limit = parent.gas_limit;
+    header.gas_used = header.gas_limit + 1;
+    try std.testing.expectError(ValidationError.InvalidGasUsed, MergeValidator.validate(&header, ctx));
 }
 
 /// Pre-merge validator that accepts everything, so tests observe routing.
