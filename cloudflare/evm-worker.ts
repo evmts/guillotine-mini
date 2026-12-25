@@ -161,6 +161,11 @@ async function handleSingleRpc(
     return rpcErr(id, -32603, "EVM WASM binary is not configured (bind EVM_WASM or set WASM_URL)");
   }
 
+  // Reject after the missing-WASM guard (preserves -32603) and before createEvm instantiates anything.
+  if (!(SUPPORTED_METHODS as ReadonlyArray<string>).includes(req.method)) {
+    return rpcErr(id, -32601, `Method not found: ${req.method}`);
+  }
+
   const params = req.params ?? [];
   const callObj = (params[0] ?? {}) as RpcCallObject;
   const blockTag = ((params[1] as RpcBlockTag | undefined) ?? "latest");
