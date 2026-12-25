@@ -68,6 +68,26 @@ describe.skipIf(!wasm)("GuillotineEvm lifecycle on the real WASM engine", () => 
     expect(reads).toBe(2);
   });
 
+  test("fork-mode observers record one attempt, as if the state were local", async () => {
+    // CALL(0xffff, CALLEE); STOP. The callee runs SLOAD(1); LOG0(0, 0); STOP.
+    const params = { bytecode: "0x5f5f5f5f5f61020261fffff15000", gas: 1_000_000 } as const;
+    const callee: Hex = "0x600154505f5fa000";
+    using fork = await open({
+      stateProvider: provider({ getCode: async (address) => hexToBytes(address === CALLEE ? callee : "0x") }),
+    });
+    using local = await open();
+    local.setCode(CALLEE, callee);
+    local.setStorage(CALLEE, 1n, 101n);
+
+    const [forked, expected] = [await fork.trace(params), await local.trace(params)];
+    expect(expected.steps.map((step) => step.opName)).toContain("LOG0");
+    expect(forked.steps).toEqual(expected.steps);
+    const frames = [await fork.callTrace(params, { withLog: true }), await local.callTrace(params, { withLog: true })];
+    expect(frames[1]?.callFrame?.calls).toHaveLength(1);
+    expect(frames[0]?.callFrame).toEqual(frames[1]?.callFrame);
+    expect((await fork.flamegraphSvg(params)).folded).toBe((await local.flamegraphSvg(params)).folded);
+  });
+
   test("dispose waits for a call suspended on its provider", async () => {
     let answer: (value: Hex) => void = () => {};
     const evm = await open({ stateProvider: provider({ getStorageAt: () => new Promise<Hex>((done) => { answer = done; }) }) });

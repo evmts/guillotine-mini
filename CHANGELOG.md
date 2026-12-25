@@ -8,6 +8,11 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
+- **Fork-mode traces**: `trace`, `callTrace` and `flamegraphSvg` recorded every abandoned attempt of a call that restarted for missing state. They now record the final attempt only.
+- **`GuillotineEvm` state handling**: overlapping calls on one instance run in order instead of returning each other's results. A failed state read no longer leaves the instance unusable. `CallOptions` such as `accessList` and `origin` no longer apply to later calls, and `dispose()` waits for a call in flight.
+- **`decodeRevert()`** returns `null` after a successful call and reports `panicCode` and `halt` in the `DecodedRevert` type. **`hexToBytes()`** rejects strings such as `0x1g` instead of decoding part of them.
+- **Edge worker**: `eth_estimateGas` returns a limit that succeeds through nested calls and covers EIP-7623 and access list costs. Malformed requests, contract creation and unknown tracers get JSON-RPC errors.
+- **Simulation at exactly the intrinsic gas** runs in the EVM: transfers appear in call traces, precompiles are charged and empty contract creations succeed.
 - **README TypeScript example**: updated Quick Start to show the tested `examples/skill/run-bytecode.ts` (`callSync`) example run in CI.
 
 ## 0.2.1 - 2026-12-10

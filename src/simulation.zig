@@ -625,9 +625,7 @@ pub fn executeOnOverlay(
     if (observer) |o| evm.setInspector(o);
     if (step_tracer) |t| evm.setTracer(t);
 
-    const result: EvmType.CallResult = if (exec_gas == 0)
-        zeroGasCall(&evm, overlay, req)
-    else if (req.to) |to|
+    const result: EvmType.CallResult = if (req.to) |to|
         evm.call(.{ .call = .{ .caller = req.from, .to = to, .value = req.value, .input = req.input, .gas = exec_gas } })
     else
         evm.call(.{ .create = .{ .caller = req.from, .value = req.value, .init_code = req.input, .gas = exec_gas } });
@@ -706,21 +704,6 @@ fn setObservedBalance(overlay: *StateOverlayHost, observer: ?Inspector, address:
     const prev = overlay.getBalance(address);
     overlay.setBalance(address, value);
     if (observer) |o| o.onBalanceChange(.{ .frame_id = 0, .address = address, .prev_balance = prev, .new_balance = value });
-}
-
-/// A transaction whose gas is exactly intrinsic. The EVM rejects a zero-gas
-/// message, so model it here: value moves, and only code that starts with
-/// STOP (the one zero-cost halting opcode) can succeed.
-fn zeroGasCall(evm: *EvmType, overlay: *StateOverlayHost, req: CallRequest) EvmType.CallResult {
-    const out_of_gas: EvmType.CallResult = .{ .success = false, .gas_left = 0, .output = &.{}, .error_info = "OutOfGas" };
-    const to = req.to orelse return out_of_gas;
-    const code = evm.get_code(to);
-    if (code.len != 0 and code[0] != 0x00) return out_of_gas;
-    if (req.value != 0 and !req.from.equals(to)) {
-        overlay.setBalance(req.from, overlay.getBalance(req.from) - req.value);
-        overlay.setBalance(to, overlay.getBalance(to) +% req.value);
-    }
-    return .{ .success = true, .gas_left = 0, .output = &.{} };
 }
 
 fn errorMessage(result: EvmType.CallResult) []const u8 {
@@ -1023,7 +1006,6 @@ const TransferTracer = struct {
     /// Owned topics and data.
     logs: std.ArrayList(SimLog) = .empty,
     checkpoints: std.ArrayList(usize) = .empty,
-    saw_frame: bool = false,
     err: ?error{OutOfMemory} = null,
 
     fn deinit(self: *TransferTracer) void {
@@ -1071,7 +1053,6 @@ const TransferTracer = struct {
     fn onEnter(ptr: *anyopaque, event: insp.FrameEnterEvent) void {
         const self: *TransferTracer = @ptrCast(@alignCast(ptr));
         if (self.err != null) return;
-        self.saw_frame = true;
         self.checkpoints.append(self.allocator, self.logs.items.len) catch |err| {
             self.err = err;
             return;
@@ -1102,11 +1083,7 @@ const TransferTracer = struct {
     }
 
     /// Replace `result.logs` with the ordered stream on success.
-    fn finish(self: *TransferTracer, result: *SimulationCallResult, req: CallRequest) !void {
-        // The intrinsic-gas-only fast path completes without an EVM frame.
-        if (result.success and !self.saw_frame and self.err == null) {
-            if (req.to) |to| self.record(req.from, to, req.value);
-        }
+    fn finish(self: *TransferTracer, result: *SimulationCallResult) !void {
         if (self.err) |err| return err;
         if (!result.success) return;
         const logs = try self.logs.toOwnedSlice(self.allocator);
@@ -1286,7 +1263,7 @@ fn simulateOne(allocator: Allocator, overlay: *StateOverlayHost, header: BlockCo
     };
     errdefer res.deinit(allocator);
     if (!res.success and !run.isSetCode(hardfork)) overlay.revertTo(mark);
-    if (options.trace_transfers) try transfers.finish(&res, run);
+    if (options.trace_transfers) try transfers.finish(&res);
     var out: SimulatedCallResult = .{
         .status = res.success,
         .return_data = res.output,
@@ -2104,6 +2081,31 @@ test "simulateCall: invalid transactions are errors, not results" {
     var rich = callTo(CONTRACT);
     rich.value = 1;
     try testing.expectError(error.InsufficientFunds, simulateCall(testing.allocator, base.iface(), testBlock(), .CANCUN, rich, null, null, null));
+}
+
+test "simulateCall: a transaction with exactly its intrinsic gas runs in the EVM" {
+    var base: TestHost = .{};
+    defer base.deinit();
+    try base.put(SENDER, 5, &.{});
+
+    // A plain transfer is still a call frame that tracers report.
+    const transfer = CallRequest{ .from = SENDER, .to = OTHER, .gas = 21_000, .value = 5 };
+    const frame = try traceCallJson(testing.allocator, base.iface(), testBlock(), .CANCUN, transfer, null, null, .{ .call_tracer = .{} });
+    defer testing.allocator.free(frame);
+    try testing.expect(std.mem.indexOf(u8, frame, "\"type\":\"CALL\"") != null);
+
+    // A precompile charges for its work: IDENTITY costs 15 gas.
+    const identity = CallRequest{ .from = SENDER, .to = Address.fromU256(4), .gas = 21_000 };
+    var unpaid = try simulateCall(testing.allocator, base.iface(), testBlock(), .CANCUN, identity, null, null, null);
+    defer unpaid.deinit(testing.allocator);
+    try testing.expect(!unpaid.success);
+
+    // Empty init code needs no execution gas.
+    const creation = CallRequest{ .from = SENDER, .gas = 53_000 };
+    var created = try simulateCall(testing.allocator, base.iface(), testBlock(), .CANCUN, creation, null, null, null);
+    defer created.deinit(testing.allocator);
+    try testing.expect(created.success);
+    try testing.expect(created.created_address != null);
 }
 
 test "simulateCall: gas price is charged, refunded and tipped" {

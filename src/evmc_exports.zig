@@ -130,7 +130,7 @@ pub export fn evmc_create_guillotine_mini() callconv(.c) ?*EvmcVm {
     inst.* = .{ .vm = .{
         .abi_version = evmc.EVMC_ABI_VERSION,
         .name = "guillotine-mini",
-        .version = "0.2.0",
+        .version = "0.2.1",
         .destroy = destroyCb,
         .execute = executeCb,
         .get_capabilities = getCapabilitiesCb,

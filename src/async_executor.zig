@@ -41,6 +41,10 @@
 ///     gets further; execution is deterministic, so the result is the same as
 ///     if the data had been present from the start.
 ///
+/// An inspector or tracer must not see the abandoned attempts. With an injector and an
+/// observer attached, the message first runs unobserved until nothing is missing. It is
+/// then rolled back and replayed once with the observer attached.
+///
 /// There is exactly one pending operation. Starting a new call (async or
 /// synchronous) cancels a suspended transaction, rolls back its writes and
 /// invalidates its outstanding request and commit acknowledgement. A
@@ -184,6 +188,9 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         root: EvmType.Checkpoint,
         root_open: bool,
 
+        /// The transaction still runs unobserved to find out which data it needs.
+        rehearsing: bool,
+
         /// Initialize async executor
         pub fn init(evm: *EvmType) Self {
             return Self{
@@ -195,6 +202,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
                 .resume_mode = .resume_frame,
                 .root = undefined,
                 .root_open = false,
+                .rehearsing = false,
             };
         }
 
@@ -263,7 +271,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             return switch (self.phase) {
                 .awaiting_data => needOutput(try self.outstandingRequest()) orelse error.InvalidAsyncState,
                 .awaiting_commit => .{ .ready_to_commit = .{ .changes_json = self.evm.getPendingStateChanges() } },
-                .idle => if (self.root_open) self.executeUntilYieldOrComplete() catch |err| self.fail(err) else error.InvalidAsyncState,
+                .idle => if (self.root_open) self.run(executeUntilYieldOrComplete) catch |err| self.fail(err) else error.InvalidAsyncState,
             };
         }
 
@@ -315,10 +323,10 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             self.phase = .idle;
 
             switch (self.resume_mode) {
-                .resume_frame => return self.executeUntilYieldOrComplete() catch |err| return self.fail(err),
+                .resume_frame => return self.run(executeUntilYieldOrComplete) catch |err| return self.fail(err),
                 .restart => {
                     self.openRoot() catch |err| return self.fail(err);
-                    return self.runMessage() catch |err| return self.fail(err);
+                    return self.run(runMessage) catch |err| return self.fail(err);
                 },
             }
         }
@@ -330,6 +338,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             self.phase = .idle;
             self.pending_result = null;
             self.resume_mode = .resume_frame;
+            self.rehearsing = false;
         }
 
         fn openRoot(self: *Self) !void {
@@ -403,6 +412,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         /// hand the result to the host. With an injector the changes are offered
         /// for commit first, otherwise the result is final.
         fn finishSuccess(self: *Self, gas_left: u64, output: []const u8, created_address: ?primitives.Address) !CallOrContinueOutput {
+            if (self.rehearsing) return error.RehearsalComplete;
             const evm = self.evm;
 
             // Own the result before anything is committed: a failure here still rolls back.
@@ -447,7 +457,8 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         /// A reverted or halted transaction: every state change is rolled back,
         /// the terminal result is returned directly and no change set is ever
         /// offered for commit.
-        fn finishFailure(self: *Self, result: CallResult) CallOrContinueOutput {
+        fn finishFailure(self: *Self, result: CallResult) error{RehearsalComplete}!CallOrContinueOutput {
+            if (self.rehearsing) return error.RehearsalComplete;
             self.evm.finishAsyncObservation(result);
             self.rollbackRoot();
             self.evm.frames.clearRetainingCapacity();
@@ -501,7 +512,32 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             };
 
             self.begin(params) catch |err| return self.fail(err);
-            return self.runMessage() catch |err| return self.fail(err);
+            return self.run(runMessage) catch |err| return self.fail(err);
+        }
+
+        /// Run one segment of the transaction, up to its next request or its end. While
+        /// rehearsing, the observers are detached for the segment. A rehearsal that reaches
+        /// the end is replayed from the root checkpoint with them attached. Every reply is
+        /// cached by then, so the replay takes the same path without asking the host.
+        fn run(self: *Self, comptime segment: anytype) !CallOrContinueOutput {
+            if (!self.rehearsing) return segment(self);
+            const evm = self.evm;
+            const inspector = evm.inspector;
+            const tracer = evm.tracer;
+            evm.inspector = null;
+            evm.tracer = null;
+            const outcome = segment(self);
+            evm.inspector = inspector;
+            evm.tracer = tracer;
+            return outcome catch |err| {
+                if (err != error.RehearsalComplete) return err;
+                self.rehearsing = false;
+                self.rollbackRoot();
+                evm.frames.clearRetainingCapacity();
+                if (evm.storage.storage_injector) |injector| injector.clearDirty();
+                try self.openRoot();
+                return self.runMessage();
+            };
         }
 
         /// Set up the transaction: scratch state, the message copy, warm sets,
@@ -584,6 +620,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             // Everything from here is rolled back on REVERT, halt, error or cancel.
             try self.openRoot();
             if (evm.inspector != null) evm.beginAsyncObservation(params, evm.transactionTarget(params));
+            self.rehearsing = evm.storage.storage_injector != null and (evm.inspector != null or evm.tracer != null);
         }
 
         /// Run the message from the root checkpoint. Called once per attempt:
@@ -810,6 +847,66 @@ test "AsyncExecutor - SSTORE then SLOAD sees the write and the commit JSON carri
 
     // The commit acknowledgement is consumed exactly once.
     try testing.expectError(error.InvalidAsyncState, vm.callOrContinue(.{ .continue_after_commit = {} }));
+}
+
+test "AsyncExecutor - observers record one attempt when missing data restarts the call" {
+    const CallTracer = @import("tracers.zig").CallTracer;
+    const Tracer = @import("trace.zig").Tracer;
+    const child_address = primitives.Address{ .bytes = @as([18]u8, @splat(0)) ++ [_]u8{ 0x02, 0x02 } };
+    // SLOAD(1); LOG0(0, 0); STOP
+    const child = [_]u8{ 0x60, 0x01, 0x54, 0x50, 0x5f, 0x5f, 0xa0, 0x00 };
+    // SLOAD(0); CALL(0xffff, child, 0, 0, 0, 0, 0)
+    const parent = [_]u8{ 0x5f, 0x54, 0x50, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x61, 0x02, 0x02, 0x61, 0xff, 0xff, 0xf1 };
+    const programs = [_][]const u8{ &parent ++ [_]u8{0x00}, &parent ++ [_]u8{ 0x5f, 0x5f, 0xfd } };
+
+    for (programs) |program| {
+        var reports: [2]std.Io.Writer.Allocating = .{ .init(testing.allocator), .init(testing.allocator) };
+        defer for (&reports) |*report| report.deinit();
+        for (&reports, [_]bool{ false, true }) |*report, forked| {
+            var vm: TestEvm = undefined;
+            try vm.init(testing.allocator, null, .OSAKA, null, primitives.ZERO_ADDRESS, 0, null);
+            defer vm.deinit();
+            var injector = try StorageInjector.init(testing.allocator);
+            defer injector.deinit();
+            var steps = Tracer.init(testing.allocator);
+            defer steps.deinit();
+            steps.enable();
+            var calls = CallTracer.init(testing.allocator, .{ .with_log = true });
+            defer calls.deinit();
+            vm.setTracer(&steps);
+            vm.setInspector(calls.inspector());
+            vm.pending_bytecode = program;
+
+            if (forked) {
+                vm.pending_storage_injector = &injector;
+                var output = try vm.callOrContinue(.{ .call = testCall(100_000) });
+                while (output != .result) {
+                    // Between continuations the EVM still holds the embedder's observers.
+                    try testing.expect(vm.tracer == &steps and vm.inspector != null);
+                    output = try vm.callOrContinue(switch (output) {
+                        .need_storage => |need| .{ .continue_with_storage = .{ .address = need.address, .slot = need.slot, .value = 7 } },
+                        .need_code => |need| .{ .continue_with_code = .{ .address = need.address, .code = if (need.address.equals(child_address)) &child else &.{} } },
+                        .need_balance => |need| .{ .continue_with_balance = .{ .address = need.address, .balance = 0 } },
+                        .need_nonce => |need| .{ .continue_with_nonce = .{ .address = need.address, .nonce = 0 } },
+                        .ready_to_commit => .{ .continue_after_commit = {} },
+                        .result => unreachable,
+                    });
+                }
+            } else {
+                try vm.code.put(child_address, &child);
+                try vm.storage.storage.put(.{ .address = child_address.bytes, .slot = 1 }, 7);
+                try vm.storage.storage.put(.{ .address = test_address.bytes, .slot = 0 }, 7);
+                _ = vm.call(testCall(100_000));
+            }
+
+            try calls.writeGethJson(&report.writer);
+            for (steps.entries.items) |step| {
+                try report.writer.print("\n{d} {s} gas={d} cost={d} depth={d}", .{ step.pc, step.opName, step.gas, step.gasCost, step.depth });
+            }
+        }
+        try testing.expect(std.mem.indexOf(u8, reports[0].written(), "SLOAD") != null);
+        try testing.expectEqualStrings(reports[0].written(), reports[1].written());
+    }
 }
 
 test "AsyncExecutor - reverted transaction returns the result and never offers a commit" {
