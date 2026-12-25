@@ -8,6 +8,8 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
+- Forked storage now retains committed writes and clears across calls. Reverted writes leave seeded values intact.
+- Wait for asynchronous execution before using synchronous methods on the same handle. The SDK rejects overlapping synchronous access.
 - **Fork-mode traces**: `trace`, `callTrace` and `flamegraphSvg` recorded every abandoned attempt of a call that restarted for missing state. They now record the final attempt only.
 - **`GuillotineEvm` state handling**: overlapping calls on one instance run in order instead of returning each other's results. A failed state read no longer leaves the instance unusable. `CallOptions` such as `accessList` and `origin` no longer apply to later calls, and `dispose()` waits for a call in flight.
 - **`decodeRevert()`** returns `null` after a successful call and reports `panicCode` and `halt` in the `DecodedRevert` type. **`hexToBytes()`** rejects strings such as `0x1g` instead of decoding part of them.
