@@ -36,6 +36,57 @@ describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
     expect(sdk.PRECOMPILE_ADDRESSES).toContain(0x100);
   });
 
+  describe("edge worker rejects unsupported methods before createEvm", () => {
+    // createEvm rejects on this binary, so any resolved response proves createEvm never ran.
+    const invalidWasm = new Uint8Array([0]);
+    const post = (body: unknown): Request =>
+      new Request("https://edge.mini.tevm.sh/", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    test("control: a supported EVM method reaches createEvm and rejects on the invalid binary", async () => {
+      const req = post({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{}, "latest"] });
+      await expect(handleEvmWorkerRequest(req, {}, { wasm: invalidWasm })).rejects.toThrow();
+    });
+
+    test("returns -32601 without createEvm work, even when call fields are malformed", async () => {
+      const req = post({ jsonrpc: "2.0", id: 7, method: "eth_unsupported", params: [{ gas: "not-hex" }, "latest"] });
+      const res = await handleEvmWorkerRequest(req, {}, { wasm: invalidWasm });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        jsonrpc: "2.0",
+        id: 7,
+        error: { code: -32601, message: "Method not found: eth_unsupported" },
+      });
+    });
+
+    test("missing WASM still returns -32603 for unsupported methods", async () => {
+      const res = await handleEvmWorkerRequest(post({ jsonrpc: "2.0", id: 8, method: "eth_unsupported" }), {});
+      expect(await res.json()).toEqual({
+        jsonrpc: "2.0",
+        id: 8,
+        error: { code: -32603, message: "EVM WASM binary is not configured (bind EVM_WASM or set WASM_URL)" },
+      });
+    });
+
+    test("batches keep order and ids without createEvm work", async () => {
+      const req = post([
+        { jsonrpc: "2.0", id: 1, method: "eth_unsupported" },
+        { jsonrpc: "2.0", id: 2, method: "eth_chainId" },
+        { jsonrpc: "2.0", id: "three", method: "debug_unsupported" },
+      ]);
+      const res = await handleEvmWorkerRequest(req, { CHAIN_ID: "10" }, { wasm: invalidWasm });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual([
+        { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "Method not found: eth_unsupported" } },
+        { jsonrpc: "2.0", id: 2, result: "0xa" },
+        { jsonrpc: "2.0", id: "three", error: { code: -32601, message: "Method not found: debug_unsupported" } },
+      ]);
+    });
+  });
+
   test("Cloudflare Edge EVM Worker handles health, clientVersion, and real WASM JSON-RPC methods", async () => {
     const health = await handleEvmWorkerRequest(new Request("https://edge.mini.tevm.sh/health"), {});
     expect(health.status).toBe(200);
