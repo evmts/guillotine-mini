@@ -42,6 +42,12 @@ The `.smithers/flows/spec-fix/flow.mdx` flow enforces seven evidence-backed chec
 6. Apply minimal fix preserving hardfork guards (never modifying test fixtures or submodules).
 7. Re-run isolated test, `zig build unit`, `zig build test-trace`, and `zig build eest-runner`.
 
+## Blockchain fixtures
+
+Run `zig build test-spec-runner test-header-validator` for the fixture-independent checks. With the pinned `ethereum-tests/BlockchainTests` JSON present, run `zig build specs-blockchain` for the full legacy replay. The build generates wrappers with `scripts/generate_spec_tests.py`.
+
+The runner validates each header against its named parent, restores that branch’s state and supplies up to 256 ancestor hashes for `BLOCKHASH`. A rejected block contributes no state. If the fixture specifies `lastblockhash`, the final comparison uses that accepted head even when another branch ran last. A complete snapshot rejects unlisted nonempty accounts and nonzero storage slots. Partial snapshots only check storage for accounts that specify it.
+
 ## Lean 4 Formal Verification Oracle (`spec/lean/`)
 
 - Located in `spec/lean/EvmSpec/` (`Word.lean`, `Bytecode.lean`, `Gas.lean`, `Machine.lean`, `Theorems.lean`, `MultiFrame.lean`, `AmsterdamGas.lean`, `FrameTx.lean`, `Main.lean`).

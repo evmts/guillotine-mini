@@ -120,7 +120,7 @@ def generate_test_file(json_path: Path, output_dir: Path, specs_root: Path, repo
         zig_code.append("")
         zig_code.append("    // Read and parse the JSON test file")
         zig_code.append(f'    const json_path = "{json_abs_path}";')
-        zig_code.append("    const json_content = try std.fs.cwd().readFileAlloc(allocator, json_path, 100 * 1024 * 1024);")
+        zig_code.append("    const json_content = try std.Io.Dir.cwd().readFileAlloc(testing.io, json_path, allocator, .limited(100 * 1024 * 1024));")
         zig_code.append("    defer allocator.free(json_content);")
         zig_code.append("")
         # Match json.load() above when legacy fixtures repeat a key.
