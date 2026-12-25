@@ -722,7 +722,23 @@ pub fn build(b: *std.Build) void {
     });
     core_trim.addFileArg(optimizeWasm(b, core));
     core_trim.addArg("-o");
-    const core_binary = core_trim.addOutputFileArg("guillotine_mini_core.wasm");
+    const reordered = core_trim.addOutputFileArg("reordered.wasm");
+    // Restructure the optimized core before the final size pass. The full
+    // reactor and the standalone precompiles keep their original pipeline.
+    const core_compact = b.addSystemCommand(&.{
+        "wasm-opt",
+        "--low-memory-unused",
+        "--enable-bulk-memory",
+        "--enable-sign-ext",
+        "--enable-nontrapping-float-to-int",
+        "--flatten",
+        "--rereloop",
+        "-Oz",
+        "--converge",
+    });
+    core_compact.addFileArg(reordered);
+    core_compact.addArg("-o");
+    const core_binary = core_compact.addOutputFileArg("guillotine_mini_core.wasm");
     const full_binary = optimizeWasm(b, wasm_lib);
 
     const wasm_step = b.step("wasm", "Build the WASI reactor library");
