@@ -1,0 +1,12 @@
+{
+  "name": "port-4063-causal-debugger",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "bench": "node bench/capture.ts",
+    "fixtures": "node fixtures/compile.mjs",
+    "demo": "bun run demo/serve.ts"
+  },
+  "dependencies": { "@tevm/guillotine-mini": "0.2.1" }
+}
