@@ -271,7 +271,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             return switch (self.phase) {
                 .awaiting_data => needOutput(try self.outstandingRequest()) orelse error.InvalidAsyncState,
                 .awaiting_commit => .{ .ready_to_commit = .{ .changes_json = self.evm.getPendingStateChanges() } },
-                .idle => if (self.root_open) self.run(executeUntilYieldOrComplete) catch |err| self.fail(err) else error.InvalidAsyncState,
+                .idle => if (self.root_open) self.run(.resume_frame) catch |err| self.fail(err) else error.InvalidAsyncState,
             };
         }
 
@@ -322,13 +322,8 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             self.evm.storage.clear_async_request();
             self.phase = .idle;
 
-            switch (self.resume_mode) {
-                .resume_frame => return self.run(executeUntilYieldOrComplete) catch |err| return self.fail(err),
-                .restart => {
-                    self.openRoot() catch |err| return self.fail(err);
-                    return self.run(runMessage) catch |err| return self.fail(err);
-                },
-            }
+            if (self.resume_mode == .restart) self.openRoot() catch |err| return self.fail(err);
+            return self.run(self.resume_mode) catch |err| return self.fail(err);
         }
 
         /// Drop every trace of the transaction in flight.
@@ -365,6 +360,14 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             self.evm.gas_refund = 0;
         }
 
+        /// Roll back and drop the frames. The rollback restored every written slot in the
+        /// overlay, so the attempt's dirty marks are stale.
+        fn discardAttempt(self: *Self) void {
+            self.rollbackRoot();
+            self.evm.frames.clearRetainingCapacity();
+            if (self.evm.storage.storage_injector) |injector| injector.clearDirty();
+        }
+
         /// Cancel the transaction in flight, if any: roll back its uncommitted
         /// writes and invalidate its outstanding request and its pending commit
         /// acknowledgement. Called when a new transaction (async or synchronous)
@@ -373,9 +376,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         pub fn cancel(self: *Self) void {
             if (self.phase == .idle and !self.root_open) return;
             self.evm.finishAsyncObservation(.{ .success = false, .gas_left = 0, .output = &.{}, .error_info = "Cancelled" });
-            self.rollbackRoot();
-            self.evm.frames.clearRetainingCapacity();
-            if (self.evm.storage.storage_injector) |injector| injector.clearDirty();
+            self.discardAttempt();
             self.resetProtocolState();
         }
 
@@ -383,9 +384,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         /// protocol error): everything is rolled back, nothing stays suspended
         /// and nothing is offered for commit.
         fn abort(self: *Self) void {
-            self.rollbackRoot();
-            self.evm.frames.clearRetainingCapacity();
-            if (self.evm.storage.storage_injector) |injector| injector.clearDirty();
+            self.discardAttempt();
             self.endTransaction();
             self.resetProtocolState();
         }
@@ -460,9 +459,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
         fn finishFailure(self: *Self, result: CallResult) error{RehearsalComplete}!CallOrContinueOutput {
             if (self.rehearsing) return error.RehearsalComplete;
             self.evm.finishAsyncObservation(result);
-            self.rollbackRoot();
-            self.evm.frames.clearRetainingCapacity();
-            if (self.evm.storage.storage_injector) |injector| injector.clearDirty();
+            self.discardAttempt();
             self.endTransaction();
             self.resetProtocolState();
             return .{ .result = result };
@@ -485,11 +482,7 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             const evm = self.evm;
             const request = evm.async_restart_request;
 
-            self.rollbackRoot();
-            evm.frames.clearRetainingCapacity();
-            // The rollback restored every written slot in the overlay, so the
-            // marks of the abandoned attempt are stale.
-            if (evm.storage.storage_injector) |injector| injector.clearDirty();
+            self.discardAttempt();
             evm.clearAsyncRestart();
             // Suspended: reads between continuations must not register requests.
             evm.async_active = false;
@@ -512,32 +505,42 @@ pub fn AsyncExecutor(comptime EvmType: type, comptime CallParams: type, comptime
             };
 
             self.begin(params) catch |err| return self.fail(err);
-            return self.run(runMessage) catch |err| return self.fail(err);
+            return self.run(.restart) catch |err| return self.fail(err);
         }
 
-        /// Run one segment of the transaction, up to its next request or its end. While
-        /// rehearsing, the observers are detached for the segment. A rehearsal that reaches
-        /// the end is replayed from the root checkpoint with them attached. Every reply is
-        /// cached by then, so the replay takes the same path without asking the host.
-        fn run(self: *Self, comptime segment: anytype) !CallOrContinueOutput {
-            if (!self.rehearsing) return segment(self);
+        /// Run the transaction up to its next request or its end. While rehearsing, the
+        /// observers are detached. A rehearsal that reaches the end is replayed from the
+        /// root checkpoint with them attached. Every reply is cached by then, so the replay
+        /// takes the same path without asking the host.
+        fn run(self: *Self, first: ResumeMode) !CallOrContinueOutput {
             const evm = self.evm;
-            const inspector = evm.inspector;
-            const tracer = evm.tracer;
-            evm.inspector = null;
-            evm.tracer = null;
-            const outcome = segment(self);
-            evm.inspector = inspector;
-            evm.tracer = tracer;
-            return outcome catch |err| {
-                if (err != error.RehearsalComplete) return err;
-                self.rehearsing = false;
-                self.rollbackRoot();
-                evm.frames.clearRetainingCapacity();
-                if (evm.storage.storage_injector) |injector| injector.clearDirty();
-                try self.openRoot();
-                return self.runMessage();
-            };
+            var mode = first;
+            while (true) {
+                const inspector = evm.inspector;
+                const tracer = evm.tracer;
+                const detached = self.rehearsing;
+                if (detached) {
+                    evm.inspector = null;
+                    evm.tracer = null;
+                }
+                const outcome = switch (mode) {
+                    .resume_frame => self.executeUntilYieldOrComplete(),
+                    .restart => self.runMessage(),
+                };
+                // Undo only our own detach: an inspector may clear itself while it observes a run.
+                if (detached) {
+                    evm.inspector = inspector;
+                    evm.tracer = tracer;
+                }
+                return outcome catch |err| {
+                    if (err != error.RehearsalComplete) return err;
+                    self.rehearsing = false;
+                    self.discardAttempt();
+                    try self.openRoot();
+                    mode = .restart;
+                    continue;
+                };
+            }
         }
 
         /// Set up the transaction: scratch state, the message copy, warm sets,
@@ -906,6 +909,49 @@ test "AsyncExecutor - observers record one attempt when missing data restarts th
         }
         try testing.expect(std.mem.indexOf(u8, reports[0].written(), "SLOAD") != null);
         try testing.expectEqualStrings(reports[0].written(), reports[1].written());
+    }
+}
+
+test "AsyncExecutor - an inspector that clears itself during a call stays detached" {
+    const inspector_mod = @import("inspector.zig");
+    const OneShot = struct {
+        vm: *TestEvm,
+        exits: usize = 0,
+
+        const vtable: inspector_mod.Inspector.VTable = .{ .onExit = onExit };
+
+        fn onExit(ptr: *anyopaque, _: inspector_mod.FrameExitEvent) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.exits += 1;
+            self.vm.clearInspector();
+        }
+    };
+
+    for ([_]bool{ false, true }) |forked| {
+        var vm: TestEvm = undefined;
+        try vm.init(testing.allocator, null, .OSAKA, null, primitives.ZERO_ADDRESS, 0, null);
+        defer vm.deinit();
+        var injector = try StorageInjector.init(testing.allocator);
+        defer injector.deinit();
+        if (forked) vm.pending_storage_injector = &injector;
+        vm.pending_bytecode = &return_slot0;
+        var once = OneShot{ .vm = &vm };
+        vm.setInspector(.{ .ptr = &once, .vtable = &OneShot.vtable });
+
+        var output = try vm.callOrContinue(.{ .call = testCall(100_000) });
+        while (output != .result) {
+            output = try vm.callOrContinue(switch (output) {
+                .need_storage => |need| .{ .continue_with_storage = .{ .address = need.address, .slot = need.slot, .value = 7 } },
+                .need_code => |need| .{ .continue_with_code = .{ .address = need.address, .code = &.{} } },
+                .need_balance => |need| .{ .continue_with_balance = .{ .address = need.address, .balance = 0 } },
+                .need_nonce => |need| .{ .continue_with_nonce = .{ .address = need.address, .nonce = 0 } },
+                .ready_to_commit => .{ .continue_after_commit = {} },
+                .result => unreachable,
+            });
+        }
+        try testing.expect(output.result.success);
+        try testing.expectEqual(@as(usize, 1), once.exits);
+        try testing.expect(vm.inspector == null);
     }
 }
 
