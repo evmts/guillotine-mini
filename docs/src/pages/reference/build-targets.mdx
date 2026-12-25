@@ -24,7 +24,7 @@ Verified directly against `build.zig` and `test/differential/build_steps.zig`. R
 | `zig build unit` | Runs core EVM unit tests, `test-osaka-properties`, `test-header-validator`, and `test-spec-runner` |
 | `zig build test` | Runs `unit`, plus filled `specs` when `-Dspecs=true` |
 | `zig build test-utils` | Runs test runner utility and Thompson NFA filter tests (`test/utils.zig`) |
-| `zig build test-osaka-properties` | Runs Osaka execution and precompile property tests (`test/osaka_property_fuzz_test.zig`) |
+| `zig build test-osaka-properties` | Runs Osaka execution and precompile property tests (`test/osaka_property_fuzz_test.zig`, which includes `test/osaka_evm_fuzz_test.zig`) |
 | `zig build test-header-validator` | Runs PoS/fork block header validation tests (`test/specs/header_validator.zig`) |
 | `zig build test-spec-runner` | Runs `test/specs/runner.zig` unit tests without fixtures |
 | `zig build examples` / `run-examples` | Compiles / runs all ten Zig examples (`run-example-<name>` runs one) |

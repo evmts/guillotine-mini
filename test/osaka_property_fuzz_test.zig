@@ -1,8 +1,11 @@
-//! Deterministic campaigns run in the unit build. Each native fuzz target decodes
-//! bytes directly so mutations and minimized inputs retain their EVM meaning.
+//! Deterministic campaigns run in the unit build. Each native fuzz target reads one
+//! `Smith.slice` and decodes it directly, so mutations and minimized inputs retain their
+//! EVM meaning. `frameSeeds` adds the length prefix `Smith.slice` expects.
 const std = @import("std");
 const evm = @import("evm");
 const Address = @import("voltaire").Address;
+const bytecode_suite = @import("osaka_evm_fuzz_test.zig");
+const frameSeeds = bytecode_suite.frameSeeds;
 const Evm = evm.Evm(.{});
 const Frame = evm.Frame(.{});
 const t = std.testing;
@@ -11,6 +14,10 @@ const origin = Address.fromU256(0xcafe);
 const contract = Address.fromU256(0xc0de);
 const p256 = Address.fromU256(0x100);
 const modexp = Address.fromU256(5);
+
+test {
+    _ = bytecode_suite; // Runs its tests in this binary.
+}
 
 fn initTransaction(vm: *Evm, fork: evm.Hardfork) !void {
     try vm.init(t.allocator, null, fork, null, origin, 0, null);
@@ -77,7 +84,7 @@ fn fuzzClz(_: void, smith: *t.Smith) !void {
 }
 
 test "fuzz CLZ immediate" {
-    try t.fuzz({}, fuzzClz, .{ .corpus = &.{ "\xff", &([_]u8{1} ++ @as([31]u8, @splat(0))), &@as([32]u8, @splat(0xff)) } });
+    try t.fuzz({}, fuzzClz, .{ .corpus = &frameSeeds(&.{ "\xff", &([_]u8{1} ++ @as([31]u8, @splat(0))), &@as([32]u8, @splat(0xff)) }) });
 }
 
 const Lengths = struct {
@@ -252,7 +259,7 @@ fn fuzzModexp(_: void, smith: *t.Smith) !void {
 }
 
 test "fuzz ModExp lengths, exponent head and small operands" {
-    try t.fuzz({}, fuzzModexp, .{ .corpus = &.{ "\x04\x00\x04\x00\x04\x00", "\x04\x01", "\x00\x21\x00\x21\x00\x20\x01\xff\x80" } });
+    try t.fuzz({}, fuzzModexp, .{ .corpus = &frameSeeds(&.{ "\x04\x00\x04\x00\x04\x00", "\x04\x01", "\x00\x21\x00\x21\x00\x20\x01\xff\x80" }) });
 }
 
 const one_word = (@as([31]u8, @splat(0))) ++ [_]u8{1};
@@ -386,11 +393,11 @@ fn fuzzP256(_: void, smith: *t.Smith) !void {
 }
 
 test "fuzz P256VERIFY CALL and STATICCALL with deployed bytecode" {
-    const valid = signedInput(0);
-    try t.fuzz({}, fuzzP256, .{ .corpus = &.{
+    const valid = comptime signedInput(0);
+    try t.fuzz({}, fuzzP256, .{ .corpus = &frameSeeds(&.{
         "\x1a\xf3\x00\x01\xfe",                             "\x1a\xf4\x01\x01\xfe" ++ valid,
         "\x27\x10\x00\x08\x60\x42\x5f\x53\x60\x01\x5f\xf3",
-    } });
+    }) });
 }
 
 test "nested native precompile failures preserve the reason at zero gas" {
@@ -522,11 +529,11 @@ fn fuzzProgram(_: void, smith: *t.Smith) !void {
 }
 
 test "fuzz raw child bytecode and snapshot rollback" {
-    try t.fuzz({}, fuzzProgram, .{ .corpus = &.{
+    try t.fuzz({}, fuzzProgram, .{ .corpus = &frameSeeds(&.{
         "\xff\xff\x01\x02\x03\x04\x60\x03\x5f\x55\x5f\x5f\xfd",
         "\x00\x15\x00\x00\x01\x02\x7f",
         "\x00\x08\x00\x00\x01\x00\x60\x80\x1e",
-    } });
+    }) });
 }
 
 test "a reverting child cannot resurrect a slot cleared by its parent" {
@@ -543,4 +550,118 @@ test "a reverting child cannot resurrect a slot cleared by its parent" {
     try t.expect(result.gas_left > 0);
     try t.expect(!vm.storage.storage.contains(key));
     try t.expectEqual(1, vm.storage.get_original(contract, 0));
+}
+
+// ============================================================================
+// Hot-loop hand-off. Code over `EAGER_COMPILE_MAX_BYTES` (512) starts uncompiled on its
+// first call and moves to compiled code on the fourth backward jump.
+// ============================================================================
+
+const Uncompiled = evm.Evm(.{ .enable_compiled_interpreter = false });
+
+const HotLoop = struct {
+    code: [1024]u8 = @splat(0),
+    len: usize = 0,
+
+    fn emit(self: *HotLoop, bytes: []const u8) void {
+        @memcpy(self.code[self.len..][0..bytes.len], bytes);
+        self.len += bytes.len;
+    }
+
+    /// Count down from `counter` over random stack, memory, storage, GAS and LOG0 steps,
+    /// then return the memory they touched. The accumulator stays on top of the counter.
+    fn generate(r: std.Random) HotLoop {
+        const binary = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0b, 0x10, 0x14, 0x16, 0x18, 0x1a, 0x1b, 0x1c, 0x1d };
+        var p: HotLoop = .{};
+        p.emit(&.{ 0x60, r.intRangeAtMost(u8, 2, 24), 0x60, r.int(u8) });
+        const head: u8 = @intCast(p.len);
+        p.emit(&.{0x5b});
+        for (0..r.intRangeAtMost(usize, 1, 12)) |_| {
+            const word = 32 * r.uintLessThan(u8, 4);
+            switch (r.uintLessThan(u8, 8)) {
+                0, 1 => p.emit(&.{ 0x60, r.int(u8), binary[r.uintLessThan(usize, binary.len)] }),
+                2 => p.emit(&.{ 0x80, 0x60, word, 0x52 }), // MSTORE accumulator
+                3 => p.emit(&.{ 0x60, word, 0x51, 0x18 }), // XOR in a memory word
+                4 => p.emit(&.{ 0x80, 0x60, word, 0x55 }), // SSTORE accumulator
+                5 => p.emit(&.{ 0x60, word, 0x54, 0x01 }), // ADD a storage slot
+                6 => p.emit(&.{ 0x5a, 0x01 }), // ADD the remaining gas
+                else => p.emit(&.{ 0x60, 0x20, 0x60, word, 0xa0 }), // LOG0 one word
+            }
+        }
+        p.emit(&.{ 0x90, 0x60, 0x01, 0x90, 0x03, 0x90, 0x81, 0x60, head, 0x57 }); // Loop while --counter != 0.
+        p.emit(&.{ 0x60, 0x80, 0x52, 0x60, 0xa0, 0x5f, 0xf3 }); // RETURN words 0 to 3 and the accumulator.
+        return p;
+    }
+};
+
+fn callHotLoop(vm: anytype, gas: u64) @TypeOf(vm.*).CallResult {
+    return vm.call(.{ .call = .{ .caller = origin, .to = contract, .input = &.{}, .value = 0, .gas = gas } });
+}
+
+fn expectSameRun(want: anytype, want_vm: anytype, got: anytype, got_vm: anytype) !void {
+    try t.expectEqual(want.success, got.success);
+    try t.expectEqual(want.gas_left, got.gas_left);
+    try t.expectEqual(want.refund_counter, got.refund_counter);
+    try t.expectEqualSlices(u8, want.output, got.output);
+    try t.expectEqual(want.logs.len, got.logs.len);
+    for (want.logs, got.logs) |a, b| try t.expectEqualSlices(u8, a.data, b.data);
+    try t.expectEqual(want_vm.storage.storage.count(), got_vm.storage.storage.count());
+    var slots = want_vm.storage.storage.iterator();
+    while (slots.next()) |slot| try t.expectEqual(slot.value_ptr.*, got_vm.storage.storage.get(slot.key_ptr.*));
+}
+
+test "hot loops agree across step, uncompiled, hand-off, cached and eagerly compiled runs" {
+    var prng = std.Random.DefaultPrng.init(0xa57a_0512);
+    const r = prng.random();
+    var handoffs: usize = 0;
+    var successes: usize = 0;
+    const cases = 300;
+    for (0..cases) |i| {
+        const program = HotLoop.generate(r);
+        const gas: u64 = if (i % 4 == 0) r.uintAtMost(u64, 60_000) else 1_000_000;
+        const fork = forks[i % forks.len];
+        errdefer std.debug.print("hot loop case {d}, {t}, gas {d}, code {x}\n", .{ i, fork, gas, program.code[0..program.len] });
+
+        var tracer = evm.Tracer.init(t.allocator); // An enabled tracer selects `step()`.
+        defer tracer.deinit();
+        tracer.max_entries = 1;
+        tracer.enable();
+        var stepped: Evm = undefined;
+        try stepped.init(t.allocator, null, fork, null, origin, 0, null);
+        defer stepped.deinit();
+        stepped.setTracer(&tracer);
+        try stepped.code.put(contract, &program.code);
+
+        var uncompiled: Uncompiled = undefined;
+        try uncompiled.init(t.allocator, null, fork, null, origin, 0, null);
+        defer uncompiled.deinit();
+        try uncompiled.code.put(contract, &program.code);
+
+        var padded: Evm = undefined;
+        try padded.init(t.allocator, null, fork, null, origin, 0, null);
+        defer padded.deinit();
+        try padded.code.put(contract, &program.code);
+
+        // The same program without its padding is short enough to compile before it runs.
+        var eager: Evm = undefined;
+        try eager.init(t.allocator, null, fork, null, origin, 0, null);
+        defer eager.deinit();
+        try eager.code.put(contract, program.code[0..program.len]);
+
+        // The second call finds the compiled code of the first one in the cache.
+        for (0..2) |round| {
+            const want = callHotLoop(&stepped, gas);
+            try expectSameRun(want, &stepped, callHotLoop(&uncompiled, gas), &uncompiled);
+            try expectSameRun(want, &stepped, callHotLoop(&padded, gas), &padded);
+            try expectSameRun(want, &stepped, callHotLoop(&eager, gas), &eager);
+            if (want.success) successes += 1;
+            // A first call that skipped compilation and still left an entry was handed off.
+            const cache = &padded.code_cache;
+            if (round == 0 and !std.mem.allEqual(u64, &cache.seen_hashes, 0) and
+                std.mem.findScalar(bool, &cache.occupied, true) != null) handoffs += 1;
+        }
+    }
+    try t.expect(handoffs > cases / 2);
+    try t.expect(successes > cases);
+    try t.expect(successes < 2 * cases);
 }
