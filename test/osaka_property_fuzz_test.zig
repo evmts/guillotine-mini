@@ -12,6 +12,10 @@ const contract = Address.fromU256(0xc0de);
 const p256 = Address.fromU256(0x100);
 const modexp = Address.fromU256(5);
 
+test {
+    _ = @import("state_transition_test.zig");
+}
+
 fn initTransaction(vm: *Evm, fork: evm.Hardfork) !void {
     try vm.init(t.allocator, null, fork, null, origin, 0, null);
     errdefer vm.deinit();
