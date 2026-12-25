@@ -81,7 +81,7 @@
 }
 
 .tevm-hero h1 {
-	margin: 1rem 0 0.5rem;
+	margin: 1rem 0 0.9rem;
 	padding: 0;
 	border: none;
 	font-size: clamp(2.2rem, 5vw, 3.4rem);
@@ -154,7 +154,7 @@
 
 .tevm-install-code {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	gap: 0.75rem;
 	padding: 0.85rem 1rem;
 	font-family: var(--tevm-mono);
@@ -321,8 +321,21 @@
 }
 
 .gm-stepper-bar input {
-	flex: 1 1 16rem;
-	min-width: 10rem;
+	flex: 1 1 10rem;
+	min-width: 0;
+}
+
+.gm-stepper-bar .gm-stepper-gas {
+	flex: 0 0 7rem;
+}
+
+.gm-stepper-blurb {
+	margin: 0;
+	padding: 0.75rem 1rem;
+	border-top: 1px solid var(--tevm-border);
+	color: var(--tevm-text-muted);
+	font-size: 0.8rem;
+	line-height: 1.5;
 }
 
 .gm-btn {
@@ -334,11 +347,16 @@
 	color: var(--tevm-text);
 	font-size: 0.8rem;
 	font-weight: 600;
+	white-space: nowrap;
 	cursor: pointer;
 }
 
 .gm-btn:hover:not(:disabled) {
 	border-color: var(--tevm-accent);
+}
+
+.gm-btn:active:not(:disabled) {
+	background: var(--tevm-accent-soft);
 }
 
 .gm-btn:disabled {
@@ -350,6 +368,10 @@
 	border-color: transparent;
 	background: var(--tevm-accent);
 	color: var(--tevm-on-accent);
+}
+
+.gm-btn--primary:is(:hover, :active):not(:disabled) {
+	background: var(--tevm-accent-strong);
 }
 
 .gm-stepper-body {
@@ -409,11 +431,9 @@
 .gm-row[data-current='true'] {
 	background: var(--tevm-accent-soft);
 	outline: 1px solid var(--tevm-accent);
+	outline-offset: -1px;
 }
 
-.gm-row[data-done='true'] {
-	opacity: 0.55;
-}
 
 .gm-pc {
 	color: var(--tevm-text-muted);
@@ -422,6 +442,12 @@
 .gm-mnemonic {
 	color: var(--tevm-accent);
 	font-weight: 600;
+}
+
+/* Recede executed rows by hue and weight; fading them drops the text below AA contrast. */
+.gm-row[data-done='true'] .gm-mnemonic {
+	color: var(--tevm-text-muted);
+	font-weight: 400;
 }
 
 .gm-arg {
@@ -440,6 +466,7 @@
 .gm-stack {
 	display: flex;
 	flex-direction: column-reverse;
+	justify-content: flex-end;
 	gap: 0.25rem;
 	min-height: 4rem;
 	font-family: var(--tevm-mono);
@@ -470,6 +497,7 @@
 }
 
 .gm-empty {
+	margin: 0;
 	color: var(--tevm-text-muted);
 	font-family: var(--tevm-mono);
 	font-size: 0.78rem;
@@ -483,8 +511,8 @@
 }
 
 .gm-meter {
-	flex: 1 1 7rem;
-	padding: 0.45rem 0.6rem;
+	flex: 1 1 4.5rem;
+	padding: 0.45rem 0.55rem;
 	border: 1px solid var(--tevm-border);
 	border-radius: var(--tevm-radius-sm);
 	background: var(--tevm-bg-sunken);
@@ -492,6 +520,7 @@
 
 .gm-meter-label {
 	display: block;
+	white-space: nowrap;
 	color: var(--tevm-text-muted);
 	font-size: 0.68rem;
 	letter-spacing: 0.06em;
@@ -544,7 +573,12 @@
 	}
 }
 
-.tevm-hero-code {
+/*
+ * Raw `<code>` in components has no Vocs `data-v` marker, so it picks up the theme's block-code
+ * gutter instead of its inline treatment. Give it the same inline style as the hero.
+ */
+.tevm-hero-code,
+:is(.tevm-feature, .gm-diagram, .gm-stepper, .wp-root) :not(pre) > code:not([data-v]) {
 	padding: 0.1em 0.35em;
 	border: 1px solid var(--tevm-border);
 	border-radius: var(--tevm-radius-sm);
@@ -566,9 +600,10 @@
 
 .gm-diagram-header {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	gap: 0.75rem;
+	gap: 0.4rem 0.75rem;
 	padding: 0.65rem 1rem;
 	border-bottom: 1px solid var(--tevm-border);
 	background: var(--tevm-bg-sunken);
@@ -591,6 +626,7 @@
 	font-size: 0.7rem;
 	text-transform: uppercase;
 	letter-spacing: 0.05em;
+	white-space: nowrap;
 }
 
 .gm-diagram-canvas {
@@ -604,8 +640,9 @@
 .gm-diagram-canvas svg {
 	display: block;
 	width: 100%;
+	/* Keep labels legible on narrow screens: pan the drawing instead of shrinking its text. */
+	min-width: 42.5rem;
 	height: auto;
-	max-width: 100%;
 }
 
 .gm-diagram-caption {
@@ -772,6 +809,11 @@
 	cursor: pointer;
 }
 
+.gm-tab:hover {
+	border-color: var(--tevm-accent);
+	color: var(--tevm-text);
+}
+
 .gm-tab[aria-pressed='true'] {
 	border-color: var(--tevm-accent);
 	background: var(--tevm-accent);
@@ -901,7 +943,7 @@
 
 .gm-fork-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.5rem), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 12.5rem), 1fr));
 	gap: 0.55rem;
 	padding: 1rem;
 }
@@ -981,10 +1023,17 @@
 	font-size: 0.74rem;
 }
 
-:is(.gm-btn, .gm-tab, .gm-fork-node, .tevm-button, .tevm-site-card):focus-visible,
+:is(.gm-btn, .gm-tab, .gm-fork-node, .gm-reveal summary, .tevm-button, .tevm-site-card):focus-visible,
 :is(.gm-stepper, .wp-root) :is(select, input, textarea, button):focus-visible {
 	outline: 2px solid var(--tevm-accent);
 	outline-offset: 2px;
+}
+
+/* Scroll areas and list rows are clipped by their frame, so their ring sits inside it. */
+.gm-scroll:focus-visible,
+.wp-root .wp-step-row:focus-visible {
+	outline: 2px solid var(--tevm-accent);
+	outline-offset: -2px;
 }
 
 .gm-stepper-bar input[aria-invalid='true'] {
@@ -992,6 +1041,9 @@
 }
 
 @media (max-width: 36rem) {
+	.tevm-hero {
+		padding: 2rem 1.25rem;
+	}
 	.gm-stepper-bar {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1006,6 +1058,13 @@
 	}
 	.gm-row {
 		column-gap: 0.3rem;
+	}
+}
+
+/* iOS zooms the page when a focused field is under 16px. */
+@media (pointer: coarse) {
+	:is(.gm-stepper-bar, .wp-root .wp-field) :is(select, input, textarea) {
+		font-size: 1rem;
 	}
 }
 

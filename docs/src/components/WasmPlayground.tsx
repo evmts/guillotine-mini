@@ -1,6 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ScrollRegion } from './ScrollRegion'
+import { useFollowCurrent } from './useFollowCurrent'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1058,7 +1060,7 @@ function MemoryHexView({ memoryHex }: { memoryHex: string | null | undefined }) 
 		})
 	}
 	return (
-		<div className="wp-mem-wrap">
+		<ScrollRegion className="wp-mem-wrap" label="Memory">
 			{rows.map((r) => (
 				<div key={r.offset} className="wp-mem-row">
 					<span className="wp-mem-off">{r.offset}</span>
@@ -1066,7 +1068,7 @@ function MemoryHexView({ memoryHex }: { memoryHex: string | null | undefined }) 
 					<span className="wp-mem-ascii">{r.ascii}</span>
 				</div>
 			))}
-		</div>
+		</ScrollRegion>
 	)
 }
 
@@ -1142,6 +1144,7 @@ export function WasmPlayground() {
 	const [playing, setPlaying] = useState<boolean>(false)
 	const [activeTab, setActiveTab] = useState<'trace' | 'flamegraph' | 'calls' | 'output'>('trace')
 	const [showFolded, setShowFolded] = useState<boolean>(false)
+	const timelineRef = useFollowCurrent<HTMLDivElement>(`${activeTab}:${stepIndex}`, result)
 
 	const activePreset = useMemo(
 		() => PRESETS.find((p) => p.id === presetId) ?? null,
@@ -1389,7 +1392,7 @@ export function WasmPlayground() {
 							<input
 								type="file"
 								accept=".wasm,application/wasm"
-								style={{ display: 'none' }}
+								className="wp-file-input"
 								onChange={(e) => void onUploadWasm(e.target.files?.[0] ?? null)}
 							/>
 						</label>
@@ -1588,7 +1591,7 @@ export function WasmPlayground() {
 					)}
 				</div>
 
-				{runError && <p className="gm-note gm-note--error">{runError}</p>}
+				{runError && <p className="gm-note gm-note--error" role="alert">{runError}</p>}
 
 				{result?.revertInfo && (
 					<div className="wp-revert-box">
@@ -1668,6 +1671,7 @@ export function WasmPlayground() {
 												setStepIndex(0)
 											}}
 											title="First step"
+											aria-label="First step"
 										>
 											|&lt;
 										</button>
@@ -1714,12 +1718,15 @@ export function WasmPlayground() {
 												setStepIndex(result.steps.length - 1)
 											}}
 											title="Last step"
+											aria-label="Last step"
 										>
 											&gt;|
 										</button>
 										<input
 											type="range"
 											className="wp-slider"
+											aria-label="Trace step"
+											aria-valuetext={`Step ${stepIndex + 1} of ${result.steps.length}`}
 											min={0}
 											max={Math.max(0, result.steps.length - 1)}
 											value={stepIndex}
@@ -1737,7 +1744,7 @@ export function WasmPlayground() {
 										{/* Left: Trace Timeline */}
 										<div className="wp-pane">
 											<p className="gm-pane-title">EIP-3155 Execution Timeline</p>
-											<div className="wp-step-list">
+											<div className="wp-step-list" ref={timelineRef}>
 												{result.steps.map((s, idx) => (
 													<button
 														key={`${idx}-${s.pc}-${s.op}`}
@@ -1873,13 +1880,14 @@ export function WasmPlayground() {
 								</div>
 							</div>
 							{showFolded ? (
-								<pre className="wp-pre">{result.flamegraphFolded || '(no gas samples)'}</pre>
+								<ScrollRegion as="pre" className="wp-pre" label="Folded stacks">
+									{result.flamegraphFolded || '(no gas samples)'}
+								</ScrollRegion>
 							) : (
-								<div
-									className="wp-svg-wrap"
-									// SVG comes strictly from our own XML-escaped FlamegraphCollector / synthesizer.
-									dangerouslySetInnerHTML={{ __html: result.flamegraphSvg }}
-								/>
+								<ScrollRegion className="wp-svg-wrap" label="Gas flamegraph">
+									{/* SVG comes strictly from our own XML-escaped FlamegraphCollector / synthesizer. */}
+									<div dangerouslySetInnerHTML={{ __html: result.flamegraphSvg }} />
+								</ScrollRegion>
 							)}
 						</div>
 					)}
@@ -1900,24 +1908,30 @@ export function WasmPlayground() {
 						<div className="wp-panel wp-output-stack">
 							<div>
 								<p className="gm-pane-title">Return / Revert Data</p>
-								<pre className="wp-pre">{result.outputHex}</pre>
+								<ScrollRegion as="pre" className="wp-pre" label="Return / Revert Data">
+									{result.outputHex}
+								</ScrollRegion>
 							</div>
 							{result.revertInfo && (
 								<div>
 									<p className="gm-pane-title">Decoded Revert JSON</p>
-									<pre className="wp-pre">{JSON.stringify(result.revertInfo, null, 2)}</pre>
+									<ScrollRegion as="pre" className="wp-pre" label="Decoded Revert JSON">
+										{JSON.stringify(result.revertInfo, null, 2)}
+									</ScrollRegion>
 								</div>
 							)}
 							<div>
 								<p className="gm-pane-title">Generated EIP-2930 Access List</p>
-								<pre className="wp-pre">{JSON.stringify(result.accessList, null, 2)}</pre>
+								<ScrollRegion as="pre" className="wp-pre" label="Generated EIP-2930 Access List">
+									{JSON.stringify(result.accessList, null, 2)}
+								</ScrollRegion>
 							</div>
 							{result.stateChangesJson && (
 								<div>
 									<p className="gm-pane-title">Async State Changes (ready_to_commit)</p>
-									<pre className="wp-pre">
+									<ScrollRegion as="pre" className="wp-pre" label="Async State Changes">
 										{JSON.stringify(JSON.parse(result.stateChangesJson), null, 2)}
-									</pre>
+									</ScrollRegion>
 								</div>
 							)}
 						</div>
@@ -2017,11 +2031,26 @@ const PLAYGROUND_CSS = `
 	align-items: center;
 	cursor: pointer;
 }
+.wp-file-label {
+	position: relative;
+}
+.wp-file-label:has(:focus-visible) {
+	outline: 2px solid var(--tevm-accent);
+	outline-offset: 2px;
+}
+/* Visually hidden but still focusable, so the picker opens from the keyboard. */
+.wp-file-input {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
 .wp-banner-err {
 	margin: 0.55rem 0 0;
 	font-family: var(--tevm-mono);
 	font-size: 0.74rem;
-	color: #dc2626;
+	color: light-dark(#b91c1c, #f87171);
 }
 
 .wp-controls {
@@ -2031,9 +2060,15 @@ const PLAYGROUND_CSS = `
 	padding: 1rem;
 }
 .wp-row-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+	display: flex;
+	flex-wrap: wrap;
 	gap: 0.7rem;
+}
+.wp-row-grid > .wp-field {
+	flex: 2 1 min(100%, 15rem);
+}
+.wp-row-grid > .wp-field--sm {
+	flex: 1 1 8rem;
 }
 .wp-field {
 	min-width: 0;
@@ -2048,6 +2083,7 @@ const PLAYGROUND_CSS = `
 .wp-field select,
 .wp-field textarea {
 	width: 100%;
+	min-height: 2.5rem;
 	padding: 0.45rem 0.6rem;
 	border: 1px solid var(--tevm-border-strong);
 	border-radius: var(--tevm-radius-sm);
@@ -2060,6 +2096,13 @@ const PLAYGROUND_CSS = `
 .wp-inline-input {
 	display: flex;
 	gap: 0.4rem;
+}
+.wp-inline-input input {
+	flex: 1;
+	min-width: 0;
+}
+.wp-inline-input .gm-btn {
+	flex-shrink: 0;
 }
 .wp-blurb {
 	margin: 0;
@@ -2161,6 +2204,7 @@ const PLAYGROUND_CSS = `
 	padding: 0.75rem;
 	background: var(--tevm-bg-sunken);
 	min-width: 0;
+	container-type: inline-size;
 }
 .wp-step-list {
 	max-height: 26rem;
@@ -2204,9 +2248,14 @@ const PLAYGROUND_CSS = `
 }
 .wp-meters {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 0.45rem;
 	margin-bottom: 0.75rem;
+}
+@container (min-width: 36rem) {
+	.wp-meters {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
 }
 .wp-mem-wrap {
 	max-height: 11rem;
@@ -2259,6 +2308,7 @@ const PLAYGROUND_CSS = `
 }
 .wp-svg-wrap svg {
 	width: 100%;
+	min-width: 42.5rem;
 	height: auto;
 	display: block;
 }

@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useMemo, useState } from 'react'
+import { ScrollRegion } from './ScrollRegion'
 
 const MOD = 1n << 256n
 const MAX = MOD - 1n
@@ -539,7 +540,7 @@ export function OpcodeStepper() {
 				<input
 					aria-label="Gas limit"
 					inputMode="numeric"
-					style={{ flex: '0 0 7rem' }}
+					className="gm-stepper-gas"
 					value={String(gasLimit)}
 					onChange={(e) => onGasChange(e.target.value)}
 				/>
@@ -562,7 +563,7 @@ export function OpcodeStepper() {
 					) : instructions.length === 0 ? (
 						<p className="gm-empty">Paste some hex bytecode to disassemble it.</p>
 					) : (
-						<div className="gm-code">
+						<ScrollRegion className="gm-code" label="Bytecode" follow={state}>
 							{instructions.map((ins) => (
 								<div
 									key={ins.pc}
@@ -576,7 +577,7 @@ export function OpcodeStepper() {
 									<span className="gm-gas">{OPS[ins.opcode]?.gas ? `${OPS[ins.opcode]?.gas}g` : ''}</span>
 								</div>
 							))}
-						</div>
+						</ScrollRegion>
 					)}
 				</div>
 
@@ -647,9 +648,7 @@ export function OpcodeStepper() {
 			</div>
 
 			{example && (
-				<p className="gm-note" style={{ margin: 0, borderLeft: 'none', background: 'transparent' }}>
-					{example.blurb}
-				</p>
+				<p className="gm-stepper-blurb">{example.blurb}</p>
 			)}
 		</div>
 	)

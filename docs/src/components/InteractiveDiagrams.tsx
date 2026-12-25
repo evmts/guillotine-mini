@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { ScrollRegion } from './ScrollRegion'
 
 type GasTab = 'access' | 'memory' | 'sstore'
 
@@ -77,7 +78,7 @@ export function GasCostVisual() {
 			)}
 
 			{tab === 'memory' && (
-				<div className="gm-diagram-canvas">
+				<ScrollRegion className="gm-diagram-canvas" label="Memory expansion curve">
 					<svg viewBox="0 0 760 205" role="img" aria-label="Quadratic EVM memory gas cost curve">
 						<line x1="60" y1="165" x2="720" y2="165" stroke="var(--tevm-border-strong)" strokeWidth="1.2" />
 						<line x1="60" y1="20" x2="60" y2="165" stroke="var(--tevm-border-strong)" strokeWidth="1.2" />
@@ -125,7 +126,7 @@ export function GasCostVisual() {
 							dashed line = linear 3w term (dominates under ~16 KB)
 						</text>
 					</svg>
-				</div>
+				</ScrollRegion>
 			)}
 
 			{tab === 'sstore' && (
@@ -324,7 +325,7 @@ export function HardforkTimeline() {
 					</button>
 				))}
 			</div>
-			<div className="gm-fork-detail">
+			<div className="gm-fork-detail" aria-live="polite">
 				<h4>
 					Hardfork.{active.id} ({active.year})
 				</h4>
