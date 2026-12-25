@@ -28,8 +28,10 @@ export function describeRoot(rec: Recorder, r: InputRoot, names: Names = {}): st
   const slot = BigInt(r.slot);
   const own = packedName(vars, slot.toString(), at);
   if (own) return `${contract}.${own}`;
-  const base = slotName(rec, r.slotNode, slot, vars, names);
-  const member = packedName(vars, `${baseSlot(rec, r.slotNode, slot)}[]`, at);
+  // Repair steps can come from another run with different node numbering.
+  const node = r.slotNode < rec.graph.count && rec.graph.big(r.slotNode) === slot ? r.slotNode : -1;
+  const base = slotName(rec, node, slot, vars, names);
+  const member = packedName(vars, `${baseSlot(rec, node, slot)}[]`, at);
   const range = r.len < 32 ? ` (bytes ${r.byte}-${r.byte + r.len - 1})` : "";
   return `${contract}.${base}${member ? `.${member}` : range}`;
 }

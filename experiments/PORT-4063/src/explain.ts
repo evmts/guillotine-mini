@@ -156,7 +156,7 @@ class FlipSearch {
       if (this.succeeds(root, v)) return this.tighten(root, from, v, "succeeds", guard);
     }
     if (guard === NO_NODE) return null;
-    for (const v of new Set(near)) if (this.advances(root, v, guard)) return this.tighten(root, from, v, "advances", guard);
+    for (const v of new Set(c ? near : [...near, ...far])) if (this.advances(root, v, guard)) return this.tighten(root, from, v, "advances", guard);
     return null;
   }
 

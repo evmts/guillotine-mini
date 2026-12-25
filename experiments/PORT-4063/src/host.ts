@@ -162,8 +162,9 @@ export function readRoot(s: Scenario, r: InputRoot): bigint | null {
 
 export function writeRoot(s: Scenario, r: InputRoot, value: bigint): Scenario {
   if (r.kind === "calldata") {
+    if (value < 0n || value >= 1n << BigInt(8 * r.len)) throw new RangeError("calldata value exceeds field");
     const digits = value.toString(16).padStart(r.len * 2, "0");
-    return { ...s, data: s.data.slice(0, 2 + r.start * 2) + digits + s.data.slice(2 + (r.start + r.len) * 2) };
+    return { ...s, data: s.data.slice(0, 2 + r.start * 2).padEnd(2 + r.start * 2, "0") + digits + s.data.slice(2 + (r.start + r.len) * 2) };
   }
   const account = (address: string, change: (a: Account) => Account): Scenario =>
     ({ ...s, accounts: { ...s.accounts, [address]: change(s.accounts[address] ?? {}) } });

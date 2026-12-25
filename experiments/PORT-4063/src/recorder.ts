@@ -309,7 +309,9 @@ export class Recorder {
       if (first > CODE_NODE && shadow.off[off] === 0) {
         let i = 1;
         while (i < 32 && shadow.node[off + i] === first && shadow.off[off + i] === i) i++;
-        if (i === 32 && g.kind[first] !== Kind.Calldata) return this.push(f, step, first, false);
+        // Opaque return buffers and external code have provenance but no captured word.
+        if (i === 32 && g.kind[first] !== Kind.Calldata && g.kind[first] !== Kind.Env &&
+            !(g.kind[first] === Kind.Op && g.aux[first] === -1)) return this.push(f, step, first, false);
       }
     }
     const runs = this.runs(shadow, off, 32, true);
