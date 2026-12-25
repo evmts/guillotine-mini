@@ -88,10 +88,21 @@ describe.skipIf(!dir)("edge worker execution on the real WASM engine", () => {
     expect(await estimate({ bytecode: "0x60015400", accessList })).toBe(21_000n + 2_400n + 1_900n + 103n);
   });
 
+  test("access list gas matches replay with the returned list", async () => {
+    const call = { to: TARGET, bytecode: "0x60015400" };
+    const { result } = await rpc<{ result: { accessList: unknown[]; gasUsed: Hex } }>({
+      id: 1, method: "eth_createAccessList", params: [call],
+    });
+    expect(result.accessList.length).toBeGreaterThan(0);
+    expect(BigInt(result.gasUsed)).toBe(await estimate({ ...call, accessList: result.accessList }));
+  });
+
   test("contract creation and unknown tracers are refused instead of answered wrongly", async () => {
     for (const method of ["eth_call", "eth_estimateGas", "eth_createAccessList", "debug_traceCall"]) {
-      const answer = await rpc({ id: 1, method, params: [{ data: "0x6001600c60003960016000f300" }] });
-      expect(answer.error?.code).toBe(-32602);
+      for (const call of [{}, { data: "0x" }, { input: "0x" }, { data: "0x6001600c60003960016000f300" }]) {
+        const answer = await rpc({ id: 1, method, params: [call] });
+        expect(answer.error?.code).toBe(-32602);
+      }
     }
     const params = [{ bytecode: "0x00" }, "latest", { tracer: "prestateTracer" }];
     const traced = await rpc({ id: 1, method: "debug_traceCall", params });

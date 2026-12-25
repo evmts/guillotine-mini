@@ -94,23 +94,32 @@ export class GuillotineEvm {
     return this.handle;
   }
 
+  private assertIdle(): void {
+    this.assertLive();
+    if (this.busy) throw new Error("GuillotineEvm instance is busy. Await pending calls before synchronous access.");
+  }
+
   setBalance(address: BytesInput, balance: bigint | number): void {
+    this.assertIdle();
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(address), (a) =>
       this.bridge.withBytes(toWordBytes(balance), (b) => assertOk(this.bridge.exports.evm_set_balance(h, a, b), "evm_set_balance")));
   }
   setCode(address: BytesInput, code: BytesInput): void {
+    this.assertIdle();
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(address), (a) =>
       this.bridge.withBytes(toBytes(code), (c, n) => assertOk(this.bridge.exports.evm_set_code(h, a, c, n), "evm_set_code")));
   }
   setStorage(address: BytesInput, slot: bigint | number | BytesInput, value: bigint | number | BytesInput): void {
+    this.assertIdle();
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(address), (a) =>
       this.bridge.withBytes(toWordBytes(slot), (s) =>
         this.bridge.withBytes(toWordBytes(value), (v) => assertOk(this.bridge.exports.evm_set_storage(h, a, s, v), "evm_set_storage"))));
   }
   getStorage(address: BytesInput, slot: bigint | number | BytesInput): bigint {
+    this.assertIdle();
     const h = this.assertLive();
     return this.bridge.withBytes(toAddressBytes(address), (a) =>
       this.bridge.withBytes(toWordBytes(slot), (s) =>
@@ -120,11 +129,13 @@ export class GuillotineEvm {
         })));
   }
   setNonce(address: BytesInput, nonce: bigint | number): void {
+    this.assertIdle();
     const h = this.assertLive();
     this.bridge.withBytes(toAddressBytes(address), (a) => assertOk(this.bridge.exports.evm_set_nonce(h, a, BigInt(nonce)), "evm_set_nonce"));
   }
   /** Default ORIGIN for every call. `CallOptions.origin` overrides it for one call. */
   setOrigin(origin: BytesInput): void {
+    this.assertIdle();
     this.applyOrigin(origin);
     this.origin = origin;
   }
@@ -134,6 +145,7 @@ export class GuillotineEvm {
   }
   /** Default GASPRICE for every call. `CallOptions.gasPrice` overrides it for one call. */
   setGasPrice(gasPrice: bigint | number): void {
+    this.assertIdle();
     this.applyGasPrice(gasPrice);
     this.gasPrice = gasPrice;
   }
@@ -142,6 +154,10 @@ export class GuillotineEvm {
     this.bridge.withBytes(toWordBytes(gasPrice), (p) => assertOk(this.bridge.exports.evm_set_gas_price(h, p), "evm_set_gas_price"));
   }
   setBlockContext(ctx: Partial<BlockContextOptions>): void {
+    this.assertIdle();
+    this.applyBlockContext(ctx);
+  }
+  private applyBlockContext(ctx: Partial<BlockContextOptions>): void {
     const h = this.assertLive();
     const b = { ...this.blockCtx, ...ctx };
     const buf = new Uint8Array(180);
@@ -157,6 +173,7 @@ export class GuillotineEvm {
   }
   /** Default access list for every call. `CallOptions.accessList` overrides it for one call. */
   setAccessList(entries: ReadonlyArray<AccessListEntry>): void {
+    this.assertIdle();
     this.applyAccessList(entries);
     this.accessList = [...entries];
   }
@@ -181,6 +198,7 @@ export class GuillotineEvm {
   }
   /** Default blob hashes for every call. `CallOptions.blobHashes` overrides them for one call. */
   setBlobHashes(hashes: ReadonlyArray<BytesInput>): void {
+    this.assertIdle();
     this.applyBlobHashes(hashes);
     this.blobHashes = [...hashes];
   }
@@ -237,6 +255,10 @@ export class GuillotineEvm {
   }
 
   callSync(params: CallOptions): CallResult {
+    this.assertIdle();
+    return this.executeSync(params);
+  }
+  private executeSync(params: CallOptions): CallResult {
     const h = this.assertLive();
     this.configureCall(params);
     this.bridge.exports.evm_execute(h);
@@ -248,10 +270,17 @@ export class GuillotineEvm {
    * An idle instance starts `run` synchronously.
    */
   private exclusive<T>(run: () => Promise<T>): Promise<T> {
-    const task = this.busy ? this.busy.then(run) : run();
-    const release = (): void => { if (this.busy === settled) this.busy = null; };
-    const settled: Promise<void> = task.then(release, release);
+    // Reserve the handle before invoking provider code, even if the provider re-enters us.
+    const previous = this.busy;
+    let done!: () => void;
+    const settled = new Promise<void>((resolve) => { done = resolve; });
     this.busy = settled;
+    const task = previous ? previous.then(run) : run();
+    const release = (): void => {
+      if (this.busy === settled) this.busy = null;
+      done();
+    };
+    void task.then(release, release);
     return task;
   }
   /** Execute with an observer enabled and read it before another execution replaces it. */
@@ -263,12 +292,12 @@ export class GuillotineEvm {
       enable(h);
       try {
         // Without a provider there is nothing to await: read in the same turn as the execution.
-        return read(h, this.provider ? await this.callFork(params, this.provider) : this.callSync(params));
+        return read(h, this.provider ? await this.callFork(params, this.provider) : this.executeSync(params));
       } finally { disable?.(h); }
     });
   }
   call(params: CallOptions): Promise<CallResult> {
-    return this.exclusive(async () => this.provider ? this.callFork(params, this.provider) : this.callSync(params));
+    return this.exclusive(async () => this.provider ? this.callFork(params, this.provider) : this.executeSync(params));
   }
   private async callFork(params: CallOptions, provider: StateProvider): Promise<CallResult> {
     const h = this.assertLive();
@@ -276,7 +305,7 @@ export class GuillotineEvm {
     const blockTag = normalizeBlockTag(rawTag);
     if (provider.getBlockByNumber) {
       const hdr = await provider.getBlockByNumber(blockTag);
-      if (hdr) this.setBlockContext({ blockNumber: hdr.number, timestamp: hdr.timestamp, gasLimit: hdr.gasLimit, baseFee: hdr.baseFeePerGas, coinbase: hdr.coinbase, prevRandao: hdr.prevRandao });
+      if (hdr) this.applyBlockContext({ blockNumber: hdr.number, timestamp: hdr.timestamp, gasLimit: hdr.gasLimit, baseFee: hdr.baseFeePerGas, coinbase: hdr.coinbase, prevRandao: hdr.prevRandao });
     }
     this.configureCall(params);
     const outcome = await driveAsyncExecution(this.bridge, h, provider, { blockTag: rawTag });

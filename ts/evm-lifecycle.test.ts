@@ -88,6 +88,17 @@ describe.skipIf(!wasm)("GuillotineEvm lifecycle on the real WASM engine", () => 
     expect((await fork.flamegraphSvg(params)).folded).toBe((await local.flamegraphSvg(params)).folded);
   });
 
+  test("sync mutations cannot replace an execution waiting for its provider", async () => {
+    using evm = await open({ stateProvider: provider() });
+    const waiting = evm.call({ bytecode: RETURN_SLOT_0 });
+    expect(() => evm.callSync({ bytecode: "0x00" })).toThrow(/busy/);
+    expect(() => evm.setGasPrice(10n)).toThrow(/busy/);
+    expect(() => evm.setBlockContext({ timestamp: 10n })).toThrow(/busy/);
+    expect(() => evm.setStorage(TARGET, 0, 1)).toThrow(/busy/);
+    expect((await waiting).outputHex).toBe(word(100));
+    evm.setGasPrice(10n);
+  });
+
   test("dispose waits for a call suspended on its provider", async () => {
     let answer: (value: Hex) => void = () => {};
     const evm = await open({ stateProvider: provider({ getStorageAt: () => new Promise<Hex>((done) => { answer = done; }) }) });

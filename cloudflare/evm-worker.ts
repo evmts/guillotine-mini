@@ -200,8 +200,7 @@ async function handleSingleRpc(
   const hardfork = (env.HARDFORK ?? "osaka") as HardforkName;
 
   // The EVM would run a creation as a call to the default target and report plausible nonsense.
-  const calldata = callObj.data ?? callObj.input ?? "0x";
-  if (SUPPORTED_METHODS.some((name) => name === req.method) && !callObj.to && !callObj.bytecode && calldata !== "0x") {
+  if (!callObj.to && !callObj.bytecode) {
     return rpcErr(id, -32602, "Contract creation is not supported: `to` is required");
   }
 
@@ -251,10 +250,14 @@ async function handleSingleRpc(
     }
 
     if (req.method === "eth_createAccessList") {
-      const { result, accessList } = await evm.createAccessList(callOpts);
+      const { accessList } = await evm.createAccessList(callOpts);
+      // Charge both the intrinsic list cost and the execution cost with those slots warm.
+      // Discovery can mutate state, so replay on a fresh instance just as gas probes do.
+      using replay = await createEvm(evmOptions);
+      const result = await replay.call({ ...callOpts, accessList });
       return rpcOk(id, {
         accessList,
-        gasUsed: toHexQuantity(transactionGas(callObj, hardfork, result.gasUsed)),
+        gasUsed: toHexQuantity(transactionGas({ ...callObj, accessList }, hardfork, result.gasUsed)),
         ...(result.success ? {} : { error: "execution reverted" }),
       });
     }

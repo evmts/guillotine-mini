@@ -47,7 +47,7 @@ describe("@tevm/guillotine-mini public barrel exports & edge worker", () => {
       });
 
     test("control: a supported EVM method reads the invalid binary and returns its RPC error", async () => {
-      const req = post({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{}, "latest"] });
+      const req = post({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to: "0x0000000000000000000000000000000000000200" }, "latest"] });
       const wasm = new Response(invalidWasm);
       const res = await handleEvmWorkerRequest(req, {}, { wasm });
       expect(wasm.bodyUsed).toBe(true);
