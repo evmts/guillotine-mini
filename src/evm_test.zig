@@ -3723,6 +3723,62 @@ test "R3-001: a committed async SSTORE is what the next synchronous transaction 
     try testing.expectEqual(@as(u256, 7), try r3SyncSlot5(&vm));
 }
 
+test "seeded storage follows committed writes and ignores rolled back ones with an injector" {
+    const testing = std.testing;
+
+    var vm: Evm = undefined;
+    try vm.init(testing.allocator, null, .OSAKA, null, r1_caller, 0, null);
+    defer vm.deinit();
+    var injector = try StorageInjector.init(testing.allocator);
+    defer injector.deinit();
+    vm.pending_storage_injector = &injector;
+    try vm.setStoragePrestate(.{ .address = r1_contract.bytes, .slot = 5 }, 5);
+
+    // REVERT and cancellation while suspended (SSTORE(5, 7); SLOAD(6)) keep the seed.
+    const reverted = try r3RunAsync(&vm, &(r3_store_slot5_7 ++ [_]u8{ 0x60, 0x00, 0x60, 0x00, 0xfd }));
+    try testing.expect(reverted == .result and !reverted.result.success);
+    try testing.expectEqual(@as(u256, 5), try r3SyncSlot5(&vm));
+    vm.setBytecode(&(r3_store_slot5_7 ++ [_]u8{ 0x60, 0x06, 0x54, 0x00 }));
+    try testing.expect((try vm.callOrContinue(.{ .call = r2CallParams(0) })) == .need_storage);
+    try testing.expectEqual(@as(u256, 5), try r3SyncSlot5(&vm));
+
+    // An async commit is what later synchronous and async transactions read.
+    const committed = try r3RunAsync(&vm, &(r3_store_slot5_7 ++ [_]u8{0x00}));
+    try testing.expect(committed == .ready_to_commit);
+    try testing.expect((try vm.callOrContinue(.{ .continue_after_commit = {} })).result.success);
+    try testing.expectEqual(@as(u256, 7), try r3SyncSlot5(&vm));
+    const read = try r3RunAsync(&vm, &r3_return_slot5);
+    try testing.expect(read == .ready_to_commit);
+    const read_result = (try vm.callOrContinue(.{ .continue_after_commit = {} })).result;
+    try testing.expectEqual(@as(u256, 7), try r1Word(read_result.output));
+
+    // A synchronous commit of zero is kept too: SSTORE(5, 0); STOP.
+    vm.setBytecode(&[_]u8{ 0x60, 0x00, 0x60, 0x05, 0x55, 0x00 });
+    try testing.expect(vm.call(r2CallParams(0)).success);
+    try testing.expectEqual(@as(u256, 0), try r3SyncSlot5(&vm));
+}
+
+test "seeded storage of a self-destructed account stays deleted with an injector" {
+    const testing = std.testing;
+
+    var vm: Evm = undefined;
+    try vm.init(testing.allocator, null, .BERLIN, null, r1_caller, 0, null);
+    defer vm.deinit();
+    var injector = try StorageInjector.init(testing.allocator);
+    defer injector.deinit();
+    vm.pending_storage_injector = &injector;
+    try vm.code.put(r2_child, &[_]u8{ 0x60, 0x00, 0xff }); // SELFDESTRUCT(0)
+    try vm.setStoragePrestate(.{ .address = r2_child.bytes, .slot = 3 }, 9);
+
+    // The slot is never written, so only the account deletion can clear it.
+    vm.setBytecode(&(r2Call(r2_child, 0, 0xffff, 0) ++ [_]u8{0x00}));
+    try testing.expect(vm.call(r2CallParams(0)).success);
+    try testing.expect(!vm.code.contains(r2_child));
+    vm.setBytecode(&[_]u8{0x00});
+    try testing.expect(vm.call(r2CallParams(0)).success);
+    try testing.expectEqual(@as(u256, 0), r1Slot(&vm, r2_child, 3));
+}
+
 test "R3-002: deinit rolls back a suspended async transaction on an external host" {
     const testing = std.testing;
     // SSTORE(1, 9) through the host, then SLOAD(0) suspends.

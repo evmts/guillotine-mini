@@ -1984,11 +1984,22 @@ pub fn Evm(comptime config: EvmConfig) type {
 
         /// End-of-transaction effects that apply only when the transaction succeeded:
         /// delete self-destructed accounts (EIP-6780) and touched empty accounts (EIP-161),
-        /// then let the injector cache follow the committed storage writes. Never fails.
+        /// then let the injector cache and storage seeds follow the committed state. Never fails.
         pub noinline fn commitTransaction(self: *Self) void {
             self.cleanup_selfdestructed_accounts_end_of_tx();
             self.cleanup_touched_empty_accounts_end_of_tx();
             self.storage.commitInjectorWrites();
+            self.commitStoragePrestate();
+        }
+
+        /// Injector-backed transactions rebuild their storage overlay from `storage_prestate`,
+        /// so the seeds must follow committed writes and deletions. The overlay held every seed
+        /// at transaction start: a missing entry belonged to a deleted account and reads zero.
+        /// Updates in place, so it never fails. No-op without an injector.
+        fn commitStoragePrestate(self: *Self) void {
+            if (self.storage.storage_injector == null) return;
+            var seeds = self.storage_prestate.iterator();
+            while (seeds.next()) |seed| seed.value_ptr.* = self.storage.storage.get(seed.key_ptr.*) orelse 0;
         }
 
         /// Drop everything scoped to the finished transaction so nothing leaks into the next

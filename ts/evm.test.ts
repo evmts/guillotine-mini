@@ -174,6 +174,34 @@ describe("GuillotineEvm SDK", () => {
     }
   });
 
+  test("setStorage seeds follow committed calls when a StateProvider is attached", async () => {
+    const dir = findWasmDir();
+    if (!dir) return;
+
+    const wasmBytes = new Uint8Array(readFileSync(resolve(dir, "guillotine_mini.wasm")));
+    const provider: StateProvider = {
+      getStorageAt: async () => `0x${"00".repeat(32)}`,
+      getBalance: async () => 0n,
+      getCode: async () => new Uint8Array(0),
+      getTransactionCount: async () => 0n,
+    };
+    const evm = await createEvm({ wasm: wasmBytes, hardfork: "osaka", stateProvider: provider });
+    try {
+      const readSlot0 = async (): Promise<number | undefined> =>
+        (await evm.call({ bytecode: "0x5f545f5260205ff3" })).output[31];
+      evm.setStorage("0x0000000000000000000000000000000000000200", 0n, 5n);
+      expect(await readSlot0()).toBe(5);
+      // SSTORE(0, 9), REVERT(0, 0)
+      expect((await evm.call({ bytecode: "0x60095f555f5ffd" })).success).toBe(false);
+      expect(await readSlot0()).toBe(5);
+      // SSTORE(0, 6), STOP
+      expect((await evm.call({ bytecode: "0x60065f5500" })).success).toBe(true);
+      expect(await readSlot0()).toBe(6);
+    } finally {
+      evm.dispose();
+    }
+  });
+
   test("executes real modular guillotine_mini_core.wasm + modular precompiles via universal wasi-shim", async () => {
     const dir = findWasmDir();
     const requiredModular = ["guillotine_mini_core.wasm", "precompile-02.wasm", "precompile-04.wasm", "precompile-100.wasm"];
