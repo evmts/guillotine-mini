@@ -7,14 +7,11 @@
 //!   - arbitrary random bytecode stability across six forks
 //! Part B: native `std.testing.fuzz` target for arbitrary bytecode on Osaka and Prague.
 //!
-//! Wiring: the test module needs the `evm` (src/root.zig) and `voltaire` imports,
-//! the same pair `test/specs/runner.zig` uses.
+//! Wiring: `osaka_property_fuzz_test.zig` imports this file, so `zig build unit`,
+//! `zig build test` and `zig build test-osaka-properties` run it.
 //!
-//! Tests named `KNOWN-BUG` assert the specification behavior and fail (or abort the
-//! process, for the `panic` one) until the interpreter defect they name is patched.
-//! See fuzz-logs/fable-4-guillotine-evm.md for the file:line of each defect.
-//! Defects are cited by function and expression, not line: src/ was being edited while
-//! this suite was written (2026-11-22) and line numbers kept moving.
+//! Tests named `regression` pin interpreter defects that were fixed after this suite was
+//! written. Their comments describe the code before each fix.
 
 const std = @import("std");
 const evm_mod = @import("evm");
@@ -1702,7 +1699,7 @@ test "property: P256VERIFY via STATICCALL returns 32 bytes when valid and nothin
 // Part A.5: specification mismatches found by reading the interpreter
 // ============================================================================
 
-test "KNOWN-BUG: zero-length CALLDATACOPY/CODECOPY/RETURNDATACOPY/EXTCODECOPY charge no memory expansion" {
+test "regression: zero-length CALLDATACOPY/CODECOPY/RETURNDATACOPY/EXTCODECOPY charge no memory expansion" {
     // Spec: a zero-size copy never extends memory (calculate_gas_extend_memory skips size 0).
     // src/instructions/handlers_context.zig calldatacopy, codecopy, extcodecopy and
     // returndatacopy call `frame.memoryExpansionCost(dest + len)` and charge it even when
@@ -1736,7 +1733,7 @@ test "KNOWN-BUG: zero-length CALLDATACOPY/CODECOPY/RETURNDATACOPY/EXTCODECOPY ch
     }
 }
 
-test "KNOWN-BUG: zero-length copies and logs succeed at any 256-bit memory offset" {
+test "regression: zero-length copies and logs succeed at any 256-bit memory offset" {
     // Spec: with size 0 the memory offset is never used. The interpreter rejects offsets
     // above u32 with OutOfBounds before looking at the length:
     // `std.math.cast(u32, dest_offset) orelse return error.OutOfBounds` in calldatacopy and
@@ -1766,7 +1763,7 @@ test "KNOWN-BUG: zero-length copies and logs succeed at any 256-bit memory offse
     }
 }
 
-test "KNOWN-BUG: CALLDATACOPY/CODECOPY/CALLDATALOAD read zeros from source offsets near or above 2^32" {
+test "regression: CALLDATACOPY/CODECOPY/CALLDATALOAD read zeros from source offsets near or above 2^32" {
     // Spec: reads past the end of calldata or code yield zero bytes for any 256-bit source
     // offset. The interpreter fails with OutOfBounds when the source offset exceeds u32
     // (`std.math.cast(u32, offset)` in calldatacopy and codecopy) or when offset + i wraps
@@ -2024,14 +2021,20 @@ test "property: random bytecode never panics, overspends gas, or leaks on six fo
 
 test "property: unbounded self-recursion terminates within its gas limit on every fork" {
     // PUSH1 0 x5, ADDRESS, GAS, CALL, STOP: recurse with all available gas until gas or the
-    // 1024-frame depth limit stops it (pre-Tangerine forks forward everything).
+    // 1024-frame depth limit stops it. Before EIP-150, CALL charges the requested gas on top
+    // of its own cost, so asking for everything that is left halts the first frame.
     const code = [_]u8{ 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00, Op.ADDRESS, Op.GAS, Op.CALL, Op.STOP };
 
     for (stability_forks) |fork| {
         errdefer std.debug.print("self-recursion failed: fork={s}\n", .{@tagName(fork)});
         const result = try run(fork, .nested, &code, &[_]u8{}, 100_000);
-        try std.testing.expect(result.success);
-        try std.testing.expect(result.gas_left <= 100_000);
+        if (fork.isBefore(.TANGERINE_WHISTLE)) {
+            try std.testing.expect(!result.success);
+            try std.testing.expectEqual(@as(u64, 0), result.gas_left);
+        } else {
+            try std.testing.expect(result.success);
+            try std.testing.expect(result.gas_left <= 100_000);
+        }
     }
 }
 
@@ -2056,8 +2059,27 @@ fn isForkAgnostic(code: []const u8) bool {
     return true;
 }
 
-fn fuzzArbitraryBytecode(_: void, input: []const u8) anyerror!void {
-    const code = input[0..@min(input.len, fuzz_max_code_length)];
+/// Frame raw seeds the way `Smith.slice` reads them: a little-endian u32 length, then the bytes.
+pub fn frameSeeds(comptime raw: []const []const u8) [raw.len][]const u8 {
+    var framed: [raw.len][]const u8 = undefined;
+    inline for (raw, &framed) |bytes, *out| {
+        out.* = comptime &(std.mem.toBytes(std.mem.nativeToLittle(u32, bytes.len)) ++ bytes[0..bytes.len].*);
+    }
+    return framed;
+}
+
+test "framed seeds reach a fuzz target unchanged" {
+    const raw = [_][]const u8{ "", "\xff", "\x04\x00\x04\x00", "\x1a\xf3\x00\x01\xfe" };
+    for (raw, frameSeeds(&raw)) |bytes, framed| {
+        var smith: std.testing.Smith = .{ .in = framed };
+        var buffer: [8]u8 = undefined;
+        try std.testing.expectEqualSlices(u8, bytes, buffer[0..smith.slice(&buffer)]);
+    }
+}
+
+fn fuzzArbitraryBytecode(_: void, smith: *std.testing.Smith) anyerror!void {
+    var buffer: [fuzz_max_code_length]u8 = undefined;
+    const code = buffer[0..smith.slice(&buffer)];
 
     // The same bytes serve as calldata so CALLDATA* opcodes see fuzzer-controlled data.
     const osaka = try checkProgram(.OSAKA, code, code, fuzz_gas_limit);
@@ -2073,7 +2095,7 @@ fn fuzzArbitraryBytecode(_: void, input: []const u8) anyerror!void {
 
 test "fuzz: arbitrary bytecode on Osaka and Prague with bounded gas" {
     try std.testing.fuzz({}, fuzzArbitraryBytecode, .{
-        .corpus = &.{
+        .corpus = &frameSeeds(&.{
             // PUSH1 1, CLZ, return top
             "\x60\x01\x1e\x60\x00\x52\x60\x20\x60\x00\xf3",
             // TSTORE then TLOAD the same slot, return it
@@ -2102,7 +2124,7 @@ test "fuzz: arbitrary bytecode on Osaka and Prague with bounded gas" {
             "\x60\x01\x60\x00\x55\x60\x00\x54\xfe",
             // Undefined opcode 0x0c
             "\x0c",
-        },
+        }),
     });
 }
 
@@ -2110,9 +2132,7 @@ test "fuzz: arbitrary bytecode on Osaka and Prague with bounded gas" {
 // Part C: memory arguments beyond what gas can pay for
 //
 // These run last. Each asserts the specification outcome: an ordinary out-of-gas failure,
-// never an integer-overflow or @intCast panic. The first two guard overflows that were
-// patched in the working copy while this suite was written (`+` became `+|`); the third
-// still aborts the test process in Debug and ReleaseSafe.
+// never an integer-overflow or @intCast panic.
 // ============================================================================
 
 test "regression: MLOAD/MSTORE/MSTORE8 at offsets in [2^24, 2^32) run out of gas" {
@@ -2168,7 +2188,7 @@ test "regression: copy opcodes with a destination past 16 MiB run out of gas" {
     }
 }
 
-test "KNOWN-BUG(panic): CALL-family opcodes with out-of-range memory arguments run out of gas" {
+test "regression: CALL-family opcodes with out-of-range memory arguments run out of gas" {
     // src/instructions/handlers_system.zig call, callcode, delegatecall and staticcall
     // compute `in_end` and `out_end` as `@as(u64, @intCast(offset)) + @as(u64, @intCast(length))`
     // from u256 stack words before any gas is charged. Cases 0-2 below hit the casts and the

@@ -158,6 +158,7 @@ test {
     _ = @import("havoc_fuzz_test.zig");
     _ = @import("oom_latch.zig");
     _ = @import("instructions/handlers_stack_test.zig");
+    _ = @import("instructions/handlers_eip8024_test.zig");
     _ = @import("instructions/frame_interface.zig");
     _ = @import("instructions/handlers_arithmetic_test.zig");
     _ = @import("instructions/handlers_comparison_test.zig");
