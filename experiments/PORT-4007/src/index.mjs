@@ -36,7 +36,7 @@ export function createForkRunner(options) {
   let compiled;
   const module = () => (compiled ??= rest.wasm instanceof WebAssembly.Module ? Promise.resolve(rest.wasm) : WebAssembly.compile(rest.wasm));
 
-  /** Sent alongside the block header, so it costs no extra round trip. */
+  /** Sent alongside the block header. A slow hint can delay the first scout pass. */
   async function askNode(params, tag) {
     if (!nodeHint || !params.to || params.bytecode !== undefined) return [];
     const hex = (v) => `0x${BigInt(v).toString(16)}`;
@@ -66,8 +66,13 @@ export function createForkRunner(options) {
       const k = m.kind + m.address + (m.slot ?? "");
       return !asked.has(k) && !state[m.kind].has(m.address + (m.slot ?? "")) && !!asked.add(k);
     };
-    let hinted = null; // the hint's own fetch, once the node has answered
-    hint.then((items) => { const fresh = items.filter(isNew); if (fresh.length) { stats.hinted = fresh.length; hinted = state.fetch(fresh); } }).catch(() => {});
+    // A late hint must never start reads after the authoritative run begins.
+    const items = await hint;
+    const predicted = items.filter(isNew);
+    if (predicted.length) {
+      stats.hinted = predicted.length;
+      try { await state.fetch(predicted); } catch (e) { stats.hintError = String(e); }
+    }
     let reach = 0; // how deep earlier passes were still finding reads
     for (let round = 0; round < maxRounds; round++) {
       const t = performance.now();
@@ -77,17 +82,16 @@ export function createForkRunner(options) {
       stats.steps += plan.steps;
       reach = Math.max(reach, plan.lastFind ?? 0);
       const fresh = plan.misses.filter(isNew);
-      if (fresh.length === 0 && hinted === null) return;
+      if (fresh.length === 0) return;
       stats.rounds++;
       if (fresh.length) await state.fetch(fresh);
-      if (hinted) { await hinted; hinted = null; }
     }
   }
 
   async function run(params, method = "call", ...args) {
     const stats = { rounds: 0, scoutMs: 0, steps: 0, fetched: 0, late: 0 };
-    const hint = askNode(params, params.blockTag ?? blockTag);
-    hint.catch(() => {}); // a node without the method is normal
+    const tag = params.blockTag ?? blockTag;
+    const hint = askNode(params, typeof tag === "bigint" ? `0x${tag.toString(16)}` : tag).catch(() => []);
     const [state, wasm] = await Promise.all([pinState(client, params.blockTag ?? blockTag), module()]);
     for (const [address, o] of Object.entries(params.overrides ?? {})) {
       const a = address.slice(2).toLowerCase();

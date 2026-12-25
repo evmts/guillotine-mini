@@ -13,6 +13,7 @@ const quantity = (v, what) => {
 
 export class RpcClient {
   constructor(url, { fetch: fetchFn = globalThis.fetch, headers = {}, maxBatch = 100, concurrency = 16 } = {}) {
+    if (![maxBatch, concurrency].every(n => Number.isSafeInteger(n) && n > 0)) throw new RangeError("invalid RPC limits");
     Object.assign(this, { url, fetchFn, headers, maxBatch, concurrency, id: 1, batching: true, batchRefusals: 0 });
   }
   async post(body) {
@@ -34,17 +35,20 @@ export class RpcClient {
       let r;
       try { r = await this.post(part.map(([method, params], i) => ({ jsonrpc: "2.0", id: base + i, method, params }))); } catch { r = null; }
       if (!Array.isArray(r)) return false;
+      const ids = new Set();
       for (const item of r) {
-        const i = item.id - base;
-        if (i >= 0 && i < part.length && !item.error) out[from + i] = item.result;
+        if (!Number.isSafeInteger(item?.id) || item.id < base || item.id >= base + part.length || ids.has(item.id)) return false;
+        ids.add(item.id);
       }
+      if (ids.size !== part.length) return false;
+      for (const item of r) if (!item.error) out[from + item.id - base] = item.result;
       return true;
     };
     if (this.batching && requests.length > 1) {
       const starts = [];
       for (let i = 0; i < requests.length; i += this.maxBatch) starts.push(i);
       const ok = await Promise.all(starts.map(chunk));
-      if (ok.every(Boolean)) return out;
+      if (ok.every(Boolean)) { this.batchRefusals = 0; return out; }
       // One refusal may be a blip; two in a row means the endpoint does not batch.
       if (++this.batchRefusals >= 2 || starts.length === 1) this.batching = false;
     }
@@ -101,18 +105,29 @@ export class PinnedState extends KnownState {
       getBalance: (a) => this.demand("balance", a),
       getCode: (a) => this.demand("code", a),
       getTransactionCount: (a) => this.demand("nonce", a),
-      getBlockByNumber: async () => this.block,
+      getBlockByNumber: async (tag) => {
+        const key = typeof tag === "bigint" ? `0x${tag.toString(16)}` : tag;
+        if (key === this.tag || key === "latest") return this.block;
+        const raw = await this.client.single("eth_getBlockByNumber", [key, false]);
+        return raw ? header(raw) : null;
+      },
     };
   }
 }
 
 export async function pinState(client, blockTag = "latest") {
+  if (typeof blockTag === "bigint") blockTag = `0x${blockTag.toString(16)}`;
   const raw = await client.single("eth_getBlockByNumber", [blockTag, false]);
   if (!raw) throw new Error(`block ${blockTag} not found`);
-  const block = {
+  const block = header(raw);
+  return new PinnedState(client, block, `0x${block.number.toString(16)}`);
+}
+
+function header(raw) {
+  return {
+    hash: raw.hash,
     number: quantity(raw.number, "number"), timestamp: quantity(raw.timestamp, "timestamp"),
     gasLimit: quantity(raw.gasLimit ?? "0x1c9c380", "gasLimit"), baseFeePerGas: quantity(raw.baseFeePerGas ?? "0x0", "baseFeePerGas"),
     coinbase: raw.miner ?? `0x${"00".repeat(20)}`, prevRandao: raw.mixHash ?? raw.difficulty ?? `0x${"00".repeat(32)}`,
   };
-  return new PinnedState(client, block, `0x${block.number.toString(16)}`);
 }
