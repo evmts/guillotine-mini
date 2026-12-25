@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ScrollRegion } from './ScrollRegion'
 
 function DiagramFrame({
 	title,
@@ -17,7 +18,9 @@ function DiagramFrame({
 				<span className="gm-diagram-title">{title}</span>
 				{badge ? <span className="gm-diagram-badge">{badge}</span> : null}
 			</div>
-			<div className="gm-diagram-canvas">{children}</div>
+			<ScrollRegion className="gm-diagram-canvas" label={title}>
+				{children}
+			</ScrollRegion>
 			{caption ? <figcaption className="gm-diagram-caption">{caption}</figcaption> : null}
 		</figure>
 	)
