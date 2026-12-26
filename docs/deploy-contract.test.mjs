@@ -17,7 +17,7 @@ const vercel = JSON.parse(read('docs/vercel.json'))
 const pkg = JSON.parse(read('docs/package.json'))
 
 test('docs site is built by Vocs, not another generator', () => {
-  assert.equal(pkg.scripts.build, 'vocs build')
+  assert.equal(pkg.scripts.build, 'vocs build && node stage-playground.mjs')
   assert.ok(pkg.devDependencies.vocs, 'vocs must be a docs devDependency')
   for (const f of ['astro.config.mjs', 'astro.config.ts', 'astro.config.js']) {
     assert.ok(!existsSync(join(docs, f)), `unexpected ${f}: update vercel.json outputDirectory`)
@@ -69,4 +69,13 @@ test('deploy stages the build artifact into docs/public before the Vercel rebuil
     )
   }
   assert.match(deploy, /rm -rf docs\/public-staging/)
+})
+
+test('direct Vercel builds install the exact released playground reactor', () => {
+  const name = '@tevm/guillotine-mini'
+  const locked = JSON.parse(read('docs/package-lock.json')).packages['node_modules/' + name]
+  assert.match(pkg.devDependencies[name], /^\d+\.\d+\.\d+$/)
+  assert.equal(locked.version, pkg.devDependencies[name])
+  assert.ok(locked.integrity)
+  assert.ok(existsSync(join(docs, 'stage-playground.mjs')))
 })
