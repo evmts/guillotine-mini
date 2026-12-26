@@ -153,3 +153,109 @@ test('fallthrough into a JUMPDEST only explains a branch with a different target
 	steps[2].stack[1] = '0x4'
 	assert.equal(fail(steps).confidence, 'limited')
 })
+
+// The caller tests CALL's success bit, then forwards the entire child payload.
+// Use a short child that reverts with 32 bytes of zero-initialized memory.
+function nestedTrace() {
+	return [
+		step(17, 0xf1, '0x0', '0x0', '0x0', '0x0', '0x0', '0x202', '0x186a0'),
+		{ ...step(0, 0x60), depth: 2 },
+		{ ...step(2, 0x5f, '0x20'), depth: 2 },
+		{ ...step(3, 0xfd, '0x20', '0x0'), depth: 2, error: 'execution reverted' },
+		step(18, 0x60, '0x0'),
+		step(20, 0x57, '0x0', '0x1f'),
+		step(21, 0x3d),
+		step(22, 0x60, '0x20'),
+		step(24, 0x60, '0x20', '0x0'),
+		step(26, 0x3e, '0x20', '0x0', '0x0'),
+		step(27, 0x3d),
+		step(28, 0x60, '0x20'),
+		{ ...step(30, 0xfd, '0x20', '0x0'), error: 'execution reverted' },
+	]
+}
+
+test('links the child revert to the caller’s result check and full return-data copy', () => {
+	const steps = nestedTrace()
+	const answer = fail(steps)
+	assert.equal(answer.confidence, 'observed')
+	assert.equal(answer.branchStep, 5)
+	assert.equal(answer.failureStep, 12)
+	assert.match(answer.summary, /inner call reverted.*same 32 bytes/)
+	assert.deepEqual(answer.evidence, [
+		{ step: 0, label: 'CALL (depth 1)', value: '0x' + '202'.padStart(40, '0') },
+		{ step: 3, label: 'REVERT (depth 2)', value: 'CALL returned 0' },
+		{ step: 5, label: 'JUMPI', value: 'Did not jump' },
+		{ step: 9, label: 'RETURNDATACOPY', value: '32 bytes' },
+	])
+	assert.equal(explainFailure({ success: true, steps }), null)
+})
+
+test('a caller can test a duplicated and inverted result without forwarding data', () => {
+	const steps = [
+		...nestedTrace().slice(0, 4),
+		step(18, 0x80, '0x0'), step(19, 0x15, '0x0', '0x0'),
+		step(20, 0x60, '0x0', '0x1'), step(22, 0x57, '0x0', '0x1', '0x18'),
+		step(24, 0x5b, '0x0'), step(25, 0x5f, '0x0'),
+		step(26, 0x5f, '0x0', '0x0'), step(27, 0xfd, '0x0', '0x0', '0x0'),
+	]
+	const answer = fail(steps)
+	assert.deepEqual(answer.evidence.map(e => e.step), [0, 3, 5, 7])
+	assert.match(answer.summary, /inner call reverted.*jump led to REVERT/)
+	assert.doesNotMatch(answer.summary, /bytes/)
+})
+
+test('ignoring the child failure and testing an unrelated zero cannot implicate the child', () => {
+	const call = nestedTrace().slice(0, 4)
+	const answer = fail([
+		...call, step(18, 0x50, '0x0'), step(19, 0x34),
+		step(20, 0x60, '0x0'), step(22, 0x57, '0x0', '0x1a'),
+		step(23, 0x5f), step(24, 0x5f, '0x0'), step(25, 0xfd, '0x0', '0x0'),
+	])
+	assert.match(answer.summary, /Call value was 0 wei/)
+	assert.deepEqual(answer.evidence.map(e => e.step), [5, 7])
+	const ignored = fail([...call, step(18, 0x50, '0x0'), ...nestedTrace().slice(6).map(s => ({ ...s, pc: s.pc - 2 }))])
+	assert.equal(ignored.confidence, 'limited')
+	assert.deepEqual(ignored.evidence, [])
+})
+
+test('mismatched frames, exceptional exits and partial payloads remain unexplained', () => {
+	for (const change of [
+		(s: ReturnType<typeof nestedTrace>) => { s[0].op = 0xf4 }, // DELEGATECALL
+		(s: ReturnType<typeof nestedTrace>) => { s[0].stack.shift() },
+		(s: ReturnType<typeof nestedTrace>) => { s[1].stack.push('0x0') },
+		(s: ReturnType<typeof nestedTrace>) => { s[2].depth = 3 },
+		(s: ReturnType<typeof nestedTrace>) => { s.splice(2, 1) },
+		(s: ReturnType<typeof nestedTrace>) => { s[3].op = 0xf3 },
+		(s: ReturnType<typeof nestedTrace>) => { Object.assign(s[3], { error: 'out of gas' }) },
+		(s: ReturnType<typeof nestedTrace>) => { s[3].stack[0] = '0x24' },
+		(s: ReturnType<typeof nestedTrace>) => { s[4].pc++ },
+		(s: ReturnType<typeof nestedTrace>) => { s[4].stack[0] = '0x1' },
+		(s: ReturnType<typeof nestedTrace>) => { s[6].depth = 2 },
+		(s: ReturnType<typeof nestedTrace>) => { s[7].stack[0] = '0x10' },
+		(s: ReturnType<typeof nestedTrace>) => { s[9].stack[1] = '0x1' },
+		(s: ReturnType<typeof nestedTrace>) => { s[9].stack[2] = '0x1' },
+		(s: ReturnType<typeof nestedTrace>) => { s[9].op = 0x37 }, // CALLDATACOPY
+		(s: ReturnType<typeof nestedTrace>) => { s[12].stack[1] = '0x1' },
+	]) {
+		const steps = nestedTrace()
+		change(steps)
+		const answer = fail(steps)
+		assert.equal(answer.confidence, 'limited', String(change))
+		assert.deepEqual(answer.evidence, [])
+	}
+})
+
+test('the CALL flag must occupy the traced slot and preserve the caller’s lower words', () => {
+	const steps = nestedTrace()
+	for (const row of steps) {
+		if (row.depth === 1) row.stack.unshift('0x0')
+	}
+	assert.equal(fail(steps).confidence, 'observed')
+	steps[0].stack[0] = '0x1'
+	assert.equal(fail(steps).confidence, 'limited')
+	steps[0].stack[0] = '0x0'
+	// Swap two equal zeros. The branch now tests the word from before CALL.
+	steps.splice(4, 0, step(18, 0x90, '0x0', '0x0'))
+	for (const row of steps.slice(5)) row.pc++
+	assert.equal(fail(steps).confidence, 'limited')
+})
