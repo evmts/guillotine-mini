@@ -23,7 +23,8 @@ async function check(browser, width) {
 	const success = page.locator('.wp-badge--ok')
 	const click = name => page.getByRole('button', { name }).first().click()
 	await success.waitFor()
-	await preset.selectOption('allowance')
+	await click('Check a payment')
+	assert.equal(new URL(page.url()).searchParams.get('example'), 'allowance')
 	await panel.waitFor()
 	assert.match(await panel.innerText(), /100.*40/)
 	assert.equal(await panel.locator('button').count(), 5)
@@ -36,6 +37,7 @@ async function check(browser, width) {
 	}
 	assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
 	if (process.env.SCREENSHOT_DIR) {
+		await panel.evaluate(e => e.scrollIntoView({block: 'center', behavior: 'instant'}))
 		await panel.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'panel-' + width + '.png') })
 	}
 
@@ -57,6 +59,7 @@ async function check(browser, width) {
 	await click('Local Bytecode Sandbox')
 	await click('Run with 40 tokens')
 	await success.waitFor()
+	await page.getByText(/check passed and no funds moved/).waitFor()
 	deliver()
 	assert.equal(await panel.count(), 0)
 	await click('Run with 100 tokens')
@@ -76,13 +79,15 @@ async function check(browser, width) {
 	assert.match(await panel.innerText(), /100.*40/)
 	await click('Execute in WASM')
 	await success.waitFor()
+	assert.equal(await page.locator('.wp-passed').count(), 0)
 	// Replace the payroll code with SLOAD(1) and return the word.
 	await page.getByLabel('Bytecode (hex)').fill('0x60015460005260206000f3')
 	await click('Execute in WASM')
 	await success.waitFor()
 	await click(/^Output & Access List/)
 	assert.equal(await page.locator('.wp-output-stack pre').first().innerText(), '0x' + '0'.repeat(64))
-	await preset.selectOption('nested-call-revert')
+	await click('Trace a vault error')
+	assert.equal(new URL(page.url()).searchParams.get('example'), 'nested-call-revert')
 	await panel.waitFor()
 	assert.match(await panel.innerText(), /100 bytes/)
 	assert.equal(await panel.locator('button').count(), 5)
@@ -95,12 +100,37 @@ async function check(browser, width) {
 	}
 	assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
 	if (process.env.SCREENSHOT_DIR) {
+		await panel.evaluate(e => e.scrollIntoView({block: 'center', behavior: 'instant'}))
 		await panel.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'nested-' + width + '.png') })
 	}
 	assert.match(await page.locator('.wp-revert-box').innerText(), /Insufficient vault balance/)
 	await preset.selectOption('fibonacci')
+	assert.equal(new URL(page.url()).searchParams.has('example'), false)
 	await success.waitFor()
 	assert.equal(await panel.count(), 0)
+	await page.emulateMedia({ colorScheme: 'dark' })
+	for (const id of ['allowance', 'nested-call-revert', 'unknown']) {
+		const url = new URL(page.url())
+		url.searchParams.set('example', id)
+		url.searchParams.set('bytecode', '0xdeadbeef')
+		await page.goto(url.href, { waitUntil: 'domcontentloaded' })
+		if (id === 'unknown') {
+			await success.waitFor()
+			assert.equal(await preset.inputValue(), 'fibonacci')
+		} else {
+			await panel.waitFor()
+			assert.equal(await preset.inputValue(), id)
+			assert.match(await panel.innerText(), id === 'allowance' ? /Payroll requested 100/ : /vault rejected/)
+			await panel.locator('button').first().press('Enter')
+			assert.equal(await slider.inputValue(), id === 'allowance' ? '1' : '7')
+			assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+			if (process.env.SCREENSHOT_DIR) {
+				await panel.evaluate(e => e.scrollIntoView({block: 'center', behavior: 'instant'}))
+				await panel.screenshot({ path: join(process.env.SCREENSHOT_DIR, id + '-dark-' + width + '.png') })
+			}
+		}
+		assert.notEqual(await page.getByLabel('Bytecode (hex)').inputValue(), '0xdeadbeef')
+	}
 	assert.deepEqual(errors, [])
 	console.log(width, 'passed')
 	await page.close()

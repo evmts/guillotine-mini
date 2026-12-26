@@ -7,15 +7,13 @@ import { WasmPlayground } from '../components/WasmPlayground'
 
 # Live WASM Playground & Debugger
 
-Run **real consensus EVM execution** directly in your browser using `guillotine_mini.wasm` (a WASI Preview 1 WebAssembly reactor with Voltaire's linked crypto precompiles: SHA-256, BN254, BLS12-381, KZG, and Osaka's EIP-7951 `P256VERIFY`).
-
-Pick a preset or paste custom hex bytecode and calldata, choose any hardfork from **Frontier** through **Osaka**, or switch to **RPC Tx Replay** to lazily fetch live contract state over JSON-RPC using the async `evm_call_ffi` / `evm_continue_ffi` protocol.
+Run a contract in your browser and step through the instructions that decided the outcome. Start with a payment over its limit or follow an error across two contracts. Both examples run locally without a wallet.
 
 <WasmPlayground />
 
 ## See why a payment failed
 
-1. Choose **Payroll allowance** in the local sandbox. The example requests 100 tokens. The contract allows 40.
+1. Select **Check a payment** in the local sandbox. The example requests 100 tokens. The contract allows 40.
 2. In **Why the last run stopped**, select the storage read or calldata read to inspect the exact step. The stack shown is the state *before* that instruction. The next step shows the value it produced.
 3. Select the comparison and the jump to follow the decision to revert. Choose **Run with 40 tokens** to run the same code at the limit. It succeeds. This example checks an allowance without transferring funds. Replacing the payroll bytecode removes its sample allowance.
 
@@ -23,7 +21,7 @@ The debugger follows the recorded stack through simple comparisons and branches 
 
 ## Follow an error across two contracts
 
-Choose **Nested CALL + Error(string) REVERT**. The outer contract calls a vault. The vault returns an error that says “Insufficient vault balance”. Which contract produced that message?
+Select **Trace a vault error**. The outer contract calls a vault. The vault returns an error that says “Insufficient vault balance”. Which contract produced that message?
 
 1. Open **CALL** and the inner **REVERT**. The vault runs at depth 2 and supplies the error.
 2. Inspect **JUMPI** at depth 1. The call returned zero, so the caller skipped its success path.
@@ -32,6 +30,8 @@ Choose **Nested CALL + Error(string) REVERT**. The outer contract calls a vault.
 This example uses a fixed error message. The vault reads a storage slot but discards the value, so the debugger cannot blame that slot for the failure. The explanation requires a recorded call result, a supported branch and a matching revert path. A caller can also handle a failed call and continue.
 
 ## What runs under the hood
+
+Paste your own bytecode and calldata, choose a hardfork from **Frontier** through **Osaka**, or switch to **RPC Tx Replay** to load live contract state. The browser runs `guillotine_mini.wasm` with Voltaire’s linked precompiles, including SHA-256, BN254, BLS12-381, KZG and Osaka’s `P256VERIFY` (EIP-7951).
 
 - **Zero-dependency browser WASI Preview 1 shim** — instantiates `guillotine_mini.wasm` client-side, initializes the reactor via `_initialize()`, and manages 16-byte aligned `evm_alloc` / `evm_free` transfer buffers.
 - **Full consensus & observability** — enables EIP-3155 opcode tracing (`evm_enable_tracing`), Geth `callTracer` (`evm_enable_call_tracer`), EIP-2930 access list tracking (`evm_enable_access_list_tracker`), SVG/folded gas flamegraphs (`evm_enable_flamegraph`), and ABI revert decoding (`evm_decode_revert_json`).

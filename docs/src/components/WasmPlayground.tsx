@@ -141,6 +141,7 @@ interface AccessListEntry {
 }
 
 interface ExecutionResult {
+	allowancePassed?: boolean
 	success: boolean
 	gasUsed: bigint
 	gasRemaining: bigint
@@ -222,14 +223,14 @@ const PRESETS: PlaygroundPreset[] = [
 	},
 	{
 		id: 'allowance',
-		label: 'Payroll allowance (100 requested, 40 allowed)',
+		label: 'Payroll allowance',
 		hardfork: 'osaka',
 		gasLimit: '100000',
 		bytecode: allowanceCode,
 		calldata: amountWord(100),
 		contracts: [{ address: DEFAULT_TARGET, storage: [allowanceSlot] }],
 		blurb:
-			'This simplified payroll check reads the payment from calldata and the allowance from storage slot 1. Try both amounts and inspect the branch below.',
+			'The payroll limit is 40 tokens. Try both amounts to see which branch the contract takes. No funds move.',
 	},
 	{
 		id: 'storage-warm-cold',
@@ -243,7 +244,7 @@ const PRESETS: PlaygroundPreset[] = [
 	},
 	{
 		id: 'nested-call-revert',
-		label: 'Nested CALL + Error(string) REVERT',
+		label: 'Nested call to a vault',
 		hardfork: 'osaka',
 		gasLimit: '250000',
 		bytecode: nestedCaller,
@@ -256,7 +257,7 @@ const PRESETS: PlaygroundPreset[] = [
 			},
 		],
 		blurb:
-			'The vault at 0x0202 rejects the call. Follow its error back to the caller to see why both calls reverted. The vault message is fixed for this example.',
+			'Which contract wrote the error? The vault always returns the same message, regardless of its balance.',
 	},
 	{
 		id: 'osaka-clz-p256',
@@ -1140,6 +1141,10 @@ function CallTreeView({ node, depth = 0 }: { node: CallTraceNode; depth?: number
 // Main Component
 // ---------------------------------------------------------------------------
 
+function isGuidedExample(id: string | null) {
+	return id === 'allowance' || id === 'nested-call-revert'
+}
+
 export function WasmPlayground() {
 	const [wasmStatus, setWasmStatus] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
 	const [wasmInfo, setWasmInfo] = useState<string>('')
@@ -1227,9 +1232,23 @@ export function WasmPlayground() {
 		}
 	}, [loadWasmFromBuffer])
 
+	const setLocalInputs = useCallback((p: PlaygroundPreset) => {
+		setMode('local')
+		setPresetId(p.id)
+		setHardfork(p.hardfork)
+		setGasLimit(p.gasLimit)
+		setBytecode(p.bytecode)
+		setCalldata(p.calldata)
+	}, [])
+
 	useEffect(() => {
+		const id = new URLSearchParams(window.location.search).get('example')
+		if (isGuidedExample(id)) {
+			const example = PRESETS.find(p => p.id === id)
+			if (example) setLocalInputs(example)
+		}
 		void loadDefaultWasm()
-	}, [loadDefaultWasm])
+	}, [loadDefaultWasm, setLocalInputs])
 
 	// Auto-play timer for time-travel debugger
 	useEffect(() => {
@@ -1265,6 +1284,9 @@ export function WasmPlayground() {
 				const runMode = preset ? 'local' : mode
 				const local = runMode === 'local'
 				const parsedGas = BigInt((local ? preset?.gasLimit ?? gasLimit : rpcGas).trim() || '200000')
+				const code = preset?.bytecode ?? bytecode
+				const input = !local ? rpcData : amount === undefined ? preset?.calldata ?? calldata : amountWord(amount)
+				const example = local ? preset ?? activePreset : null
 				const res = await runWasmExecution({
 					api,
 					mode: runMode,
@@ -1273,8 +1295,8 @@ export function WasmPlayground() {
 					caller: local ? DEFAULT_CALLER : caller,
 					target: local ? DEFAULT_TARGET : target,
 					value: local ? '0' : valueWei,
-					bytecode: preset?.bytecode ?? bytecode,
-					calldata: !local ? rpcData : amount === undefined ? preset?.calldata ?? calldata : amountWord(amount),
+					bytecode: code,
+					calldata: input,
 					contracts: (preset ?? activePreset)?.contracts,
 					rpcUrl: runMode === 'rpc' ? rpcUrl.trim() : undefined,
 					blockTag: runMode === 'rpc' ? blockTag.trim() || 'latest' : undefined,
@@ -1284,6 +1306,17 @@ export function WasmPlayground() {
 					},
 				})
 				if (controller.signal.aborted) return
+				// Keep the example text tied to this execution, even if the editor changes.
+				const payroll = example?.id === 'allowance' && code === allowanceCode
+				res.allowancePassed = payroll && input === amountWord(40) && res.success
+				const explanation = res.explanation
+				if (explanation?.confidence === 'observed') {
+					if (payroll && input === amountWord(100)) {
+						explanation.summary = 'Payroll requested 100 tokens. The limit was 40, so the contract rejected the payment.'
+					} else if (example?.id === 'nested-call-revert' && code === nestedCaller && input === '0x') {
+						explanation.summary = 'The vault rejected the call. The caller passed back all 100 bytes of the error.'
+					}
+				}
 				setResult(res)
 				setStepIndex(0)
 			} catch (err) {
@@ -1309,15 +1342,15 @@ export function WasmPlayground() {
 	const onSelectPreset = (id: string) => {
 		const p = PRESETS.find((x) => x.id === id)
 		if (!p) return
-		setMode('local')
-		setPresetId(p.id)
-		setHardfork(p.hardfork)
-		setGasLimit(p.gasLimit)
-		setBytecode(p.bytecode)
-		setCalldata(p.calldata)
+		setLocalInputs(p)
 		if (apiRef.current) {
 			void executeCurrent(p)
 		}
+		// Share the starting example only. Never put editor or RPC inputs in the URL.
+		const url = new URL(window.location.href)
+		if (isGuidedExample(id)) url.searchParams.set('example', id)
+		else url.searchParams.delete('example')
+		if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
 	}
 
 	const clearRun = () => {
@@ -1394,7 +1427,7 @@ export function WasmPlayground() {
 	const currentStep = result && result.steps.length > 0 ? result.steps[Math.min(stepIndex, result.steps.length - 1)]! : null
 
 	return (
-		<div className="wp-root">
+		<div className="wp-root" id="playground">
 			<style>{PLAYGROUND_CSS}</style>
 
 			{/* Status & Mode Bar */}
@@ -1463,6 +1496,11 @@ export function WasmPlayground() {
 			<div className="wp-controls">
 				{mode === 'local' ? (
 					<>
+						<div className="wp-examples" role="group" aria-label="Guided examples">
+							<strong>Try an example</strong>
+							<button type="button" onClick={() => onSelectPreset('allowance')}>Check a payment</button>
+							<button type="button" onClick={() => onSelectPreset('nested-call-revert')}>Trace a vault error</button>
+						</div>
 						<div className="wp-row-grid">
 							<label className="wp-field">
 								<span>Preset</span>
@@ -1668,6 +1706,10 @@ export function WasmPlayground() {
 				</div>
 
 				{runError && <p className="gm-note gm-note--error" role="alert">{runError}</p>}
+
+				{result?.allowancePassed && (
+					<p className="wp-passed" role="status">The request matched the 40-token limit. The check passed and no funds moved.</p>
+				)}
 
 				{result?.explanation && (
 					<FailurePanel
@@ -2038,6 +2080,7 @@ export default WasmPlayground
 
 const PLAYGROUND_CSS = `
 .wp-root {
+	scroll-margin-top: 12rem;
 	overflow-wrap: anywhere;
 	margin: 1.5rem 0 2.5rem;
 	border: 1px solid var(--tevm-border);
@@ -2229,7 +2272,35 @@ const PLAYGROUND_CSS = `
 	background: #ef44441c;
 	color: light-dark(#b91c1c, #f87171);
 }
+.wp-examples {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0 1rem;
+	font-size: 0.84rem;
+}
+.wp-examples button {
+	color: var(--tevm-accent);
+	min-height: 2.5rem;
+	text-decoration: underline;
+	text-underline-offset: 0.22em;
+	cursor: pointer;
+}
+.wp-examples button:hover { text-decoration-thickness: 2px; }
+.wp-root button:focus-visible {
+	outline: 2px solid var(--tevm-accent);
+	outline-offset: 2px;
+}
+.wp-passed {
+	margin: 0;
+	padding: 0.8rem;
+	background: light-dark(#ecfdf5, #052e25);
+	color: light-dark(#065f46, #a7f3d0);
+	border-radius: var(--tevm-radius-sm);
+	font-size: 0.9rem;
+}
 .wp-failure {
+	container-type: inline-size;
 	padding: 0.85rem;
 	background: var(--tevm-bg-raised);
 	border: 1px solid var(--tevm-border);
@@ -2240,11 +2311,15 @@ const PLAYGROUND_CSS = `
 .wp-failure p { margin: 0.25rem 0 0; }
 .wp-evidence {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
 	gap: 0.5rem;
 	margin-top: 0.75rem;
 }
 .wp-evidence button {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 0.35rem;
 	min-width: 0;
 	border-radius: var(--tevm-radius-sm);
 	border: 1px solid var(--tevm-border-strong);
@@ -2261,6 +2336,13 @@ const PLAYGROUND_CSS = `
 }
 .wp-evidence span { display: block; font-size: 0.76rem; color: var(--tevm-text-muted); }
 .wp-evidence b { font: 600 0.85rem var(--tevm-mono); }
+.wp-failure .wp-hint { margin-top: 0.65rem; font-size: 0.8rem; color: var(--tevm-text-muted); }
+.wp-evidence button[aria-pressed="true"] { box-shadow: inset 0 -3px var(--tevm-accent); }
+@container (max-width: 640px) {
+	.wp-evidence { grid-template-columns: minmax(0, 1fr); gap: 0.35rem; }
+	.wp-evidence button { flex-direction: row; align-items: center; min-height: 44px; }
+	.wp-evidence b { text-align: right; }
+}
 .wp-revert-box {
 	padding: 0.65rem 0.8rem;
 	border: 1px solid #ef444455;
