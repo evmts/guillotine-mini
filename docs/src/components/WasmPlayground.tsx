@@ -1157,6 +1157,10 @@ export function WasmPlayground() {
 	const [gasLimit, setGasLimit] = useState<string>(PRESETS[0]!.gasLimit)
 	const [bytecode, setBytecode] = useState<string>(PRESETS[0]!.bytecode)
 	const [calldata, setCalldata] = useState<string>(PRESETS[0]!.calldata)
+	// Keep local preset inputs independent from a fetched RPC transaction.
+	const [rpcGas, setRpcGas] = useState('500000')
+	const [rpcData, setRpcData] = useState('0x')
+	const [rpcFork, setRpcFork] = useState(PRESETS[0]!.hardfork)
 	const [caller, setCaller] = useState<string>(DEFAULT_CALLER)
 	const [target, setTarget] = useState<string>(DEFAULT_TARGET)
 	const [valueWei, setValueWei] = useState<string>('0')
@@ -1259,22 +1263,25 @@ export function WasmPlayground() {
 			try {
 				// React has not committed the preset's state changes yet.
 				const runMode = preset ? 'local' : mode
-				const parsedGas = BigInt((preset?.gasLimit ?? gasLimit).trim() || '200000')
+				const local = runMode === 'local'
+				const parsedGas = BigInt((local ? preset?.gasLimit ?? gasLimit : rpcGas).trim() || '200000')
 				const res = await runWasmExecution({
 					api,
 					mode: runMode,
-					hardfork: preset?.hardfork ?? hardfork,
+					hardfork: local ? preset?.hardfork ?? hardfork : rpcFork,
 					gasLimit: parsedGas,
-					caller: preset ? DEFAULT_CALLER : caller,
-					target: preset ? DEFAULT_TARGET : target,
-					value: preset ? '0' : valueWei,
+					caller: local ? DEFAULT_CALLER : caller,
+					target: local ? DEFAULT_TARGET : target,
+					value: local ? '0' : valueWei,
 					bytecode: preset?.bytecode ?? bytecode,
-					calldata: amount === undefined ? preset?.calldata ?? calldata : amountWord(amount),
+					calldata: !local ? rpcData : amount === undefined ? preset?.calldata ?? calldata : amountWord(amount),
 					contracts: (preset ?? activePreset)?.contracts,
-					rpcUrl: mode === 'rpc' ? rpcUrl.trim() : undefined,
-					blockTag: mode === 'rpc' ? blockTag.trim() || 'latest' : undefined,
+					rpcUrl: runMode === 'rpc' ? rpcUrl.trim() : undefined,
+					blockTag: runMode === 'rpc' ? blockTag.trim() || 'latest' : undefined,
 					signal: controller.signal,
-					onRpcHop: (hop) => setLiveHops((prev) => [...prev.slice(-24), hop]),
+					onRpcHop: (hop) => {
+						if (!controller.signal.aborted) setLiveHops((prev) => [...prev.slice(-24), hop])
+					},
 				})
 				if (controller.signal.aborted) return
 				setResult(res)
@@ -1287,7 +1294,7 @@ export function WasmPlayground() {
 				if (abortRef.current === controller) setRunning(false)
 			}
 		},
-		[activePreset, blockTag, bytecode, calldata, caller, gasLimit, hardfork, mode, rpcUrl, target, valueWei],
+		[activePreset, blockTag, bytecode, calldata, caller, gasLimit, hardfork, mode, rpcData, rpcFork, rpcGas, rpcUrl, target, valueWei],
 	)
 
 	// Run initial preset once WASM becomes ready
@@ -1308,21 +1315,36 @@ export function WasmPlayground() {
 		setGasLimit(p.gasLimit)
 		setBytecode(p.bytecode)
 		setCalldata(p.calldata)
-		setCaller(DEFAULT_CALLER)
-		setTarget(DEFAULT_TARGET)
-		setValueWei('0')
 		if (apiRef.current) {
 			void executeCurrent(p)
 		}
 	}
 
+	const clearRun = () => {
+		abortRef.current?.abort()
+		abortRef.current = null
+		setRunning(false)
+		setPlaying(false)
+		setResult(null)
+		setLiveHops([])
+		setRunError('')
+	}
+
+	const switchMode = (next: typeof mode) => {
+		if (next === mode) return
+		clearRun()
+		setMode(next)
+	}
+
 	const onFetchTxByHash = async () => {
+		clearRun()
 		const hash = txHash.trim()
 		if (!rpcUrl.trim() || !hash) {
 			setRunError('Provide both an RPC URL and a 0x transaction hash.')
 			return
 		}
-		setRunError('')
+		const controller = new AbortController()
+		abortRef.current = controller
 		setRunning(true)
 		try {
 			const tx = await rpcCall<{
@@ -1332,22 +1354,23 @@ export function WasmPlayground() {
 				value?: string
 				gas?: string
 				blockNumber?: string | null
-			} | null>(rpcUrl.trim(), 'eth_getTransactionByHash', [hash])
+			} | null>(rpcUrl.trim(), 'eth_getTransactionByHash', [hash], controller.signal)
+			if (controller.signal.aborted) return
 			if (!tx) throw new Error(`Transaction ${hash} not found on RPC`)
 			if (tx.from) setCaller(tx.from)
 			if (tx.to) setTarget(tx.to)
-			setCalldata(tx.input ?? '0x')
+			setRpcData(tx.input ?? '0x')
 			setValueWei(tx.value ? BigInt(tx.value).toString() : '0')
-			setGasLimit(tx.gas ? BigInt(tx.gas).toString() : '500000')
+			setRpcGas(tx.gas ? BigInt(tx.gas).toString() : '500000')
 			if (tx.blockNumber) {
 				const prevBlock = BigInt(tx.blockNumber) > 0n ? BigInt(tx.blockNumber) - 1n : 0n
 				setBlockTag(`0x${prevBlock.toString(16)}`)
 			}
 			setLiveHops([`Loaded tx ${hash.slice(0, 12)}.. targeting ${tx.to ?? '<create>'}`])
 		} catch (err) {
-			setRunError(err instanceof Error ? err.message : String(err))
+			if (!controller.signal.aborted) setRunError(err instanceof Error ? err.message : String(err))
 		} finally {
-			setRunning(false)
+			if (abortRef.current === controller) setRunning(false)
 		}
 	}
 
@@ -1363,7 +1386,7 @@ export function WasmPlayground() {
 		const url = URL.createObjectURL(blob)
 		const a = document.createElement('a')
 		a.href = url
-		a.download = `guillotine-mini-${presetId}-${hardfork}.svg`
+		a.download = `guillotine-mini-${mode === 'local' ? presetId : 'rpc'}-${mode === 'local' ? hardfork : rpcFork}.svg`
 		a.click()
 		URL.revokeObjectURL(url)
 	}
@@ -1381,7 +1404,7 @@ export function WasmPlayground() {
 						type="button"
 						className="gm-tab"
 						aria-pressed={mode === 'local'}
-						onClick={() => setMode('local')}
+						onClick={() => switchMode('local')}
 					>
 						Local Bytecode Sandbox
 					</button>
@@ -1389,7 +1412,7 @@ export function WasmPlayground() {
 						type="button"
 						className="gm-tab"
 						aria-pressed={mode === 'rpc'}
-						onClick={() => setMode('rpc')}
+						onClick={() => switchMode('rpc')}
 					>
 						RPC Tx Replay (Async FFI)
 					</button>
@@ -1534,7 +1557,7 @@ export function WasmPlayground() {
 							</label>
 							<label className="wp-field wp-field--sm">
 								<span>Hardfork</span>
-								<select value={hardfork} onChange={(e) => setHardfork(e.target.value)}>
+								<select value={rpcFork} onChange={(e) => setRpcFork(e.target.value)}>
 									{HARDFORKS.map((hf) => (
 										<option key={hf} value={hf}>
 											{hf}
@@ -1568,8 +1591,8 @@ export function WasmPlayground() {
 								<span>Gas Limit</span>
 								<input
 									spellCheck={false}
-									value={gasLimit}
-									onChange={(e) => setGasLimit(e.target.value)}
+									value={rpcGas}
+									onChange={(e) => setRpcGas(e.target.value)}
 								/>
 							</label>
 						</div>
@@ -1599,8 +1622,8 @@ export function WasmPlayground() {
 								rows={2}
 								spellCheck={false}
 								placeholder="0x06fdde03 (e.g. ERC-20 name())"
-								value={calldata}
-								onChange={(e) => setCalldata(e.target.value)}
+								value={rpcData}
+								onChange={(e) => setRpcData(e.target.value)}
 							/>
 						</label>
 						<p className="wp-blurb">

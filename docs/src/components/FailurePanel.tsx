@@ -17,7 +17,7 @@ export function FailurePanel({ explanation, onJump, current }: Props) {
 	}
 	return (
 		<section className="wp-failure" aria-label="Failure analysis">
-			<strong>{confidence === 'observed' ? 'Why execution stopped' : 'What the trace shows'}</strong>
+			<strong>{confidence === 'observed' ? 'Why the last run stopped' : 'What the trace shows for the last run'}</strong>
 			<p role="status">{summary}</p>
 			{points.length > 0 && (
 				<div className="wp-evidence" role="group" aria-label="Jump to trace evidence">

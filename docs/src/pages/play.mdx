@@ -16,10 +16,10 @@ Pick a preset or paste custom hex bytecode and calldata, choose any hardfork fro
 ## See why a payment failed
 
 1. Choose **Payroll allowance** in the local sandbox. The example requests 100 tokens. The contract allows 40.
-2. In **Why execution stopped**, select the storage read or calldata read to inspect the exact step. The stack shown is the state *before* that instruction. The next step shows the value it produced.
+2. In **Why the last run stopped**, select the storage read or calldata read to inspect the exact step. The stack shown is the state *before* that instruction. The next step shows the value it produced.
 3. Select the comparison and the jump to follow the decision to revert. Choose **Run with 40 tokens** to run the same code at the limit. It succeeds. This example checks an allowance without transferring funds.
 
-The debugger follows the recorded stack through simple comparisons and branches in the same call. It can identify the calldata offset, call value, input size, storage slot or constant used by a check. It cannot reconstruct omitted data or automatically explain a nested call. In these cases it reports what the trace establishes. Editing the input leaves the previous result unchanged until you execute again.
+The debugger follows the recorded stack through simple comparisons and branches in the same call. It can identify the calldata offset, call value, input size, storage slot or constant used by a check. It cannot reconstruct omitted data or automatically explain a nested call. In these cases it reports what the trace establishes. Editing the input leaves the previous result unchanged until you execute again. Switching modes clears the trace and cancels pending requests. Each mode keeps its own inputs.
 
 ## What runs under the hood
 
