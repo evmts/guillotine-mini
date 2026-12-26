@@ -8,7 +8,7 @@ import { nestedCaller, nestedVault } from '../src/components/nestedPreset.ts'
 import { explainFailure } from '../src/components/explainFailure.ts'
 
 // PLAYGROUND_WASM lets the deployment check exercise the exact bytes served.
-const wasm = process.env.PLAYGROUND_WASM || new URL('../../zig-out/bin/guillotine_mini.wasm', import.meta.url)
+const wasm = process.env.PLAYGROUND_WASM ?? new URL('../../zig-out/bin/guillotine_mini.wasm', import.meta.url)
 
 async function execute(amount, bytecode = allowanceCode, childCode) {
 	const wasi = new WASI({ version: 'preview1' })
