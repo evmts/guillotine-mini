@@ -38,6 +38,10 @@ This example uses a fixed error message. The vault reads a storage slot but disc
 - **Time-travel step scrubber** — step forward, step back, play/pause, or scrub directly across captured EIP-3155 frames to inspect the 256-bit stack, 32-byte memory hex dump, gas deltas, call depth, storage, and return data.
 - **Lazy RPC state injection** — in **RPC Tx Replay** mode, `evm_call_ffi` suspends on cold code, storage, balance, or nonce reads and resumes via `evm_continue_ffi` after fetching only the touched slots over JSON-RPC.
 
+### Which engine is running?
+
+The GitHub docs workflow builds the reactor from source. Direct Vercel builds use the version of `@tevm/guillotine-mini` pinned in the docs package when a source build is unavailable. Both serve `/wasm/guillotine_mini.wasm`. To test a specific revision locally, copy its `zig build wasm` output into `docs/public/wasm/` before running the docs build.
+
 ## Related pages
 
 - [Opcode & Gas Explorer](/opcode-explorer) — lightweight visual stepper for learning individual opcodes without loading WebAssembly.
