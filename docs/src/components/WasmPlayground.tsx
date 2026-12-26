@@ -1145,6 +1145,14 @@ function isGuidedExample(id: string | null) {
 	return id === 'allowance' || id === 'nested-call-revert'
 }
 
+function updateExampleLink(id: string | null) {
+	// Share the starting example only. Never put editor or RPC inputs in the URL.
+	const url = new URL(window.location.href)
+	if (id && isGuidedExample(id)) url.searchParams.set('example', id)
+	else url.searchParams.delete('example')
+	if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
+}
+
 export function WasmPlayground() {
 	const [wasmStatus, setWasmStatus] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading')
 	const [wasmInfo, setWasmInfo] = useState<string>('')
@@ -1351,11 +1359,7 @@ export function WasmPlayground() {
 		if (apiRef.current) {
 			void executeCurrent(p)
 		}
-		// Share the starting example only. Never put editor or RPC inputs in the URL.
-		const url = new URL(window.location.href)
-		if (isGuidedExample(id)) url.searchParams.set('example', id)
-		else url.searchParams.delete('example')
-		if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
+		updateExampleLink(id)
 	}
 
 	const clearRun = () => {
@@ -1372,6 +1376,7 @@ export function WasmPlayground() {
 		if (next === mode) return
 		clearRun()
 		setMode(next)
+		updateExampleLink(next === 'local' ? activePreset?.id ?? null : null)
 	}
 
 	const onFetchTxByHash = async () => {
