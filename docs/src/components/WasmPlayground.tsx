@@ -1287,10 +1287,11 @@ export function WasmPlayground() {
 				const code = preset?.bytecode ?? bytecode
 				const input = !local ? rpcData : amount === undefined ? preset?.calldata ?? calldata : amountWord(amount)
 				const example = local ? preset ?? activePreset : null
+				const fork = local ? preset?.hardfork ?? hardfork : rpcFork
 				const res = await runWasmExecution({
 					api,
 					mode: runMode,
-					hardfork: local ? preset?.hardfork ?? hardfork : rpcFork,
+					hardfork: fork,
 					gasLimit: parsedGas,
 					caller: local ? DEFAULT_CALLER : caller,
 					target: local ? DEFAULT_TARGET : target,
@@ -1307,13 +1308,17 @@ export function WasmPlayground() {
 				})
 				if (controller.signal.aborted) return
 				// Keep the example text tied to this execution, even if the editor changes.
-				const payroll = example?.id === 'allowance' && code === allowanceCode
-				res.allowancePassed = payroll && input === amountWord(40) && res.success
+				const guided = example && code === example.bytecode && fork === example.hardfork
+					&& parsedGas === BigInt(example.gasLimit)
+				const payroll = guided && example.id === 'allowance'
+				res.allowancePassed = !!payroll && input === amountWord(40) && res.success
 				const explanation = res.explanation
-				if (explanation?.confidence === 'observed') {
-					if (payroll && input === amountWord(100)) {
+				if (guided && input === example.calldata && explanation?.confidence === 'observed') {
+					const { evidence } = explanation
+					if (payroll && evidence[0]?.value === '40' && evidence[1]?.value === '100') {
 						explanation.summary = 'Payroll requested 100 tokens. The limit was 40, so the contract rejected the payment.'
-					} else if (example?.id === 'nested-call-revert' && code === nestedCaller && input === '0x') {
+					} else if (example.id === 'nested-call-revert' && res.outputHex.length === 2 + 100 * 2
+						&& evidence.some(point => point.label === 'RETURNDATACOPY' && point.value === '100 bytes')) {
 						explanation.summary = 'The vault rejected the call. The caller passed back all 100 bytes of the error.'
 					}
 				}

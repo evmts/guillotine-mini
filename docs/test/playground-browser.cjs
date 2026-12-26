@@ -104,6 +104,17 @@ async function check(browser, width) {
 		await panel.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'nested-' + width + '.png') })
 	}
 	assert.match(await page.locator('.wp-revert-box').innerText(), /Insufficient vault balance/)
+	// Edited settings must keep the actual trace explanation, even if the run still reverts.
+	await page.getByLabel('Gas Limit').fill('245000')
+	await click('Execute in WASM')
+	await panel.waitFor()
+	assert.doesNotMatch(await panel.innerText(), /vault rejected/)
+	await preset.selectOption('allowance')
+	await page.getByLabel('Hardfork').selectOption('cancun')
+	await click('Execute in WASM')
+	await panel.waitFor()
+	assert.doesNotMatch(await panel.innerText(), /Payroll requested/)
+	assert.match(await panel.innerText(), /100.*40/)
 	await preset.selectOption('fibonacci')
 	assert.equal(new URL(page.url()).searchParams.has('example'), false)
 	await success.waitFor()
