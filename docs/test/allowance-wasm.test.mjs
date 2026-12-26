@@ -4,11 +4,12 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { WASI } from 'node:wasi'
 import { allowanceCode, allowanceSlot, amountWord } from '../src/components/allowancePreset.ts'
+import { nestedCaller, nestedVault } from '../src/components/nestedPreset.ts'
 import { explainFailure } from '../src/components/explainFailure.ts'
 
 const wasm = new URL('../../zig-out/bin/guillotine_mini.wasm', import.meta.url)
 
-async function execute(amount) {
+async function execute(amount, bytecode = allowanceCode, childCode) {
 	const wasi = new WASI({ version: 'preview1' })
 	const { instance } = await WebAssembly.instantiate(await readFile(wasm), {
 		wasi_snapshot_preview1: wasi.wasiImport,
@@ -30,7 +31,12 @@ async function execute(amount) {
 	try {
 		const target = alloc(Buffer.from('0200'.padStart(40, '0'), 'hex'))
 		const caller = alloc(Buffer.from('aa'.padStart(40, '0'), 'hex'))
-		const code = Buffer.from(allowanceCode.slice(2), 'hex')
+		if (childCode) {
+			const vault = alloc(Buffer.from('0202'.padStart(40, '0'), 'hex'))
+			const child = Buffer.from(childCode.slice(2), 'hex')
+			assert.ok(api.evm_set_code(handle, vault, alloc(child), child.length))
+		}
+		const code = Buffer.from(bytecode.slice(2), 'hex')
 		assert.ok(api.evm_set_storage(handle, target, word(allowanceSlot.slot), word(allowanceSlot.value)))
 		assert.ok(api.evm_set_bytecode(handle, alloc(code), code.length))
 		assert.ok(api.evm_set_execution_context(handle, 100000n, caller, target, word('0x0'), word(amountWord(amount)), 32))
@@ -63,4 +69,29 @@ test('a payment at the allowance succeeds without a failure explanation', async 
 	const result = await execute(40)
 	assert.equal(result.success, true)
 	assert.equal(explainFailure(result), null)
+})
+
+test('a real nested failure links the vault error to the caller that forwards it', async () => {
+	const result = await execute(0, nestedCaller, nestedVault)
+	assert.equal(result.success, false)
+	const explanation = explainFailure(result)
+	assert.equal(explanation.confidence, 'observed')
+	assert.deepEqual(explanation.evidence.map(({ step }) => {
+		const { opName, depth } = result.steps[step]
+		return [opName, depth]
+	}), [['CALL', 1], ['REVERT', 2], ['JUMPI', 1], ['RETURNDATACOPY', 1]])
+	assert.match(explanation.summary, /100 bytes/)
+	assert.equal(result.steps[explanation.failureStep].depth, 1)
+	assert.equal(result.steps[explanation.failureStep].opName, 'REVERT')
+})
+
+test('a successful vault call takes the other branch and a caught error stays caught', async () => {
+	const success = await execute(0, nestedCaller, '0x00')
+	assert.equal(success.success, true)
+	assert.equal(explainFailure(success), null)
+	const ignore = nestedCaller.slice(0, 2 + 18 * 2) + '5000' // POP, STOP
+	const caught = await execute(0, ignore, nestedVault)
+	assert.ok(caught.steps.some(row => row.depth === 2 && row.opName === 'REVERT'))
+	assert.equal(caught.success, true)
+	assert.equal(explainFailure(caught), null)
 })

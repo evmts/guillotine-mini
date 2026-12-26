@@ -19,7 +19,17 @@ Pick a preset or paste custom hex bytecode and calldata, choose any hardfork fro
 2. In **Why the last run stopped**, select the storage read or calldata read to inspect the exact step. The stack shown is the state *before* that instruction. The next step shows the value it produced.
 3. Select the comparison and the jump to follow the decision to revert. Choose **Run with 40 tokens** to run the same code at the limit. It succeeds. This example checks an allowance without transferring funds. Replacing the payroll bytecode removes its sample allowance.
 
-The debugger follows the recorded stack through simple comparisons and branches in the same call. It can identify the calldata offset, call value, input size, storage slot or constant used by a check. It cannot reconstruct omitted data or automatically explain a nested call. In these cases it reports what the trace establishes. Editing the input leaves the previous result unchanged until you execute again. Switching modes clears the trace and cancels pending requests. Each mode keeps its own inputs.
+The debugger follows the recorded stack through simple comparisons and branches in the same call. It can identify the calldata offset, call value, input size, storage slot or constant used by a check. For incomplete or unsupported traces it reports only what the trace establishes. Editing the input leaves the previous result unchanged until you execute again. Switching modes clears the trace and cancels pending requests. Each mode keeps its own inputs.
+
+## Follow an error across two contracts
+
+Choose **Nested CALL + Error(string) REVERT**. The outer contract calls a vault. The vault returns an error that says “Insufficient vault balance”. Which contract produced that message?
+
+1. Open **CALL** and the inner **REVERT**. The vault runs at depth 2 and supplies the error.
+2. Inspect **JUMPI** at depth 1. The call returned zero, so the caller skipped its success path.
+3. Open **Copy error data** (`RETURNDATACOPY`), then the last **REVERT**. The caller passed along the same 100 bytes, including the error text.
+
+This example uses a fixed error message. The vault reads a storage slot but discards the value, so the debugger cannot blame that slot for the failure. The explanation requires a recorded call result, a supported branch and a matching revert path. A caller can also handle a failed call and continue.
 
 ## What runs under the hood
 

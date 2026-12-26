@@ -84,7 +84,19 @@ async function check(browser, width) {
 	assert.equal(await page.locator('.wp-output-stack pre').first().innerText(), '0x' + '0'.repeat(64))
 	await preset.selectOption('nested-call-revert')
 	await panel.waitFor()
-	assert.match(await panel.innerText(), /What the trace shows/)
+	assert.match(await panel.innerText(), /100 bytes/)
+	assert.equal(await panel.locator('button').count(), 5)
+	assert.match(await panel.innerText(), /Copy error data/)
+	assert.equal(await panel.locator('b[title]').getAttribute('title'), '0x' + '0202'.padStart(40, '0'))
+	for (const step of [8, 28, 30, 34, 37]) {
+		await panel.locator('button').filter({ hasText: 'Step ' + step + ' ·' }).click()
+		assert.equal(await slider.inputValue(), String(step - 1))
+		assert.equal(await page.locator('.wp-step-row[data-current=true] .wp-step-idx').innerText(), String(step))
+	}
+	assert.ok(await panel.evaluate(e => e.scrollWidth <= e.clientWidth + 1))
+	if (process.env.SCREENSHOT_DIR) {
+		await panel.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'nested-' + width + '.png') })
+	}
 	assert.match(await page.locator('.wp-revert-box').innerText(), /Insufficient vault balance/)
 	await preset.selectOption('fibonacci')
 	await success.waitFor()

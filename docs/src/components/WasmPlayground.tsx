@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { allowanceCode, allowanceSlot, amountWord } from './allowancePreset'
 import { explainFailure, type FailureExplanation } from './explainFailure'
+import { nestedCaller, nestedVault } from './nestedPreset'
 import { FailurePanel } from './FailurePanel'
 import { ScrollRegion } from './ScrollRegion'
 import { useFollowCurrent } from './useFollowCurrent'
@@ -208,11 +209,6 @@ const P256_GX = '6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c29
 const P256_GY = '4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'
 const P256_ZERO_HASH_VECTOR = `0x${'00'.repeat(32)}${P256_GX}${P256_GX}${P256_GX}${P256_GY}`
 
-// Child contract at 0x0202: SLOAD(1); POP; ABI-encode Error("Insufficient vault balance"); REVERT(28, 100)
-const NESTED_REVERT_CHILD_CODE =
-	'0x600154506308c379a06000526020602052601a604052' +
-	'79496e73756666696369656e74207661756c742062616c616e636560301b6060526064601cfd'
-
 const PRESETS: PlaygroundPreset[] = [
 	{
 		id: 'fibonacci',
@@ -250,17 +246,17 @@ const PRESETS: PlaygroundPreset[] = [
 		label: 'Nested CALL + Error(string) REVERT',
 		hardfork: 'osaka',
 		gasLimit: '250000',
-		bytecode: '0x60006000600060006000610202620186a0f1503d600060003e3d6000fd',
+		bytecode: nestedCaller,
 		calldata: '0x',
 		contracts: [
 			{
 				address: CHILD_TARGET,
-				code: NESTED_REVERT_CHILD_CODE,
+				code: nestedVault,
 				storage: [{ slot: '0x01', value: '0x2a' }],
 			},
 		],
 		blurb:
-			'Calls a deployed child contract at 0x0000..0202 that performs SLOAD(1) and reverts with ABI Error("Insufficient vault balance"), then bubbles the revert payload up through RETURNDATACOPY.',
+			'The vault at 0x0202 rejects the call. Follow its error back to the caller to see why both calls reverted. The vault message is fixed for this example.',
 	},
 	{
 		id: 'osaka-clz-p256',

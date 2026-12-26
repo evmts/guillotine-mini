@@ -6,6 +6,14 @@ interface Props {
 	current: number | null
 }
 
+function evidenceValue(label: string, value: string) {
+	// Keep the full address available without splitting it across several lines.
+	if (label.startsWith('CALL (depth ') && /^0x[0-9a-f]{40}$/.test(value)) {
+		return <b title={value} aria-label={value}>{value.slice(0, 6)}…{value.slice(-4)}</b>
+	}
+	return <b>{value}</b>
+}
+
 export function FailurePanel({ explanation, onJump, current }: Props) {
 	const { summary, evidence, branchStep, failureStep, confidence } = explanation
 	const points = [...evidence]
@@ -28,8 +36,8 @@ export function FailurePanel({ explanation, onJump, current }: Props) {
 							aria-pressed={current === step}
 							onClick={() => onJump(step)}
 						>
-							<span>Step {step + 1} · {label}</span>
-							<b>{value}</b>
+							<span>Step {step + 1} · {label === 'RETURNDATACOPY' ? 'Copy error data' : label}</span>
+							{evidenceValue(label, value)}
 						</button>
 					))}
 				</div>
