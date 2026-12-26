@@ -143,3 +143,13 @@ test('malformed revert setup and jumps into an unrelated block cannot explain a 
 		assert.equal(fail(steps).confidence, 'limited', String(change))
 	}
 })
+
+test('fallthrough into a JUMPDEST only explains a branch with a different target', () => {
+	const steps = [
+		step(0, 0x34), step(1, 0x60, '0x0'), step(3, 0x57, '0x0', '0x8'),
+		step(4, 0x5b), step(5, 0x5f), step(6, 0x5f, '0x0'), step(7, 0xfd, '0x0', '0x0'),
+	]
+	assert.match(fail(steps).summary, /Call value was 0 wei.*without jumping/)
+	steps[2].stack[1] = '0x4'
+	assert.equal(fail(steps).confidence, 'limited')
+})

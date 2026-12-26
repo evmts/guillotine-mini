@@ -76,6 +76,12 @@ async function check(browser, width) {
 	assert.match(await panel.innerText(), /100.*40/)
 	await click('Execute in WASM')
 	await success.waitFor()
+	// Replace the payroll code with SLOAD(1) and return the word.
+	await page.getByLabel('Bytecode (hex)').fill('0x60015460005260206000f3')
+	await click('Execute in WASM')
+	await success.waitFor()
+	await click(/^Output & Access List/)
+	assert.equal(await page.locator('.wp-output-stack pre').first().innerText(), '0x' + '0'.repeat(64))
 	await preset.selectOption('nested-call-revert')
 	await panel.waitFor()
 	assert.match(await panel.innerText(), /What the trace shows/)

@@ -185,7 +185,8 @@ export function explainFailure({ success, steps }: { success: boolean; steps: re
 			if (dest === null || condition === null) break
 			const taken = condition !== 0n
 			if (taken ? next.op !== 0x5b || dest !== BigInt(next.pc) : next.pc !== row.pc + 1) break
-			if (next.op === 0x5b && next.pc === row.pc + 1) break
+			// If both paths reach the same instruction the condition cannot explain it.
+			if (next.op === 0x5b && dest === BigInt(row.pc + 1)) break
 			const check = describe(steps, i)
 			if (!check) return limited('The last branch led to REVERT, but its input could not be traced.', i)
 			const action = taken ? 'The jump led to REVERT.' : 'Execution continued without jumping and reached REVERT.'

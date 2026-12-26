@@ -1182,8 +1182,12 @@ export function WasmPlayground() {
 	const timelineRef = useFollowCurrent<HTMLDivElement>(`${activeTab}:${stepIndex}`, result)
 
 	const activePreset = useMemo(
-		() => PRESETS.find((p) => p.id === presetId) ?? null,
-		[presetId],
+		() => {
+			// Never inject the payroll allowance into user-supplied bytecode.
+			if (presetId === 'allowance' && bytecode !== allowanceCode) return null
+			return PRESETS.find((p) => p.id === presetId) ?? null
+		},
+		[presetId, bytecode],
 	)
 
 	const loadWasmFromBuffer = useCallback(async (buf: ArrayBuffer, label: string) => {
@@ -1515,7 +1519,7 @@ export function WasmPlayground() {
 							</label>
 						</div>
 						{activePreset && <p className="wp-blurb">{activePreset.blurb}</p>}
-						{presetId === 'allowance' && bytecode === allowanceCode && (
+						{activePreset?.id === 'allowance' && (
 							<div className="wp-mode-pills" role="group" aria-label="Try a payment">
 								{([100, 40] as const).map(amount => (
 									<button
