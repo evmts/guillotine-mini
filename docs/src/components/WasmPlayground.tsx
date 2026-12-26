@@ -1,6 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { allowanceCode, allowanceSlot, amountWord } from './allowancePreset'
+import { explainFailure, type FailureExplanation } from './explainFailure'
+import { FailurePanel } from './FailurePanel'
 import { ScrollRegion } from './ScrollRegion'
 import { useFollowCurrent } from './useFollowCurrent'
 
@@ -8,7 +11,8 @@ import { useFollowCurrent } from './useFollowCurrent'
 // Types
 // ---------------------------------------------------------------------------
 
-interface WasmEvmExports extends WebAssembly.Exports {
+interface WasmEvmExports {
+	[name: string]: WebAssembly.ExportValue | undefined
 	memory: WebAssembly.Memory
 	_initialize?: () => void
 	evm_alloc: (len: number) => number
@@ -142,6 +146,7 @@ interface ExecutionResult {
 	gasRefund: bigint
 	outputHex: string
 	steps: TraceStepEntry[]
+	explanation: FailureExplanation | null
 	callTree: CallTraceNode | null
 	flamegraphSvg: string
 	flamegraphFolded: string
@@ -155,7 +160,7 @@ interface ExecutionResult {
 
 interface PresetContract {
 	address: string
-	code: string
+	code?: string
 	storage?: Array<{ slot: string; value: string }>
 }
 
@@ -218,6 +223,17 @@ const PRESETS: PlaygroundPreset[] = [
 		calldata: '0x',
 		blurb:
 			'Loops 10 iterations with JUMPI/SWAP/DUP/ADD to compute fib(10) = 0x37 (55) and returns it from memory. Scrub through the trace to watch the stack evolve each iteration.',
+	},
+	{
+		id: 'allowance',
+		label: 'Payroll allowance (100 requested, 40 allowed)',
+		hardfork: 'osaka',
+		gasLimit: '100000',
+		bytecode: allowanceCode,
+		calldata: amountWord(100),
+		contracts: [{ address: DEFAULT_TARGET, storage: [allowanceSlot] }],
+		blurb:
+			'This simplified payroll check reads the payment from calldata and the allowance from storage slot 1. Try both amounts and inspect the branch below.',
 	},
 	{
 		id: 'storage-warm-cold',
@@ -734,16 +750,20 @@ async function runWasmExecution(params: RunParams): Promise<ExecutionResult> {
 		if (params.mode === 'local' && params.contracts) {
 			for (const c of params.contracts) {
 				const addrPtr = alloc(parseAddressBytes(c.address, 'Contract address'))
-				const codeBytes = parseHexBytes(c.code, 'Contract code')
-				api.evm_set_code(handle, addrPtr, alloc(codeBytes), codeBytes.length)
+				if (c.code !== undefined) {
+					const codeBytes = parseHexBytes(c.code, 'Contract code')
+					if (!api.evm_set_code(handle, addrPtr, alloc(codeBytes), codeBytes.length)) {
+						throw new Error('Failed to initialize preset contract code.')
+					}
+				}
 				if (c.storage) {
 					for (const slot of c.storage) {
-						api.evm_set_storage(
+						if (!api.evm_set_storage(
 							handle,
 							addrPtr,
 							alloc(parseWord32(slot.slot, 'Storage slot')),
 							alloc(parseWord32(slot.value, 'Storage value')),
-						)
+						)) throw new Error('Failed to initialize preset storage.')
 					}
 				}
 			}
@@ -924,18 +944,24 @@ async function runWasmExecution(params: RunParams): Promise<ExecutionResult> {
 		const traceJsonl = readStringExport(api.evm_get_trace_json_len, api.evm_get_trace_json, handle)
 		const steps: TraceStepEntry[] = []
 		let summaryError: string | undefined
+		let sawSummary = false
+		let brokenTrace = false
 		for (const rawLine of traceJsonl.split('\n')) {
 			const line = rawLine.trim()
 			if (!line) continue
 			try {
 				const obj = JSON.parse(line) as Record<string, unknown>
-				if ('op' in obj && 'pc' in obj) {
+				if (sawSummary) brokenTrace = true
+				if ('op' in obj && 'pc' in obj && Array.isArray(obj.stack) && typeof obj.opName === 'string') {
 					steps.push(obj as unknown as TraceStepEntry)
-				} else if (typeof obj.error === 'string') {
-					summaryError = obj.error
+				} else if (obj.pass === success && typeof obj.output === 'string' && typeof obj.gasUsed === 'string') {
+					sawSummary = true
+					if (typeof obj.error === 'string') summaryError = obj.error
+				} else {
+					brokenTrace = true
 				}
 			} catch {
-				// Ignore non-JSON trailing lines if any
+				brokenTrace = true
 			}
 		}
 
@@ -1014,6 +1040,11 @@ async function runWasmExecution(params: RunParams): Promise<ExecutionResult> {
 			gasRefund,
 			outputHex,
 			steps,
+			explanation: success ? null : brokenTrace || !sawSummary ? {
+				confidence: 'limited',
+				summary: 'The trace is incomplete. There is not enough evidence to explain this failure.',
+				failureStep: null, branchStep: null, evidence: [],
+			} : explainFailure({ success, steps }),
 			callTree,
 			flamegraphSvg,
 			flamegraphFolded,
@@ -1126,6 +1157,10 @@ export function WasmPlayground() {
 	const [gasLimit, setGasLimit] = useState<string>(PRESETS[0]!.gasLimit)
 	const [bytecode, setBytecode] = useState<string>(PRESETS[0]!.bytecode)
 	const [calldata, setCalldata] = useState<string>(PRESETS[0]!.calldata)
+	// Keep local preset inputs independent from a fetched RPC transaction.
+	const [rpcGas, setRpcGas] = useState('500000')
+	const [rpcData, setRpcData] = useState('0x')
+	const [rpcFork, setRpcFork] = useState(PRESETS[0]!.hardfork)
 	const [caller, setCaller] = useState<string>(DEFAULT_CALLER)
 	const [target, setTarget] = useState<string>(DEFAULT_TARGET)
 	const [valueWei, setValueWei] = useState<string>('0')
@@ -1147,8 +1182,12 @@ export function WasmPlayground() {
 	const timelineRef = useFollowCurrent<HTMLDivElement>(`${activeTab}:${stepIndex}`, result)
 
 	const activePreset = useMemo(
-		() => PRESETS.find((p) => p.id === presetId) ?? null,
-		[presetId],
+		() => {
+			// Never inject the payroll allowance into user-supplied bytecode.
+			if (presetId === 'allowance' && bytecode !== allowanceCode) return null
+			return PRESETS.find((p) => p.id === presetId) ?? null
+		},
+		[presetId, bytecode],
 	)
 
 	const loadWasmFromBuffer = useCallback(async (buf: ArrayBuffer, label: string) => {
@@ -1212,7 +1251,7 @@ export function WasmPlayground() {
 	}, [playing, result])
 
 	const executeCurrent = useCallback(
-		async (override?: Partial<PlaygroundPreset>) => {
+		async (preset?: PlaygroundPreset, amount?: 40 | 100) => {
 			const api = apiRef.current
 			if (!api) return
 			abortRef.current?.abort()
@@ -1221,38 +1260,45 @@ export function WasmPlayground() {
 
 			setRunning(true)
 			setPlaying(false)
+			setResult(null)
 			setRunError('')
 			setLiveHops([])
 
 			try {
-				const parsedGas = BigInt((override?.gasLimit ?? gasLimit).trim() || '200000')
+				// React has not committed the preset's state changes yet.
+				const runMode = preset ? 'local' : mode
+				const local = runMode === 'local'
+				const parsedGas = BigInt((local ? preset?.gasLimit ?? gasLimit : rpcGas).trim() || '200000')
 				const res = await runWasmExecution({
 					api,
-					mode,
-					hardfork: override?.hardfork ?? hardfork,
+					mode: runMode,
+					hardfork: local ? preset?.hardfork ?? hardfork : rpcFork,
 					gasLimit: parsedGas,
-					caller,
-					target,
-					value: valueWei,
-					bytecode: override?.bytecode ?? bytecode,
-					calldata: override?.calldata ?? calldata,
-					contracts: override?.contracts ?? activePreset?.contracts,
-					rpcUrl: mode === 'rpc' ? rpcUrl.trim() : undefined,
-					blockTag: mode === 'rpc' ? blockTag.trim() || 'latest' : undefined,
+					caller: local ? DEFAULT_CALLER : caller,
+					target: local ? DEFAULT_TARGET : target,
+					value: local ? '0' : valueWei,
+					bytecode: preset?.bytecode ?? bytecode,
+					calldata: !local ? rpcData : amount === undefined ? preset?.calldata ?? calldata : amountWord(amount),
+					contracts: (preset ?? activePreset)?.contracts,
+					rpcUrl: runMode === 'rpc' ? rpcUrl.trim() : undefined,
+					blockTag: runMode === 'rpc' ? blockTag.trim() || 'latest' : undefined,
 					signal: controller.signal,
-					onRpcHop: (hop) => setLiveHops((prev) => [...prev.slice(-24), hop]),
+					onRpcHop: (hop) => {
+						if (!controller.signal.aborted) setLiveHops((prev) => [...prev.slice(-24), hop])
+					},
 				})
+				if (controller.signal.aborted) return
 				setResult(res)
 				setStepIndex(0)
 			} catch (err) {
-				if ((err as Error).name !== 'AbortError') {
+				if (!controller.signal.aborted && (err as Error).name !== 'AbortError') {
 					setRunError(err instanceof Error ? err.message : String(err))
 				}
 			} finally {
-				setRunning(false)
+				if (abortRef.current === controller) setRunning(false)
 			}
 		},
-		[activePreset, blockTag, bytecode, calldata, caller, gasLimit, hardfork, mode, rpcUrl, target, valueWei],
+		[activePreset, blockTag, bytecode, calldata, caller, gasLimit, hardfork, mode, rpcData, rpcFork, rpcGas, rpcUrl, target, valueWei],
 	)
 
 	// Run initial preset once WASM becomes ready
@@ -1273,21 +1319,36 @@ export function WasmPlayground() {
 		setGasLimit(p.gasLimit)
 		setBytecode(p.bytecode)
 		setCalldata(p.calldata)
-		setCaller(DEFAULT_CALLER)
-		setTarget(DEFAULT_TARGET)
-		setValueWei('0')
 		if (apiRef.current) {
 			void executeCurrent(p)
 		}
 	}
 
+	const clearRun = () => {
+		abortRef.current?.abort()
+		abortRef.current = null
+		setRunning(false)
+		setPlaying(false)
+		setResult(null)
+		setLiveHops([])
+		setRunError('')
+	}
+
+	const switchMode = (next: typeof mode) => {
+		if (next === mode) return
+		clearRun()
+		setMode(next)
+	}
+
 	const onFetchTxByHash = async () => {
+		clearRun()
 		const hash = txHash.trim()
 		if (!rpcUrl.trim() || !hash) {
 			setRunError('Provide both an RPC URL and a 0x transaction hash.')
 			return
 		}
-		setRunError('')
+		const controller = new AbortController()
+		abortRef.current = controller
 		setRunning(true)
 		try {
 			const tx = await rpcCall<{
@@ -1297,22 +1358,23 @@ export function WasmPlayground() {
 				value?: string
 				gas?: string
 				blockNumber?: string | null
-			} | null>(rpcUrl.trim(), 'eth_getTransactionByHash', [hash])
+			} | null>(rpcUrl.trim(), 'eth_getTransactionByHash', [hash], controller.signal)
+			if (controller.signal.aborted) return
 			if (!tx) throw new Error(`Transaction ${hash} not found on RPC`)
 			if (tx.from) setCaller(tx.from)
 			if (tx.to) setTarget(tx.to)
-			setCalldata(tx.input ?? '0x')
+			setRpcData(tx.input ?? '0x')
 			setValueWei(tx.value ? BigInt(tx.value).toString() : '0')
-			setGasLimit(tx.gas ? BigInt(tx.gas).toString() : '500000')
+			setRpcGas(tx.gas ? BigInt(tx.gas).toString() : '500000')
 			if (tx.blockNumber) {
 				const prevBlock = BigInt(tx.blockNumber) > 0n ? BigInt(tx.blockNumber) - 1n : 0n
 				setBlockTag(`0x${prevBlock.toString(16)}`)
 			}
 			setLiveHops([`Loaded tx ${hash.slice(0, 12)}.. targeting ${tx.to ?? '<create>'}`])
 		} catch (err) {
-			setRunError(err instanceof Error ? err.message : String(err))
+			if (!controller.signal.aborted) setRunError(err instanceof Error ? err.message : String(err))
 		} finally {
-			setRunning(false)
+			if (abortRef.current === controller) setRunning(false)
 		}
 	}
 
@@ -1328,7 +1390,7 @@ export function WasmPlayground() {
 		const url = URL.createObjectURL(blob)
 		const a = document.createElement('a')
 		a.href = url
-		a.download = `guillotine-mini-${presetId}-${hardfork}.svg`
+		a.download = `guillotine-mini-${mode === 'local' ? presetId : 'rpc'}-${mode === 'local' ? hardfork : rpcFork}.svg`
 		a.click()
 		URL.revokeObjectURL(url)
 	}
@@ -1346,7 +1408,7 @@ export function WasmPlayground() {
 						type="button"
 						className="gm-tab"
 						aria-pressed={mode === 'local'}
-						onClick={() => setMode('local')}
+						onClick={() => switchMode('local')}
 					>
 						Local Bytecode Sandbox
 					</button>
@@ -1354,7 +1416,7 @@ export function WasmPlayground() {
 						type="button"
 						className="gm-tab"
 						aria-pressed={mode === 'rpc'}
-						onClick={() => setMode('rpc')}
+						onClick={() => switchMode('rpc')}
 					>
 						RPC Tx Replay (Async FFI)
 					</button>
@@ -1457,6 +1519,24 @@ export function WasmPlayground() {
 							</label>
 						</div>
 						{activePreset && <p className="wp-blurb">{activePreset.blurb}</p>}
+						{activePreset?.id === 'allowance' && (
+							<div className="wp-mode-pills" role="group" aria-label="Try a payment">
+								{([100, 40] as const).map(amount => (
+									<button
+										key={amount}
+										type="button"
+										className="gm-btn"
+										disabled={wasmStatus !== 'ready' || running}
+										onClick={() => {
+											setCalldata(amountWord(amount))
+											void executeCurrent(undefined, amount)
+										}}
+									>
+										Run with {amount} tokens
+									</button>
+								))}
+							</div>
+						)}
 					</>
 				) : (
 					<>
@@ -1481,7 +1561,7 @@ export function WasmPlayground() {
 							</label>
 							<label className="wp-field wp-field--sm">
 								<span>Hardfork</span>
-								<select value={hardfork} onChange={(e) => setHardfork(e.target.value)}>
+								<select value={rpcFork} onChange={(e) => setRpcFork(e.target.value)}>
 									{HARDFORKS.map((hf) => (
 										<option key={hf} value={hf}>
 											{hf}
@@ -1515,8 +1595,8 @@ export function WasmPlayground() {
 								<span>Gas Limit</span>
 								<input
 									spellCheck={false}
-									value={gasLimit}
-									onChange={(e) => setGasLimit(e.target.value)}
+									value={rpcGas}
+									onChange={(e) => setRpcGas(e.target.value)}
 								/>
 							</label>
 						</div>
@@ -1546,8 +1626,8 @@ export function WasmPlayground() {
 								rows={2}
 								spellCheck={false}
 								placeholder="0x06fdde03 (e.g. ERC-20 name())"
-								value={calldata}
-								onChange={(e) => setCalldata(e.target.value)}
+								value={rpcData}
+								onChange={(e) => setRpcData(e.target.value)}
 							/>
 						</label>
 						<p className="wp-blurb">
@@ -1592,6 +1672,18 @@ export function WasmPlayground() {
 				</div>
 
 				{runError && <p className="gm-note gm-note--error" role="alert">{runError}</p>}
+
+				{result?.explanation && (
+					<FailurePanel
+						explanation={result.explanation}
+						current={activeTab === 'trace' ? stepIndex : null}
+						onJump={(step) => {
+							setPlaying(false)
+							setActiveTab('trace')
+							setStepIndex(step)
+						}}
+					/>
+				)}
 
 				{result?.revertInfo && (
 					<div className="wp-revert-box">
@@ -1757,7 +1849,7 @@ export function WasmPlayground() {
 															setStepIndex(idx)
 														}}
 													>
-														<span className="wp-step-idx">{idx}</span>
+														<span className="wp-step-idx">{idx + 1}</span>
 														<span className="wp-step-depth">d{s.depth}</span>
 														<span className="wp-step-pc">0x{s.pc.toString(16).padStart(3, '0')}</span>
 														<span className="wp-step-op">{s.opName}</span>
@@ -2141,6 +2233,38 @@ const PLAYGROUND_CSS = `
 	background: #ef44441c;
 	color: light-dark(#b91c1c, #f87171);
 }
+.wp-failure {
+	padding: 0.85rem;
+	background: var(--tevm-bg-raised);
+	border: 1px solid var(--tevm-border);
+	border-radius: var(--tevm-radius);
+	color: var(--tevm-text);
+	font-size: 0.9rem;
+}
+.wp-failure p { margin: 0.25rem 0 0; }
+.wp-evidence {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+	gap: 0.5rem;
+	margin-top: 0.75rem;
+}
+.wp-evidence button {
+	min-width: 0;
+	border-radius: var(--tevm-radius-sm);
+	border: 1px solid var(--tevm-border-strong);
+	text-align: left;
+	padding: 0.6rem;
+	background: var(--tevm-bg-sunken);
+	cursor: pointer;
+	color: var(--tevm-text);
+	overflow-wrap: anywhere;
+}
+.wp-evidence button:hover, .wp-evidence button[aria-pressed="true"] {
+	border-color: var(--tevm-accent);
+	background: var(--tevm-accent-soft);
+}
+.wp-evidence span { display: block; font-size: 0.76rem; color: var(--tevm-text-muted); }
+.wp-evidence b { font: 600 0.85rem var(--tevm-mono); }
 .wp-revert-box {
 	padding: 0.65rem 0.8rem;
 	border: 1px solid #ef444455;
