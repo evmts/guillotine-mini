@@ -42,6 +42,7 @@ async function check(browser, width) {
 	}
 
 	await click('RPC Tx Replay')
+	assert.equal(new URL(page.url()).searchParams.has('example'), false)
 	assert.equal(await panel.count(), 0)
 	const target = '0x0000000000000000000000000000000000001234'
 	await page.getByLabel('Target Contract').fill(target)
@@ -57,6 +58,7 @@ async function check(browser, width) {
 	await click('Fetch Tx')
 	await request
 	await click('Local Bytecode Sandbox')
+	assert.equal(new URL(page.url()).searchParams.get('example'), 'allowance')
 	await click('Run with 40 tokens')
 	await success.waitFor()
 	await page.getByText(/check passed and no funds moved/).waitFor()
@@ -67,11 +69,13 @@ async function check(browser, width) {
 	const data = page.getByLabel('Calldata (hex)')
 	const original = await data.inputValue()
 	await click('RPC Tx Replay')
+	assert.equal(new URL(page.url()).searchParams.has('example'), false)
 	assert.equal(await panel.count(), 0)
 	await click('Fetch Tx')
 	await page.locator('.wp-hops').waitFor()
 	assert.equal(await data.inputValue(), '0xbeef')
 	await click('Local Bytecode Sandbox')
+	assert.equal(new URL(page.url()).searchParams.get('example'), 'allowance')
 	assert.equal(await data.inputValue(), original)
 	await click('Execute in WASM')
 	await panel.waitFor()
@@ -113,6 +117,7 @@ async function check(browser, width) {
 	await page.getByLabel('Gas Limit').fill('3000')
 	await click('Execute in WASM')
 	await panel.filter({ hasText: /out of gas/i }).waitFor()
+	assert.doesNotMatch(await panel.innerText(), /vault rejected|inner call reverted/i)
 	await preset.selectOption('allowance')
 	await panel.filter({ hasText: /Payroll requested/ }).waitFor()
 	await page.getByLabel('Hardfork').selectOption('cancun')
