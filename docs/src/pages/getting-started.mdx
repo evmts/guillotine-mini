@@ -13,7 +13,7 @@ In five minutes you will compile Guillotine Mini, run real EVM bytecode from Zig
 
 | Tool | Version | Why it is required |
 | --- | --- | --- |
-| **Zig** | `0.15.1+` (CI uses `0.15.2`) | Compiles the EVM, tests, native archive, EVMC shared lib, and WASI module |
+| **Zig** | `0.17.1` (matches CI) | Compiles the EVM, tests, native archive, EVMC shared lib, and WASI module |
 | **Rust / Cargo** | Stable + `wasm32-unknown-unknown` (for WASM) | Builds Voltaire's Rust crypto static libraries (`blst`, BN254, KZG) |
 | **Binaryen `wasm-opt`** | Optional (`132+`, for WASM size builds) | Optimizes `guillotine_mini.wasm` and modular precompile reactors |
 | **Node.js / Bun** | Node `22+` or Bun `1.4+` (optional) | Runs `zig build test-wasm`, `examples/wasm.mjs`, and `bun test ./ts/` |

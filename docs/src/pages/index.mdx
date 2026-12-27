@@ -113,7 +113,7 @@ Guillotine Mini is an embeddable execution engine, not a full Ethereum node. Blo
 - **Official EEST conformance (`tests@v21.0.3`):** **66,652 / 66,652 (100.00%)** state tests passing across every mainnet hardfork from Frontier through Osaka via `zig build eest-runner`.
 - **Lean 4 formal oracle (`spec/lean/`):** **273 machine-checked theorems** with **0 `sorry`** and **0 custom axioms** covering core semantics, multi-frame rollback, Glamsterdam EIP-8037 2D gas, and Bogotá EIP-8141 Frame Transactions, verified across **114,897 differential vectors** (`0 mismatches`).
 - **Hardforks & post-quantum:** Frontier through **Osaka** (default, including EIP-7939 `CLZ`, EIP-7951 `P256VERIFY`, EIP-7825, EIP-7623), **Glamsterdam (Amsterdam)** EIPs (`EIP-7708`, `EIP-7843`, `EIP-7928`, `EIP-7954`, `EIP-8024`, `EIP-8037`, `EIP-8038`, `EIP-8246`), and **Bogotá (Hegotá)** EIP-8141 Frame opcodes (`0xAA`, `0xB0`–`0xB5`) plus opt-in PQ precompiles (`0x0203` negacyclic `NTT`, `0x0204` `LeanSphincs` V2).
-- **Native Zig (`0.15.2`), C99, EVMC 12 & WASM:** `zig build unit`, `zig build test-trace`, `zig build test-evmc`, `zig build native`, `zig build evmc`, `zig build wasm`, `zig build wasm-modular`, `zig build test-wasm-size`, `zig build test-wasm`, and `bun test ./ts/` all pass with zero external repo checkouts (`guillotine_mini_core.wasm` is `235,150 B` raw / `92.8 KiB` gzipped).
+- **Native Zig, C99, EVMC 12 and WASM:** Use Zig `0.17.1` to build the native archive with `zig build native`, the EVMC shared library with `zig build evmc` and the WASI module with `zig build wasm`. Run `zig build test-evmc` and `zig build test-wasm` to check the interfaces.
 
 ## Part of the Tevm stack
 
