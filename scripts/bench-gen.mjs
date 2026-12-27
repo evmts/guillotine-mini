@@ -3,12 +3,12 @@
  * Deterministic procedural EVM bytecode stress generator for guillotine-mini.
  *
  * Generates seeded worst-case microarchitectural bytecodes across 6 stress families:
- *   - chaotic-jumpi        : 50/50 LFSR-driven JUMPI stressing branch predictor
+ *   - chaotic-jumpi        : 50/50 seeded JUMPI stressing branch predictor
  *   - polymorphic-dispatch : pseudo-random multi-opcode stream stressing BTB indirect branches
- *   - cache-thrash-memory  : large-stride MSTORE/MLOAD beating L1d/L2 caches
+ *   - cache-thrash-memory  : random MSTORE/MLOAD pairs within a 16 KiB window
  *   - zipf-storage         : Zipf-distributed SLOAD/SSTORE working sets
  *   - icache-bloat-blocks  : wide diverse opcode basic blocks stressing L1i cache
- *   - crypto-mix           : KECCAK256 + EXP + ADDMOD/MULMOD mix
+ *   - crypto-mix           : chained KECCAK256 over one memory word
  *
  * Usage:
  *   node scripts/bench-gen.mjs --seed 1337 --count 12 --out /tmp/gm-workloads.json
@@ -16,6 +16,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const FAMILIES = [
   "chaotic-jumpi",
@@ -107,7 +108,8 @@ export function generateSuite({ seed = 42, count = 12, steps = 64 } = {}) {
   return { schema: "guillotine-mini-bench-gen.v1", seed, count, steps, families: FAMILIES, workloads };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const entry = process.argv[1];
+if (import.meta.main ?? (entry && fs.existsSync(entry) && import.meta.url === pathToFileURL(fs.realpathSync(entry)).href)) {
   let seed = 42;
   let count = 12;
   let steps = 64;

@@ -26,6 +26,7 @@ interface SuiteReport {
 }
 
 function formatNs(ns: number): string {
+  if (ns > 0 && ns < 10) return `${Number(ns.toPrecision(3))} ns`;
   if (ns < 1_000) return `${Math.round(ns)} ns`;
   if (ns < 1_000_000) return `${(ns / 1_000).toFixed(1)} us`;
   if (ns < 1_000_000_000) return `${(ns / 1_000_000).toFixed(2)} ms`;
@@ -48,8 +49,12 @@ for (let i = 0; i < args.length; i += 1) {
   if (args[i] === "--dir" && args[i + 1]) {
     dir = args[i + 1]!;
     i += 1;
-  } else if (args[i] === "--baseline" && args[i + 1]) {
-    baselinePath = args[i + 1]!;
+  } else if (args[i] === "--baseline") {
+    baselinePath = args[i + 1];
+    if (!baselinePath || !existsSync(baselinePath)) {
+      console.error(`Missing benchmark baseline: ${baselinePath || "expected a file after --baseline"}`);
+      process.exit(1);
+    }
     i += 1;
   } else if (args[i] === "--save" && args[i + 1]) {
     savePath = args[i + 1]!;
@@ -89,7 +94,7 @@ for (const file of files) {
 }
 
 const baselineMap = new Map<string, BenchRow>();
-if (baselinePath && existsSync(baselinePath)) {
+if (baselinePath) {
   const baseSuites = JSON.parse(readFileSync(baselinePath, "utf8")) as ReadonlyArray<SuiteReport>;
   for (const s of baseSuites) {
     for (const b of s.benchmarks) {

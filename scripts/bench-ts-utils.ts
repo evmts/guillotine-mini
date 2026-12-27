@@ -10,6 +10,7 @@ export interface TsBenchResult {
 }
 
 function formatNs(ns: number): string {
+  if (ns > 0 && ns < 10) return `${Number(ns.toPrecision(3))} ns`;
   if (ns < 1_000) return `${Math.round(ns)} ns`;
   if (ns < 1_000_000) return `${(ns / 1_000).toFixed(1)} us`;
   if (ns < 1_000_000_000) return `${(ns / 1_000_000).toFixed(2)} ms`;
@@ -41,7 +42,7 @@ export class TsBenchSuite {
     const start = process.hrtime.bigint();
     fn();
     const elapsedNs = Number(process.hrtime.bigint() - start);
-    const perOpNs = ops > 0 ? Math.floor(elapsedNs / ops) : 0;
+    const perOpNs = ops > 0 ? elapsedNs / ops : 0;
     const opsPerSec = elapsedNs > 0 ? (ops / (elapsedNs / 1e9)) : 0;
     const row: TsBenchResult = { name, ops, elapsed_ns: elapsedNs, per_op_ns: perOpNs, ops_per_sec: opsPerSec };
     this.record(row);
@@ -53,7 +54,7 @@ export class TsBenchSuite {
     const start = process.hrtime.bigint();
     await fn();
     const elapsedNs = Number(process.hrtime.bigint() - start);
-    const perOpNs = ops > 0 ? Math.floor(elapsedNs / ops) : 0;
+    const perOpNs = ops > 0 ? elapsedNs / ops : 0;
     const opsPerSec = elapsedNs > 0 ? (ops / (elapsedNs / 1e9)) : 0;
     const row: TsBenchResult = { name, ops, elapsed_ns: elapsedNs, per_op_ns: perOpNs, ops_per_sec: opsPerSec };
     this.record(row);
@@ -69,7 +70,7 @@ export class TsBenchSuite {
             name: rowOrName,
             ops: ops ?? 0,
             elapsed_ns: elapsedNs ?? 0,
-            per_op_ns: (ops ?? 0) > 0 ? Math.floor((elapsedNs ?? 0) / (ops ?? 1)) : 0,
+            per_op_ns: (ops ?? 0) > 0 ? (elapsedNs ?? 0) / (ops ?? 1) : 0,
             ops_per_sec: (elapsedNs ?? 0) > 0 ? ((ops ?? 0) / ((elapsedNs ?? 0) / 1e9)) : 0,
           }
         : rowOrName;

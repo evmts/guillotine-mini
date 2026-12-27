@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const LLVM_DIRS = [
   "/opt/homebrew/opt/llvm/bin",
@@ -180,13 +181,18 @@ function runLlvmMca(mcaBin, asmLines, triple, mcpu) {
 
 export function checkStaticBaseline(cur, base, maxGrowthPct = 10.0) {
   const regs = [];
-  if (base.total_code_bytes > 0) {
-    const growth = ((cur.total_code_bytes - base.total_code_bytes) / base.total_code_bytes) * 100;
-    if (growth > maxGrowthPct) {
-      regs.push(`I-cache footprint grew +${growth.toFixed(1)}% (${base.total_code_bytes}B -> ${cur.total_code_bytes}B, limit +${maxGrowthPct}%)`);
-    }
+  if (!(cur.total_code_bytes > 0) || !(base.total_code_bytes > 0)) {
+    return ["static comparison requires nonempty code in both reports"];
+  }
+  const growth = ((cur.total_code_bytes - base.total_code_bytes) / base.total_code_bytes) * 100;
+  if (growth > maxGrowthPct) {
+    regs.push(`I-cache footprint grew +${growth.toFixed(1)}% (${base.total_code_bytes}B -> ${cur.total_code_bytes}B, limit +${maxGrowthPct}%)`);
   }
   const baseMap = new Map((base.symbols || []).map((s) => [s.symbol, s]));
+  // Reports keep only the largest 80 symbols. Their membership can change.
+  if (!cur.symbols?.some((s) => baseMap.has(s.symbol))) {
+    regs.push("static reports have no matching symbols");
+  }
   for (const s of cur.symbols || []) {
     const prev = baseMap.get(s.symbol);
     if (!prev) continue;
@@ -287,16 +293,40 @@ const ZEVM_DERIVED_PAIRS = [
   { name: "penalty/pathtrie_hp_branch_mispredict", kind: "branch_penalty", base: "branch/pathtrie_hp_predictable", stress: "branch/pathtrie_hp_chaotic" },
 ];
 
+function benchmarkIndex(report, label, errors) {
+  const index = new Map();
+  for (const row of report.benchmarks || []) {
+    if (typeof row?.name !== "string" || !row.name.trim()) {
+      errors.push(`${label} has an unnamed benchmark`);
+    } else if (index.has(row.name)) {
+      errors.push(`${label} has duplicate benchmark: ${row.name}`);
+    } else if (!Number.isFinite(row.p50_ns) || row.p50_ns <= 0) {
+      errors.push(`${label} has invalid p50_ns for ${row.name}`);
+    } else if (row.samples_ns !== undefined && (!Array.isArray(row.samples_ns) ||
+      row.samples_ns.some((n) => !Number.isFinite(n) || n < 0))) {
+      errors.push(`${label} has invalid samples_ns for ${row.name}`);
+    } else {
+      index.set(row.name, row);
+    }
+  }
+  if (!index.size) errors.push(`${label} has no valid benchmarks`);
+  return index;
+}
+
 export const compareMicroarchReports = compareZevmBenchReports;
 
 export function compareZevmBenchReports(base, cand, { maxRegressionPct = 8.0, maxRatioRegressionPct = 15.0, alpha = 0.05 } = {}) {
-  const bMap = new Map((base.benchmarks || []).map((b) => [b.name, b]));
-  const cMap = new Map((cand.benchmarks || []).map((b) => [b.name, b]));
   const rows = [];
   const regressions = [];
+  const errors = [];
+  const bMap = benchmarkIndex(base, "baseline", errors);
+  const cMap = benchmarkIndex(cand, "candidate", errors);
   for (const [name, br] of bMap.entries()) {
     const cr = cMap.get(name);
-    if (!cr) continue;
+    if (!cr) {
+      errors.push(`missing benchmark: ${name}`);
+      continue;
+    }
     const bm = Number(br.p50_ns);
     const cm = Number(cr.p50_ns);
     const deltaPct = bm > 0 ? ((cm - bm) / bm) * 100 : 0;
@@ -324,14 +354,14 @@ export function compareZevmBenchReports(base, cand, { maxRegressionPct = 8.0, ma
     if (reg) regressions.push(`derived ${dp.name}: ${bratio.toFixed(2)}x -> ${cratio.toFixed(2)}x (${rdelta >= 0 ? "+" : ""}${rdelta.toFixed(1)}%)`);
     derived.push({ name: dp.name, kind: dp.kind, base_ratio: bratio, cand_ratio: cratio, delta_pct: rdelta, status: reg ? "REGRESSED" : "OK" });
   }
-  return { rows, derived, regressions };
+  return { rows, derived, regressions, errors };
 }
 
 function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
   if (!cmd || cmd === "--help" || cmd === "-h") {
-    console.log("Usage: node tools/arch_profile.mjs <static|xctrace|compare> [options]");
+    console.log("Usage: node scripts/arch-profile.mjs <static|xctrace|compare> [options]");
     process.exit(0);
   }
 
@@ -389,6 +419,10 @@ function main() {
       delete sym.asm_lines;
     }
     const totalBytes = parsed.symbols.reduce((a, s) => a + s.code_bytes, 0);
+    if (!totalBytes && (writeBaseline || baseline)) {
+      console.error("error: no code matched the symbol filter");
+      process.exit(1);
+    }
     const payload = {
       schema_version: "arch-profile-static.v1",
       arch: parsed.arch,
@@ -473,7 +507,8 @@ function main() {
     for (const d of res.derived) {
       console.log(`DERIVED ${d.name.padEnd(36)} ${d.base_ratio.toFixed(2)}x -> ${d.cand_ratio.toFixed(2)}x (${d.delta_pct >= 0 ? "+" : ""}${d.delta_pct.toFixed(1)}%) [${d.status}]`);
     }
-    if (res.regressions.length > 0) {
+    for (const error of res.errors) console.error(`error: ${error}`);
+    if (res.errors.length || res.regressions.length) {
       for (const reg of res.regressions) console.error(`CONFIRMED REGRESSION: ${reg}`);
       process.exit(1);
     }
@@ -483,6 +518,7 @@ function main() {
   process.exit(2);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const entry = process.argv[1];
+if (import.meta.main ?? (entry && fs.existsSync(entry) && import.meta.url === pathToFileURL(fs.realpathSync(entry)).href)) {
   main();
 }
