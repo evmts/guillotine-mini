@@ -27,6 +27,9 @@ pub const OpcodeOverride = struct {
 /// This is a simplified version of the performance EVM config
 /// focusing on constants and basic settings
 pub const EvmConfig = struct {
+    /// Only the EVMC entry point delegates message execution to a foreign host.
+    enable_evmc_frames: bool = false,
+
     /// Default hardfork for the EVM
     hardfork: Hardfork = Hardfork.DEFAULT,
 

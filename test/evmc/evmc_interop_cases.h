@@ -3,14 +3,14 @@
  * Gas is derived by hand from the fork's schedule (the sum is in the comment),
  * not copied from either VM. An outcome is {status, gas used, refund, output,
  * state}. State text: sNN[key]=value storage, tNN[..] transient storage,
- * bNN=balance if changed, dNN>MM selfdestruct, lNN(topics)data log.
+ * bNN=balance if changed, dNN>MM selfdestruct, xNN scheduled deletion, lNN(topics)data log.
  */
 #define GAS 100000
 #define PUSH_INNER "737e570000000000000000000000000000000000c1"
 #define PUSH_HEIR "737e570000000000000000000000000000000000be"
 /* CALL(100000, INNER, 0, 0, 0, 0, 32), then return the result word and the success flag. */
 #define CALL_INNER "60205f5f5f5f" PUSH_INNER "620186a0f160205260405ff3"
-#define SEALED "B runs the whole call tree itself and never uses the host callback for this"
+#define TRANSFER "5f5f5f5f6005" PUSH_INNER "620186a0f1"
 
 /* The storage, log, refund and output comparisons are all live in this case. */
 #define FAULT_CASE_NAME "storage-and-log"
@@ -72,8 +72,13 @@ static const Case CASES[] = {
     /* Host-owned state: each of these needs a callback or a message field. */
     /* 3+2+6 + 3+2 + 200 code deposit; EVMC passes init code as `code`, not as input */
     {.name = "create-message", .rev = EVMC_OSAKA, .kind = EVMC_CREATE, .gas = GAS, .code = "60005f5360015ff3",
-     .want = {0, 216, 0, "00", ""}, .why = "B takes init code from the message input and ignores `code`, so it creates an empty contract",
-     .b = {0, 0, 0, "", ""}},
+     .want = {0, 216, 0, "00", ""}},
+    {.name = "create-empty", .rev = EVMC_OSAKA, .kind = EVMC_CREATE, .gas = GAS, .code = "",
+     .want = {0, 0, 0, "", ""}},
+    {.name = "create2-message", .rev = EVMC_OSAKA, .kind = EVMC_CREATE2, .gas = 216, .code = "60005f5360015ff3",
+     .want = {0, 216, 0, "00", ""}},
+    {.name = "create-deposit-out-of-gas", .rev = EVMC_OSAKA, .kind = EVMC_CREATE, .gas = 215, .code = "60005f5360015ff3",
+     .want = {EVMC_OUT_OF_GAS, 215, 0, "", ""}},
     /* 8+3+3 + 2600 + inner (3+3+22100) + 13 */
     {.name = "nested-delegatecall", .rev = EVMC_OSAKA, .gas = GAS, .nested = true,
      .code = "5f5f5f5f" PUSH_INNER "620186a0f4" RET, .inner_code = "600760015500",
@@ -83,26 +88,37 @@ static const Case CASES[] = {
      .want = {0, 18, 0, "0000000000000000000000000000000000000000000000000000000000000064", ""}},
     /* 17 + 2600 + 9000 - returned stipend 2300 + 13 */
     {.name = "nested-value-call", .rev = EVMC_OSAKA, .gas = GAS, .nested = true, .setup = outer_has_100,
-     .code = "5f5f5f5f6005" PUSH_INNER "620186a0f1" RET, .inner_code = "00",
-     .want = {0, 9330, 0, WORD_1, "bc0=95;bc1=5;"}, .why = SEALED ": the client never learns of the transfer",
-     .b = {0, 9330, 0, WORD_1, ""}, .ab = {0, 9330, 0, WORD_1, "bc0=95;bc1=5;"}},
+     .code = TRANSFER RET, .inner_code = "00", .want = {0, 9330, 0, WORD_1, "bc0=95;bc1=5;"}},
+    {.name = "child-reverts-value", .rev = EVMC_OSAKA, .gas = GAS, .nested = true, .setup = outer_has_100,
+     .code = TRANSFER RET, .inner_code = "5f5ffd", .want = {0, 9334, 0, WORD_0, ""}},
+    {.name = "parent-reverts-value", .rev = EVMC_OSAKA, .gas = GAS, .nested = true, .setup = outer_has_100,
+     .code = TRANSFER "5f5ffd", .inner_code = "00", .want = {EVMC_REVERT, 9321, 0, "", ""}},
     /* 2 + 100 + 13; an earlier message of the transaction warmed the slot */
     {.name = "warm-slot-from-host", .rev = EVMC_OSAKA, .gas = GAS, .setup = slot0_is_warm, .code = "5f54" RET,
-     .want = {0, 115, 0, WORD_2A, "sc0[0]=2a;"}, .why = SEALED ": every message starts with cold slots",
-     .b = {0, 2115, 0, WORD_2A, "sc0[0]=2a;"}},
+     .want = {0, 115, 0, WORD_2A, "sc0[0]=2a;"}},
+    /* Cold SLOAD, POP, then the same slot (now warm). */
+    {.name = "slot-read-twice", .rev = EVMC_OSAKA, .gas = GAS, .code = "5f54505f54" RET,
+     .want = {0, 2219, 0, WORD_0, ""}},
     /* 2 + 100 + 13; an earlier message of the transaction wrote the slot */
     {.name = "transient-from-host", .rev = EVMC_OSAKA, .gas = GAS, .setup = transient0_is_42, .code = "5f5c" RET,
-     .want = {0, 115, 0, WORD_2A, "tc0[0]=2a;"}, .why = SEALED ": transient storage is lost between messages",
-     .b = {0, 115, 0, WORD_0, "tc0[0]=2a;"}},
+     .want = {0, 115, 0, WORD_2A, "tc0[0]=2a;"}},
+    {.name = "transient-to-host", .rev = EVMC_OSAKA, .gas = GAS, .code = "602a5f5d00",
+     .want = {0, 105, 0, "", "tc0[0]=2a;"}},
     /* 3 + 20 + 13 */
     {.name = "blockhash", .rev = EVMC_OSAKA, .gas = GAS, .code = "6103e740" RET,
-     .want = {0, 36, 0, "00000000000000000000000000000000000000000000000000000000b10c03e7", ""}, .why = SEALED,
-     .b = {0, 36, 0, WORD_0, ""}},
+     .want = {0, 36, 0, "00000000000000000000000000000000000000000000000000000000b10c03e7", ""}},
+    {.name = "blockhash-current", .rev = EVMC_OSAKA, .gas = GAS, .code = "6103e840" RET,
+     .want = {0, 36, 0, WORD_0, ""}},
+    {.name = "blockhash-oldest", .rev = EVMC_OSAKA, .gas = GAS, .code = "6102e840" RET,
+     .want = {0, 36, 0, "00000000000000000000000000000000000000000000000000000000b10c02e8", ""}},
+    {.name = "blockhash-too-old", .rev = EVMC_OSAKA, .gas = GAS, .code = "6102e740" RET,
+     .want = {0, 36, 0, WORD_0, ""}},
     /* 2 + 3 + 13 */
     {.name = "blobhash", .rev = EVMC_OSAKA, .gas = GAS, .code = "5f49" RET,
      .want = {0, 18, 0, "010000000000000000000000000000000000000000000000000000000000b10b", ""}},
     /* 3 + 5000 + cold account 2600 + new account 25000 */
     {.name = "selfdestruct", .rev = EVMC_OSAKA, .gas = GAS, .setup = outer_has_100, .code = PUSH_HEIR "ff",
-     .want = {0, 32603, 0, "", "bbe=100;bc0=0;dc0>be;"}, .why = SEALED ": the client keeps the destroyed balance",
-     .b = {0, 32603, 0, "", ""}},
+     .want = {0, 32603, 0, "", "bbe=100;bc0=0;dc0>be;"}},
+    {.name = "selfdestruct-fresh", .rev = EVMC_OSAKA, .gas = GAS, .setup = fresh_outer_has_100,
+     .code = PUSH_HEIR "ff", .want = {0, 32603, 0, "", "bbe=100;bc0=0;dc0>be;xc0;"}},
 };

@@ -1,5 +1,6 @@
 /// Storage opcode handlers for the EVM
 const std = @import("std");
+const EvmcFrame = @import("../evmc_frame.zig");
 const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
@@ -192,7 +193,10 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
 
             try charge(frame, GasConstants.TLoadGas);
             const key = try frame.popStack();
-            const value = evm.storage.get_transient(frame.address, key);
+            const value = if (EvmcFrame.get(evm)) |external|
+                external.getTransient(frame.address, key)
+            else
+                evm.storage.get_transient(frame.address, key);
             try frame.pushStack(value);
             if (evm.inspector) |sink| {
                 @branchHint(.unlikely);
@@ -220,7 +224,11 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             try charge(frame, GasConstants.TStoreGas);
             const key = try frame.popStack();
             const value = try frame.popStack();
-            try evm.storage.set_transient(frame.address, key, value);
+            if (EvmcFrame.get(evm)) |external| {
+                external.setTransient(frame.address, key, value);
+            } else {
+                try evm.storage.set_transient(frame.address, key, value);
+            }
             if (evm.inspector) |sink| {
                 @branchHint(.unlikely);
                 sink.onTransientStorageChange(.{

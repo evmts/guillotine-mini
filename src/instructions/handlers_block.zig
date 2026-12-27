@@ -5,6 +5,7 @@ const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
 const hardfork_hooks = @import("../hardfork_hooks.zig");
 const u256_math = @import("../u256_math.zig");
+const EvmcFrame = @import("../evmc_frame.zig");
 
 /// Handlers struct - provides block context operation handlers for a Frame type
 /// The FrameType must have methods: consumeGas, popStack, pushStack
@@ -38,7 +39,9 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             var hash_value: u256 = 0;
             if (block_number < current_block and current_block <= max_block_number) {
                 const index: usize = @intCast(current_block - block_number);
-                if (index > 0 and index <= evm.block_context.block_hashes.len) {
+                if (EvmcFrame.get(evm)) |external| {
+                    hash_value = external.blockHash(block_number);
+                } else if (index > 0 and index <= evm.block_context.block_hashes.len) {
                     const block_hash = evm.block_context.block_hashes[evm.block_context.block_hashes.len - index];
                     hash_value = u256_math.readBe(&block_hash);
                 }

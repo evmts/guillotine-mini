@@ -34,7 +34,26 @@ pinned outcomes held, including differences labeled `diverge`. Require
 or change to a known result fails the test. Investigate the affected field
 before updating a pin in `evmc_interop_cases.h`.
 
-### Results on 2026-12-27
+### Host responsibilities
+
+Supply the [EVMC ABI 12 callbacks](https://github.com/ethereum/evmc/blob/v12.1.0/include/evmc/evmc.h)
+for each frame. The client snapshots and restores state, handles CALL
+transfers, executes child messages and retains slot warmth and transient
+storage across messages in one transaction. A SELFDESTRUCT callback records
+a transfer even for an older contract that keeps its code under
+[EIP-6780](https://eips.ethereum.org/EIPS/eip-6780).
+
+When invoking `execute` for CREATE or CREATE2, pass the init code through
+the code argument and the chosen address through `recipient`. The init
+frame sees empty calldata. [Guillotine's creation tests](https://github.com/evmts/guillotine/blob/a1c462af2a27631cd9990f9207ccff3fecb9f711/test/evmc_test.zig#L615-L680)
+include validation and code deposit in this operation. Both Guillotine
+engines charge 16 gas for the fixture's instructions and 200 more for the
+one-byte runtime code. Avoid charging for that byte a second time. The
+same input through evmone 0.18.0 reports 16 gas and leaves the deposit
+to its client. For a nested CREATE the VM instead invokes `host.call` with
+the init code in the child message input.
+
+### Earlier results on 2026-12-27
 
 Guillotine was held at c524b139. The [Mini baseline](https://github.com/evmts/guillotine-mini/commit/c1cba48b5ebf2f6625288779920fcced43064902)
 and this change both report ABI 12 and version 0.2.1.
@@ -42,7 +61,7 @@ and this change both report ABI 12 and version 0.2.1.
 | Mini revision | Agreement | Known differences | Unexpected results |
 | --- | ---: | ---: | ---: |
 | c1cba48b | 17 | 14 | 0 |
-| With this change | 24 | 7 | 0 |
+| [0672cdf1](https://github.com/evmts/guillotine-mini/commit/0672cdf1e297fd76556766a60f647bb17a952e39) | 24 | 7 | 0 |
 
 Each run made 2,640 executions and caught all ten injected faults.
 Seven checks cover the corrected behaviors. The host already transferred
@@ -52,11 +71,11 @@ RETURNDATACOPY returns invalid memory access. Before their respective forks,
 PUSH0, MCOPY and CLZ return undefined instruction. Opcode 0xfe still returns
 invalid instruction.
 
-The remaining unsupported combinations involve CREATE init code, nested
-value transfer visible to the host, warm slots and transient storage shared
-across messages, historical BLOCKHASH and SELFDESTRUCT balances. The
-experimental revision is a separate policy difference. Guillotine rejects
-it and Mini selects its newest fork. Use an explicit, verified fork.
+At 0672cdf1 the discrepancies involved CREATE init code, a nested
+value transfer, warm slots and transient storage shared across messages,
+historical BLOCKHASH and SELFDESTRUCT balances. The experimental revision
+remains a separate policy difference. Guillotine rejects it and Mini
+selects its newest fork. Use an explicit, verified fork.
 
 ## Reproduce the fork checks
 

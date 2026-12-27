@@ -7,7 +7,7 @@ const logger = @import("logger.zig");
 const evmc = @import("evmc_adapter.zig");
 
 const Address = primitives.Address;
-const Evm = evm_mod.Evm(.{});
+const Evm = evm_mod.Evm(.{ .enable_evmc_frames = true });
 const CallParams = Evm.CallParams;
 const CallResult = Evm.CallResult;
 const HostInterface = host_mod.HostInterface;
@@ -223,10 +223,9 @@ fn buildParams(msg: *const Msg, input: []const u8) ?CallParams {
             .{ .call = .{ .caller = s, .to = r, .value = v, .input = input, .gas = gas } },
         .delegatecall => .{ .delegatecall = .{ .caller = s, .to = ca, .input = input, .gas = gas, .value = v } },
         .callcode => .{ .callcode = .{ .caller = s, .to = ca, .value = v, .input = input, .gas = gas } },
-        .create => .{ .create = .{ .caller = s, .value = v, .init_code = input, .gas = gas } },
-        .create2 => .{
-            .create2 = .{ .caller = s, .value = v, .init_code = input, .salt = msg.create2_salt.toU256(), .gas = gas },
-        },
+        // execute() receives init code as code. The host has derived the
+        // address and moved the endowment. Constructors see empty calldata.
+        .create, .create2 => .{ .call = .{ .caller = s, .to = r, .value = v, .input = &.{}, .gas = gas } },
         .eofcreate => null,
     };
 }
@@ -273,7 +272,10 @@ fn executeCb(
     const bad = errRes(.argument_out_of_range);
     const inst: *GuillotineVm = @fieldParentPtr("vm", vm orelse return bad);
     const msg = msg_p orelse return bad;
-    if (msg.gas < 0 or (msg.input_size > 0 and msg.input_data == null)) return bad;
+    if (msg.depth < 0 or msg.depth > 1024 or msg.gas < 0) return bad;
+    if (msg.input_size > 0 and msg.input_data == null) return bad;
+    const creating = msg.kind == .create or msg.kind == .create2;
+    if (creating and msg.flags & evmc.EVMC_STATIC != 0) return errRes(.static_mode_violation);
     if (code_sz > 0 and code_p == null) return bad;
     const input = if (msg.input_size > 0) msg.input_data.?[0..msg.input_size] else &[_]u8{};
     const params = buildParams(msg, input) orelse return errRes(.rejected);
@@ -306,15 +308,29 @@ fn executeCb(
         return errRes(.out_of_memory);
     defer evm_inst.deinit();
     evm_inst.setBlobVersionedHashes(blob_hashes);
+    if (host_p) |h| evm_inst.evmc_frame = .{ .host = h, .ctx = ctx, .depth = msg.depth };
 
     const code: ?[]const u8 = if (code_sz > 0) code_p.?[0..code_sz] else if (msg.code_size > 0 and msg.code != null)
         msg.code.?[0..msg.code_size]
+    else if (creating)
+        &.{}
     else
         null;
-    const res = if (params.isCreate()) evm_inst.call(params) else evm_inst.callWithHostContext(params, code, .{
+    var res = evm_inst.callWithHostContext(params, code, .{
         .recipient = msg.recipient.toAddress(),
         .is_static = (msg.flags & evmc.EVMC_STATIC) != 0,
     });
+    // Guillotine's EVMC contract includes code validation and deposit gas.
+    // Never charge for reverted init code or forward logs from a failed deposit.
+    if (creating and res.success) {
+        switch (evm_inst.evaluateCodeDeposit(res.output, res.gas_left, 0, 0, 0)) {
+            .err => |e| return errRes(if (e == error.InvalidBytecode) .contract_validation_failure else .out_of_gas),
+            .ok => |deposit| {
+                res.output = deposit.deployed_code;
+                res.gas_left = deposit.gas_left;
+            },
+        }
+    }
     if (host_p) |h| if (res.success and res.logs.len > 0) forwardLogs(h, ctx, res.logs);
     return toEvmcResult(res);
 }
@@ -406,6 +422,8 @@ test "evmc vtable lifecycle, execution, osaka CLZ, revert, and host callbacks" {
     try t.expectEqual(SC.success, r4.status_code);
     try t.expectEqual(@as(u256, 7), mh.slot0);
     try t.expectEqual(@as(usize, 1), br.logs.items.len);
+    try checkHostTransaction(vm, &br, &msg);
+    try checkHostChildren(vm, &br, msg);
 
     const hashes = [_]B32{ B32.fromU256(1), B32.fromU256((@as(u256, 1) << 248) | 0xb10b) };
     br.tx_context.blob_hashes = &hashes;
@@ -419,6 +437,87 @@ test "evmc vtable lifecycle, execution, osaka CLZ, revert, and host callbacks" {
     br.tx_context.blob_hashes = null;
     const malformed = vm.execute(vm, evmc.EvmcHostBridge.hostInterface(), br.hostContext(), .osaka, &msg, &blob, blob.len);
     try t.expectEqual(SC.argument_out_of_range, malformed.status_code);
+}
+
+fn checkHostTransaction(vm: *EvmcVm, br: *evmc.EvmcHostBridge, msg: *const Msg) !void {
+    const t = std.testing;
+    const h = evmc.EvmcHostBridge.hostInterface();
+    const read = [_]u8{ 0x5f, 0x54, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3 };
+    const warm = vm.execute(vm, h, br.hostContext(), .osaka, msg, &read, read.len);
+    defer if (warm.release) |rel| rel(&warm);
+    try t.expectEqual(SC.success, warm.status_code);
+    try t.expectEqual(msg.gas - 115, warm.gas_left);
+    try t.expectEqual(@as(u8, 7), warm.output_data.?[31]);
+
+    // Two messages share a transaction. The host then begins a new one.
+    const store = [_]u8{ 0x60, 0x2a, 0x5f, 0x5d, 0x00 };
+    const wrote = vm.execute(vm, h, br.hostContext(), .osaka, msg, &store, store.len);
+    defer if (wrote.release) |rel| rel(&wrote);
+    try t.expectEqual(SC.success, wrote.status_code);
+    const load = [_]u8{ 0x5f, 0x5c, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3 };
+    for ([_]u8{ 42, 0 }) |expected| {
+        const r = vm.execute(vm, h, br.hostContext(), .osaka, msg, &load, load.len);
+        defer if (r.release) |rel| rel(&r);
+        try t.expectEqual(SC.success, r.status_code);
+        try t.expectEqual(@as(usize, 32), r.output_size);
+        try t.expectEqual(expected, r.output_data.?[31]);
+        br.clearTransientStorage();
+    }
+    br.tx_context.block_number = 1000;
+    try br.setBlockHash(999, B32.fromU256(123).bytes);
+    const hash = [_]u8{ 0x61, 0x03, 0xe7, 0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3 };
+    const r = vm.execute(vm, h, br.hostContext(), .osaka, msg, &hash, hash.len);
+    defer if (r.release) |rel| rel(&r);
+    try t.expectEqual(SC.success, r.status_code);
+    try t.expectEqual(@as(u8, 123), r.output_data.?[31]);
+}
+
+fn checkHostChildren(vm: *EvmcVm, br: *evmc.EvmcHostBridge, parent: Msg) !void {
+    const t = std.testing;
+    const Capture = struct {
+        msg: ?Msg = null,
+        fn record(ctx: ?*anyopaque, msg: *const Msg) Res {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.msg = msg.*;
+            var r = errRes(.success);
+            r.gas_left = msg.gas;
+            r.gas_refund = 16;
+            r.create_address = Addr.fromAddress(Address.fromU256(42));
+            return r;
+        }
+    };
+    var capture = Capture{};
+    br.call_handler = Capture.record;
+    br.call_handler_ctx = &capture;
+    defer br.call_handler = null;
+    defer br.call_handler_ctx = null;
+    const h = evmc.EvmcHostBridge.hostInterface();
+    var msg = parent;
+    msg.depth = 2;
+    const call = [_]u8{ 0x5f, 0x5f, 0x5f, 0x5f, 0x61, 0x01, 0x00, 0x60, 0xff, 0xfa, 0x00 };
+    const r = vm.execute(vm, h, br.hostContext(), .osaka, &msg, &call, call.len);
+    defer if (r.release) |rel| rel(&r);
+    try t.expectEqual(SC.success, r.status_code);
+    try t.expectEqual(@as(i64, 16), r.gas_refund);
+    const child = capture.msg orelse return error.MissingHostCall;
+    try t.expectEqual(@as(i32, 3), child.depth);
+    try t.expectEqual(evmc.EVMC_STATIC, child.flags);
+    try t.expectEqual(msg.recipient, child.sender);
+    capture.msg = null;
+    const create = [_]u8{ 0x5f, 0x5f, 0x5f, 0xf0, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3 };
+    const made = vm.execute(vm, h, br.hostContext(), .osaka, &msg, &create, create.len);
+    defer if (made.release) |rel| rel(&made);
+    try t.expectEqual(SC.success, made.status_code);
+    try t.expectEqual(@as(u8, 42), made.output_data.?[31]);
+    const constructor = capture.msg orelse return error.MissingHostCreate;
+    try t.expectEqual(evmc.EvmcCallKind.create, constructor.kind);
+    try t.expectEqual(msg.recipient, constructor.sender);
+    capture.msg = null;
+    msg.depth = 1024;
+    const limit = vm.execute(vm, h, br.hostContext(), .osaka, &msg, &call, call.len);
+    defer if (limit.release) |rel| rel(&limit);
+    try t.expectEqual(SC.success, limit.status_code);
+    try t.expect(capture.msg == null);
 }
 
 test "EVMC host owns value transfer and supplies the frame address and static flag" {

@@ -9,6 +9,7 @@ const Address = primitives.Address;
 const Frame = @import("frame.zig").Frame;
 const Hardfork = primitives.Hardfork;
 const host = @import("host.zig");
+const EvmcFrame = @import("evmc_frame.zig");
 const errors = @import("errors.zig");
 const trace = @import("trace.zig");
 const inspector_mod = @import("inspector.zig");
@@ -295,6 +296,8 @@ pub fn Evm(comptime config: EvmConfig) type {
         origin: primitives.Address,
         gas_price: u256,
         host: ?host.HostInterface,
+        evmc_frame: if (config.enable_evmc_frames) ?EvmcFrame else void =
+            if (config.enable_evmc_frames) null else {},
         /// Long-lived arena: world state (balances, nonces, code, storage) and returned results.
         arena: std.heap.ArenaAllocator,
         /// Per-transaction scratch arena: frames, stacks, checkpoints and warm sets. Recycled at
@@ -1060,6 +1063,12 @@ pub fn Evm(comptime config: EvmConfig) type {
 
         pub fn accessAddress(self: *Self, address: Address) !u64 {
             const berlin = self.hardfork.isAtLeast(.BERLIN);
+            if (berlin) {
+                if (EvmcFrame.get(self)) |external| {
+                    const schedule = hardfork_hooks.GasSchedule.forFork(self.hardfork);
+                    return if (external.warmAccount(address)) schedule.warm_access else schedule.cold_account_access;
+                }
+            }
             const cost = if (berlin) try self.access_list_manager.access_address(address) else 0;
             const warm_cost = hardfork_hooks.GasSchedule.forFork(self.hardfork).warm_access;
             self.observeAccess(address, null, berlin and cost == warm_cost);
@@ -1075,6 +1084,12 @@ pub fn Evm(comptime config: EvmConfig) type {
         /// Access a storage slot and return the gas cost (EIP-2929 warm/cold).
         pub fn accessStorageSlot(self: *Self, address: Address, slot: u256) !u64 {
             const berlin = self.hardfork.isAtLeast(.BERLIN);
+            if (berlin) {
+                if (EvmcFrame.get(self)) |external| {
+                    const schedule = hardfork_hooks.GasSchedule.forFork(self.hardfork);
+                    return if (external.warmSlot(address, slot)) schedule.warm_access else schedule.cold_storage_access;
+                }
+            }
             const cost: u64 = if (berlin)
                 try self.access_list_manager.access_storage_slot(address, slot)
             else if (self.hardfork.isAtLeast(.ISTANBUL))
@@ -2485,6 +2500,10 @@ pub fn Evm(comptime config: EvmConfig) type {
                 if (self.get_balance(frame_caller) < value) return self.failed(gas, error.InsufficientBalance);
             }
 
+            if (EvmcFrame.get(self)) |external| {
+                return external.call(self, params, execution_caller, execution_address, value, is_static, resolved);
+            }
+
             var cp: Checkpoint = undefined;
             self.takeCheckpoint(&cp) catch return failedResult(gas);
             defer self.releaseCheckpoint(&cp);
@@ -2625,6 +2644,10 @@ pub fn Evm(comptime config: EvmConfig) type {
         ) errors.CallError!CreateResult {
             const is_top_level_create = self.frames.items.len == 0;
             const caller = if (self.getCurrentFrame()) |frame| frame.address else self.origin;
+            if (EvmcFrame.get(self)) |external| {
+                if (value > 0 and self.get_balance(caller) < value) return .{ .gas_left = gas };
+                return external.create(self, caller, value, init_code, gas, salt);
+            }
             return self.createFrom(caller, value, init_code, gas, salt, is_top_level_create);
         }
 
@@ -2744,7 +2767,7 @@ pub fn Evm(comptime config: EvmConfig) type {
         };
 
         /// Evaluate code deposit rules (EIP-170, EIP-3541, EIP-7954, EIP-8037).
-        fn evaluateCodeDeposit(
+        pub fn evaluateCodeDeposit(
             self: *const Self,
             frame_output: []const u8,
             gas_left: u64,

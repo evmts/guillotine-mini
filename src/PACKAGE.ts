@@ -29,6 +29,7 @@ const frame_srcs = S.Filegroup({
     S.file("opcode.zig"),
     S.file("errors.zig"),
     S.file("evm_config.zig"),
+    S.file("evmc_frame.zig"),
     S.file("hardfork_hooks.zig"),
     S.file("js_callbacks.zig"),
     S.file("keccak_fast.zig"),

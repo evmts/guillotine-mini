@@ -140,7 +140,7 @@ typedef struct {
     uint64_t balance, initial;
     uint8_t code[MAX_CODE];
     size_t code_size;
-    bool exists, warm, destroyed;
+    bool exists, warm, destroyed, created, delete_at_end;
 } Account;
 
 typedef struct {
@@ -252,6 +252,7 @@ static bool host_selfdestruct(Ctx *c, const evmc_address *a, const evmc_address 
     dead->balance = 0;
     to->balance += moved;
     dead->destroyed = true;
+    dead->delete_at_end = c->rev < EVMC_CANCUN || dead->created;
     dead->heir = *heir;
     return first;
 }
@@ -409,6 +410,7 @@ static void describe(const World *world, char *out, size_t cap) {
         if (a->balance != a->initial)
             append(out, cap, "b%02x=%llu;", a->addr.bytes[19], (unsigned long long)a->balance);
         if (a->destroyed) append(out, cap, "d%02x>%02x;", a->addr.bytes[19], a->heir.bytes[19]);
+        if (a->delete_at_end) append(out, cap, "x%02x;", a->addr.bytes[19]);
     }
     for (size_t i = 0; i < w.log_count; i++) {
         append(out, cap, "l%02x(", w.logs[i].addr.bytes[19]);
@@ -491,6 +493,12 @@ static void set_balance(Ctx *c, uint8_t who, uint64_t balance) {
 
 static void outer_has_100(Ctx *c) { set_balance(c, OUTER, 100); }
 
+static void fresh_outer_has_100(Ctx *c) {
+    outer_has_100(c);
+    const evmc_address a = account(OUTER);
+    get_account(c, &a, true)->created = true;
+}
+
 #include "evmc_interop_cases.h"
 
 static size_t unhex(const char *hex, uint8_t *dst, size_t cap) {
@@ -514,8 +522,9 @@ static void init_context(Ctx *c, const Case *k, struct evmc_vm *inner) {
         const evmc_address a = account(who[i]);
         Account *acc = get_account(c, &a, true);
         /* A CREATE recipient is a fresh address: it must not hold code yet. */
-        if (k->kind != EVMC_CREATE) acc->code_size = unhex(code[i], acc->code, MAX_CODE);
-        acc->exists = who[i] != OUTER || k->kind != EVMC_CREATE;
+        const bool creating = k->kind == EVMC_CREATE || k->kind == EVMC_CREATE2;
+        if (!creating) acc->code_size = unhex(code[i], acc->code, MAX_CODE);
+        acc->exists = who[i] != OUTER || !creating;
         acc->warm = who[i] != INNER; /* sender and recipient start warm (EIP-2929) */
     }
     if (k->setup) k->setup(c);

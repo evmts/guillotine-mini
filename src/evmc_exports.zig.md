@@ -12,6 +12,8 @@ Reth, Erigon, Silkworm, Besu) can load Guillotine Mini as a shared library
 - **`HostProxy`**: Bridges an inbound C-ABI `EvmcHostInterface` into
   Guillotine Mini's `HostInterface`, forwarding storage reads/writes, balances,
   code lookups, block/transaction context, and emitted logs.
+- [EVMC message execution](evmc_frame.zig.md) covers host-owned transaction
+  state, value transfer, nested calls, creation and result ownership.
 - **Capabilities**: Declares `EVMC_CAPABILITY_EVM1 | EVMC_CAPABILITY_PRECOMPILES`.
 - **Options**: Supports `set_option("log_level", "none|err|warn|info|debug")`.
 - **Memory safety**: Output buffers are duplicated and released via

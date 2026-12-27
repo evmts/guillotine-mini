@@ -1,5 +1,6 @@
 /// System opcode handlers for the EVM (CALL, CREATE, SELFDESTRUCT)
 const std = @import("std");
+const EvmcFrame = @import("../evmc_frame.zig");
 const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
@@ -447,6 +448,14 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             // EIP-214: SELFDESTRUCT cannot be executed in static call context
             // This check must happen AFTER gas charging (Python reference line 525)
             if (frame.is_static) return error.StaticCallViolation;
+
+            if (EvmcFrame.get(evm_ptr)) |external| {
+                // The client owns both balances and knows whether the account was
+                // created in this transaction. It also tracks pre-London refunds.
+                if (external.selfDestruct(frame.address, beneficiary)) evm_ptr.add_refund(frame.selfdestructRefund());
+                frame.stopped = true;
+                return;
+            }
 
             // EIP-161: SELFDESTRUCT touches the beneficiary, so an existing empty
             // beneficiary is deleted at transaction end even for a 0-wei transfer.
