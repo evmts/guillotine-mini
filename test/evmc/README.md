@@ -1,0 +1,118 @@
+# EVMC and fork conformance
+
+Run the EVMC host and the official state tests separately. EVMC exercises the
+shared-library boundary. The state-test runner applies complete transactions.
+A successful run of either cannot establish support in a downstream package
+that pins different engine revisions.
+
+## Compare native EVMC libraries
+
+Use Zig 0.17.1, Rust, a C compiler, and libunwind development files on Linux
+x86-64. Build this checkout alongside [Guillotine at c524b139](https://github.com/evmts/guillotine/commit/c524b139e71df3236e8b692621d520c78216f746).
+The Guillotine source archive omits `sdks/` and `specs/`, so use a source
+checkout containing those directories.
+
+```sh
+# The Guillotine build uses Foundry's solc index.
+export SVM_RELEASES_LIST_JSON="$(mktemp)"
+curl -fLsS https://raw.githubusercontent.com/ethereum/solc-bin/gh-pages/linux-amd64/list.json \
+  -o "$SVM_RELEASES_LIST_JSON"
+(cd ../guillotine && zig build evmc -Doptimize=ReleaseFast -Dstrip=true)
+zig build evmc -Doptimize=ReleaseFast
+cc -O2 -std=c11 -Wall -Wextra -Werror -I../guillotine/sdks/c/include \
+  test/evmc/evmc_interop_test.c -ldl -o zig-out/evmc_interop_test
+zig-out/evmc_interop_test ../guillotine/zig-out/lib/libguillotine_evmc.so \
+  zig-out/lib/libguillotine_mini_evmc.so
+```
+
+The host checks ABI 12, library names, versions, status, gas, refund, output,
+storage, balances and logs. It runs each case with fresh and reused VMs and
+routes nested messages from Guillotine into Mini. It also injects corruptions
+to check that the comparisons actually detect them. A zero exit means all
+pinned outcomes held, including differences labeled `diverge`. Require
+`diverge=0` as well for full interchangeability. Any unrecognized difference
+or change to a known result fails the test. Investigate the affected field
+before updating a pin in `evmc_interop_cases.h`.
+
+### Results on 2026-12-27
+
+Guillotine was held at c524b139. The [Mini baseline](https://github.com/evmts/guillotine-mini/commit/c1cba48b5ebf2f6625288779920fcced43064902)
+and this change both report ABI 12 and version 0.2.1.
+
+| Mini revision | Agreement | Known differences | Unexpected results |
+| --- | ---: | ---: | ---: |
+| c1cba48b | 17 | 14 | 0 |
+| With this change | 24 | 7 | 0 |
+
+Each run made 2,640 executions and caught all ten injected faults.
+Seven checks cover the corrected behaviors. The host already transferred
+CALL value. DELEGATECALL uses the recipient's storage while retaining the
+sender as CALLER. BLOBHASH reads the host's versioned hashes. Out-of-bounds
+RETURNDATACOPY returns invalid memory access. Before their respective forks,
+PUSH0, MCOPY and CLZ return undefined instruction. Opcode 0xfe still returns
+invalid instruction.
+
+The remaining unsupported combinations involve CREATE init code, nested
+value transfer visible to the host, warm slots and transient storage shared
+across messages, historical BLOCKHASH and SELFDESTRUCT balances. The
+experimental revision is a separate policy difference. Guillotine rejects
+it and Mini selects its newest fork. Use an explicit, verified fork.
+
+## Reproduce the fork checks
+
+The [Ethereum execution-specs tests v21.0.3](https://github.com/ethereum/execution-specs/releases/tag/tests%40v21.0.3)
+archive is about 945 MB. The repository downloader verifies its SHA-256. Set `EEST_FIXTURES_DIR` to the extracted
+`state_tests` directory. These commands run from the Mini repository root.
+
+```sh
+work=$(bash scripts/fetch-eest-fixtures.sh)
+export EEST_FIXTURES_DIR="$work/fixtures/state_tests"
+zig build eest-runner -Doptimize=ReleaseFast -- \
+  --dir="$EEST_FIXTURES_DIR" --fork=Osaka,Amsterdam --jobs=2 --show-failures=5 --json
+```
+
+Amsterdam failures make the combined command exit nonzero. Use
+`--fork=Osaka` to isolate the supported fork. For Guillotine, run the
+following with the same fixtures.
+
+```sh
+(cd ../guillotine && zig build state-tests -Doptimize=ReleaseFast \
+  -Dspec-report="$work/guillotine.json" -Dspec-fork=Osaka)
+```
+
+| Path | Fork | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| Guillotine native c524b139 | Osaka | 14,664 | 0 | 0 |
+| Mini native, before and after | Osaka | 14,664 | 0 | 0 |
+| Mini native, before and after | Amsterdam | 4,374 | 12,533 | 0 |
+
+Mini reported no parse errors. Amsterdam failures included rejected gas
+limits, balance mismatches and log hash mismatches. Guillotine's native
+runner excludes Amsterdam. The Osaka-only filter did not select any
+Amsterdam cases. Count Amsterdam as unsupported, even when the report
+shows zero skips for the Osaka run.
+
+## Verify the WASM execution path
+
+With the same `EEST_FIXTURES_DIR` and a Node 22+ runtime, run
+`zig build wasm test-wasm`. This run used Binaryen 134. The full reactor
+passed 34 of 34 tests and the modular reactor passed 36 of 36. Both
+passed all 20 Osaka EIP-7939 CLZ gas-boundary fixtures. For these
+zero-value, empty-calldata calls the test installs contract code and storage,
+runs the bytecode and compares success, receipt gas, empty logs and the
+written storage slot with the official expected results. It adds the
+21,000 intrinsic gas and applies the refund capped at one fifth of gross
+gas before comparing cumulative gas for each single-transaction case.
+
+This is a focused check of the WASI reactor. It does not verify the full
+post-state root, transaction validation or an Amsterdam WASM execution path.
+
+## Downstream native check
+
+[ZEVM be0b20b0](https://github.com/evmts/zevm/commit/be0b20b05bb04343d939b14b7d06cf40eab8af29)
+uses [its own engine revisions](https://github.com/evmts/zevm/blob/be0b20b05bb04343d939b14b7d06cf40eab8af29/native-dependencies.json).
+With Zig 0.15.2 and the [ethereum/tests archive pinned by ZEVM](https://github.com/evmts/zevm/blob/be0b20b05bb04343d939b14b7d06cf40eab8af29/tools/latest_fork_state_baseline.json),
+`zig build verify-latest-state -Doptimize=ReleaseFast` completed all 37,724
+selected Cancun and Prague cases with no failures or quarantines. That
+runner covers neither Osaka nor Amsterdam, and does not exercise the Mini
+EVMC changes here.

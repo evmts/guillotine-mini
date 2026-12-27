@@ -1657,6 +1657,19 @@ pub fn Evm(comptime config: EvmConfig) type {
             params: CallParams,
             bytecode: ?[]const u8,
         ) CallResult {
+            return self.callWithHostContext(params, bytecode, null);
+        }
+
+        /// An external host already applied the message value. It supplies the storage
+        /// address and static flag separately from the sender and code address.
+        pub const HostMessage = struct { recipient: Address, is_static: bool };
+
+        pub noinline fn callWithHostContext(
+            self: *Self,
+            params: CallParams,
+            bytecode: ?[]const u8,
+            message: ?HostMessage,
+        ) CallResult {
             const access_list = self.pending_access_list;
             const pending_bytecode = self.pending_bytecode;
             self.pending_access_list = null;
@@ -1671,7 +1684,7 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             if (self.async_executor) |*executor| executor.cancel();
             if (self.inspector) |sink| self.notifyTxStart(sink, params, self.transactionTarget(params), callValue(params));
-            const result = self.executeTransaction(params, access_list, pending_bytecode, bytecode);
+            const result = self.executeTransaction(params, access_list, pending_bytecode, bytecode, message);
             if (self.inspector) |sink| notifyTxEnd(sink, params.getGas(), result);
             return result;
         }
@@ -1754,6 +1767,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             access_list: ?primitives.AccessList.AccessList,
             pending_bytecode: []const u8,
             bytecode_override: ?[]const u8,
+            message: ?HostMessage,
         ) CallResult {
             const result_alloc = self.result_allocator orelse self.arena.allocator();
 
@@ -1829,8 +1843,8 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .delegatecall => |p| p.value,
                 else => 0,
             };
-            const is_static = params == .staticcall;
-            const execution_address = switch (params) {
+            const is_static = params == .staticcall or (message != null and message.?.is_static);
+            const execution_address = if (message) |m| m.recipient else switch (params) {
                 .callcode, .delegatecall => caller,
                 else => address,
             };
@@ -1846,13 +1860,15 @@ pub fn Evm(comptime config: EvmConfig) type {
                 resolved = self.resolveCodeBytes(address, pending_bytecode);
             }
             if (resolved.is_delegated) self.pre_warm_addresses(&.{resolved.address}) catch |err| return self.failed(0, err);
+            if (message != null and !std.meta.eql(execution_address, address))
+                self.pre_warm_addresses(&.{execution_address}) catch |err| return self.failed(0, err);
             const observed = self.enterCall(params, caller, resolved, value, is_static);
-            const result = self.executeTopMessage(params, resolved, observed, execution_address);
+            const result = self.executeTopMessage(params, resolved, observed, execution_address, is_static, message != null);
             if (observed) |frame| self.exitFrame(frame, result, resultErrorName(result));
             return result;
         }
 
-        noinline fn executeTopMessage(self: *Self, params: CallParams, resolved: ResolvedCode, observed: ?ObservedFrame, execution_address: Address) CallResult {
+        noinline fn executeTopMessage(self: *Self, params: CallParams, resolved: ResolvedCode, observed: ?ObservedFrame, execution_address: Address, is_static: bool, hosted: bool) CallResult {
             const result_alloc = self.result_allocator orelse self.arena.allocator();
             const bytecode = resolved.code;
             const address = params.get_to().?;
@@ -1861,8 +1877,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             const caller = params.getCaller();
             const calldata = params.getInput();
             const transfers_value = params == .call;
-            const requires_balance = transfers_value or params == .callcode;
-            const is_static = params == .staticcall;
+            const requires_balance = !hosted and (transfers_value or params == .callcode);
             // Everything from here is rolled back on REVERT or an exceptional halt.
             var cp: Checkpoint = undefined;
             self.takeCheckpoint(&cp) catch |err| return self.failed(0, err);
@@ -1939,6 +1954,10 @@ pub fn Evm(comptime config: EvmConfig) type {
             self.frames.items[0].execute() catch |err| {
                 // Exceptional halt: all gas is consumed and every state change is undone.
                 self.applyChildStateGas(null, initial_reservoir, 0, 0, 0, true);
+                // EVMC distinguishes the designated INVALID instruction from opcodes
+                // that are undefined at the selected revision.
+                if (hosted and err == error.InvalidOpcode and self.frames.items[0].getCurrentOpcode() != 0xfe)
+                    return self.failAndRevertWithError(&cp, error.UndefinedInstruction);
                 return self.failAndRevertWithError(&cp, err);
             };
 

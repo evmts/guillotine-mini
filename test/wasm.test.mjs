@@ -1371,3 +1371,44 @@ test('repeated evm_execute on one handle does not retain earlier results', async
     assert.equal(api.evm_get_log_count(handle), 1)
   } finally { f.close() }
 })
+
+if (process.env.EEST_FIXTURES_DIR) {
+  test('Osaka EEST EIP-7939 CLZ gas boundary matches receipts and storage', async () => {
+    const path = '/for_osaka/osaka/eip7939_count_leading_zeros/count_leading_zeros/clz_gas_cost_boundary.json'
+    const cases = JSON.parse(await readFile(process.env.EEST_FIXTURES_DIR + path, 'utf8'))
+    assert.equal(Object.keys(cases).length, 20)
+    const bytes = hex => Buffer.from(hex.slice(2), 'hex')
+    const word = hex => bytes('0x' + hex.slice(2).padStart(64, '0'))
+    for (const [name, { pre, transaction: tx, post }] of Object.entries(cases)) {
+      const f = await fixture('osaka')
+      try {
+        const { api, handle, alloc, zero } = f
+        const to = alloc(bytes(tx.to))
+        for (const [address, account] of Object.entries(pre)) {
+          const addr = alloc(bytes(address))
+          const code = bytes(account.code)
+          if (code.length) assert.equal(api.evm_set_code(handle, addr, alloc(code), code.length), 1)
+          for (const [key, value] of Object.entries(account.storage)) {
+            assert.equal(api.evm_set_storage(handle, addr, alloc(word(key)), alloc(word(value))), 1)
+          }
+        }
+        const [expected] = post.Osaka
+        assert.deepEqual(tx.data, ['0x'])
+        assert.deepEqual(tx.value, ['0x00'])
+        const intrinsic = 21_000n
+        const result = f.execute(null, { to, gas: BigInt(tx.gasLimit[0]) - intrinsic })
+        const gross = intrinsic + result.gasUsed
+        const refund = api.evm_get_gas_refund(handle)
+        const charged = gross - (refund < gross / 5n ? refund : gross / 5n)
+        assert.equal(result.success, BigInt(expected.receipt.status) === 1n, name)
+        assert.equal(charged, BigInt(expected.receipt.cumulativeGasUsed), name)
+        assert.equal(expected.logs, '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347')
+        assert.equal(api.evm_get_log_count(handle), 0, name)
+        const storage = alloc(32)
+        assert.equal(api.evm_get_storage(handle, to, zero, storage), 1)
+        const slot = Buffer.from(new Uint8Array(api.memory.buffer, storage, 32))
+        assert.deepEqual(slot, word(expected.state[tx.to].storage['0x00'] ?? '0x00'), name)
+      } finally { f.close() }
+    }
+  })
+}

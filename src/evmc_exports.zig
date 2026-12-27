@@ -186,6 +186,8 @@ fn mapStatus(res: CallResult) SC {
     if (eql(u8, name, "StackUnderflow")) return .stack_underflow;
     if (eql(u8, name, "InvalidJump") or eql(u8, name, "InvalidJumpDestination")) return .bad_jump_destination;
     if (eql(u8, name, "InvalidOpcode")) return .invalid_instruction;
+    if (eql(u8, name, "UndefinedInstruction")) return .undefined_instruction;
+    if (eql(u8, name, "OutOfBounds")) return .invalid_memory_access;
     if (eql(u8, name, "StaticCallViolation") or eql(u8, name, "WriteProtection")) return .static_mode_violation;
     if (eql(u8, name, "CallDepthExceeded")) return .call_depth_exceeded;
     if (eql(u8, name, "InsufficientBalance")) return .insufficient_balance;
@@ -283,6 +285,7 @@ fn executeCb(
     var blk: ?evm_mod.BlockContext = null;
     var origin = msg.sender.toAddress();
     var gas_price: u256 = 0;
+    var blob_hashes: []const [32]u8 = &.{};
     if (host_p) |h| {
         proxy = .{ .arena = tx_arena.allocator(), .host = h, .ctx = ctx };
         host_if = proxy.asInterface();
@@ -290,18 +293,28 @@ fn executeCb(
         blk = buildBlockCtx(tx);
         origin = tx.tx_origin.toAddress();
         gas_price = tx.tx_gas_price.toU256();
+        if (tx.blob_hashes_count != 0) {
+            // EvmcBytes32 has size 32 and alignment 1. The EVM copies this
+            // borrowed host slice when it starts the transaction.
+            const hashes: [*]const [32]u8 = @ptrCast(tx.blob_hashes orelse return bad);
+            blob_hashes = hashes[0..tx.blob_hashes_count];
+        }
     }
 
     var evm_inst: Evm = undefined;
     Evm.init(&evm_inst, alloc, host_if, evmc.toHardfork(rev), blk, origin, gas_price, inst.log_level) catch
         return errRes(.out_of_memory);
     defer evm_inst.deinit();
+    evm_inst.setBlobVersionedHashes(blob_hashes);
 
     const code: ?[]const u8 = if (code_sz > 0) code_p.?[0..code_sz] else if (msg.code_size > 0 and msg.code != null)
         msg.code.?[0..msg.code_size]
     else
         null;
-    const res = if (params.isCreate()) evm_inst.call(params) else evm_inst.callWithBytecodeOverride(params, code);
+    const res = if (params.isCreate()) evm_inst.call(params) else evm_inst.callWithHostContext(params, code, .{
+        .recipient = msg.recipient.toAddress(),
+        .is_static = (msg.flags & evmc.EVMC_STATIC) != 0,
+    });
     if (host_p) |h| if (res.success and res.logs.len > 0) forwardLogs(h, ctx, res.logs);
     return toEvmcResult(res);
 }
@@ -393,4 +406,77 @@ test "evmc vtable lifecycle, execution, osaka CLZ, revert, and host callbacks" {
     try t.expectEqual(SC.success, r4.status_code);
     try t.expectEqual(@as(u256, 7), mh.slot0);
     try t.expectEqual(@as(usize, 1), br.logs.items.len);
+
+    const hashes = [_]B32{ B32.fromU256(1), B32.fromU256((@as(u256, 1) << 248) | 0xb10b) };
+    br.tx_context.blob_hashes = &hashes;
+    br.tx_context.blob_hashes_count = hashes.len;
+    const blob = [_]u8{ 0x60, 0x01, 0x49, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3 };
+    const r5 = vm.execute(vm, evmc.EvmcHostBridge.hostInterface(), br.hostContext(), .osaka, &msg, &blob, blob.len);
+    defer if (r5.release) |rel| rel(&r5);
+    try t.expectEqual(SC.success, r5.status_code);
+    try t.expectEqual(@as(usize, 32), r5.output_size);
+    try t.expectEqualSlices(u8, &hashes[1].bytes, r5.output_data.?[0..32]);
+    br.tx_context.blob_hashes = null;
+    const malformed = vm.execute(vm, evmc.EvmcHostBridge.hostInterface(), br.hostContext(), .osaka, &msg, &blob, blob.len);
+    try t.expectEqual(SC.argument_out_of_range, malformed.status_code);
+}
+
+test "EVMC host owns value transfer and supplies the frame address and static flag" {
+    const t = std.testing;
+    const vm = evmc_create_guillotine_mini() orelse return error.OutOfMemory;
+    defer vm.destroy(vm);
+    const recipient = Addr.fromAddress(Address.fromU256(0x200));
+    var msg: Msg = .{
+        .kind = .call,
+        .flags = 0,
+        .depth = 0,
+        .gas = 100_000,
+        .recipient = recipient,
+        .sender = Addr.fromAddress(Address.fromU256(0x300)),
+        .input_data = null,
+        .input_size = 0,
+        .value = B32.fromU256(123),
+        .create2_salt = .{},
+        .code_address = recipient,
+    };
+    const context = [_]u8{ 0x30, 0x5f, 0x52, 0x33, 0x60, 0x20, 0x52, 0x34, 0x60, 0x40, 0x52, 0x60, 0x60, 0x5f, 0xf3 };
+    for ([_]evmc.EvmcCallKind{ .call, .delegatecall, .callcode }) |kind| {
+        msg.kind = kind;
+        if (kind != .call) msg.code_address = Addr.fromAddress(Address.fromU256(0x400));
+        const res = vm.execute(vm, null, null, .osaka, &msg, &context, context.len);
+        defer if (res.release) |rel| rel(&res);
+        try t.expectEqual(SC.success, res.status_code);
+        try t.expectEqual(@as(usize, 96), res.output_size);
+        const data = res.output_data.?;
+        try t.expectEqual(@as(u256, 0x200), std.mem.readInt(u256, data[0..32], .big));
+        try t.expectEqual(@as(u256, 0x300), std.mem.readInt(u256, data[32..64], .big));
+        try t.expectEqual(@as(u256, 123), std.mem.readInt(u256, data[64..96], .big));
+    }
+    msg.kind = .delegatecall;
+    msg.flags = evmc.EVMC_STATIC;
+    const write = [_]u8{ 0x60, 0x01, 0x5f, 0x55 };
+    const res = vm.execute(vm, null, null, .osaka, &msg, &write, write.len);
+    try t.expectEqual(SC.static_mode_violation, res.status_code);
+}
+
+test "EVMC distinguishes invalid instructions, undefined instructions and invalid memory access" {
+    const t = std.testing;
+    const vm = evmc_create_guillotine_mini() orelse return error.OutOfMemory;
+    defer vm.destroy(vm);
+    var msg = std.mem.zeroes(Msg);
+    msg.gas = 100_000;
+    msg.recipient = Addr.fromAddress(Address.fromU256(0x200));
+    msg.code_address = msg.recipient;
+    const cases = [_]struct { code: []const u8, expected: SC }{
+        .{ .code = &.{ 0x5f, 0xfe }, .expected = .invalid_instruction },
+        .{ .code = &.{ 0x5f, 0x0c }, .expected = .undefined_instruction },
+        .{ .code = &.{ 0x60, 0x01, 0x1e }, .expected = .undefined_instruction },
+        .{ .code = &.{ 0x60, 0x01, 0x5f, 0x5f, 0x3e }, .expected = .invalid_memory_access },
+    };
+    for (cases) |case| {
+        const res = vm.execute(vm, null, null, .prague, &msg, case.code.ptr, case.code.len);
+        defer if (res.release) |rel| rel(&res);
+        try t.expectEqual(case.expected, res.status_code);
+        try t.expectEqual(@as(i64, 0), res.gas_left);
+    }
 }
