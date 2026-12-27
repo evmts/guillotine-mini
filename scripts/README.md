@@ -222,7 +222,7 @@ Tests follow these naming patterns:
 
 ## See Also
 
-- [../docs/TESTING.md](../docs/TESTING.md) - Comprehensive testing guide
+- [Testing guide](../docs/src/pages/guides/testing.mdx) - Build targets and test commands
 - [../test/specs/runner.zig](../test/specs/runner.zig) - Test execution logic
 - [../test/specs/root.zig](../test/specs/root.zig) - Test imports
 
