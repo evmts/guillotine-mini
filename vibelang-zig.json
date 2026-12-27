@@ -1,0 +1,16 @@
+{
+  "version":1,
+  "forms":{
+    "op": {"fields":{"byte":"u8","name":"word"},"key":"byte","emit":"    try testing.expectEqualStrings(\"$name\", getOpName($byte));\n"}
+  },
+  "regions":[
+    {"form":"op","source":"vibelang-zig/arithmetic.vzig","file":"src/opcode.zig","start":141,"lines":12},
+    {"form":"op","source":"vibelang-zig/comparison.vzig","file":"src/opcode.zig","start":157,"lines":6},
+    {"form":"op","source":"vibelang-zig/bitwise.vzig","file":"src/opcode.zig","start":167,"lines":9},
+    {"form":"op","source":"vibelang-zig/context.vzig","file":"src/opcode.zig","start":185,"lines":16},
+    {"form":"op","source":"vibelang-zig/block.vzig","file":"src/opcode.zig","start":205,"lines":12},
+    {"form":"op","source":"vibelang-zig/memory.vzig","file":"src/opcode.zig","start":221,"lines":15},
+    {"form":"op","source":"vibelang-zig/swap.vzig","file":"src/opcode.zig","start":257,"lines":7},
+    {"form":"op","source":"vibelang-zig/system.vzig","file":"src/opcode.zig","start":277,"lines":10}
+  ]
+}
