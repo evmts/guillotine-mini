@@ -89,3 +89,61 @@ test "EIP-8024: forbidden immediates, older forks, low gas and a full stack halt
     }
     try expectHalt(error.StackOverflow, 0xe6, 0x80, .AMSTERDAM, 3, 1024);
 }
+
+test "EIP-8024: seeded mixed traces preserve full-width stack, PC and gas" {
+    for (0..32) |trial| try checkMixedTrace(0x8024_0000 + trial);
+}
+
+fn checkMixedTrace(seed: u64) !void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const random = prng.random();
+    const steps = 96;
+    const gas = steps * 3;
+    var code: [2 * steps]u8 = undefined;
+    var ops: [steps]struct { op: u8, n: usize, m: usize } = undefined;
+    // Choose semantic offsets first. Only the bytecode uses the reference encoders.
+    for (&ops, 0..) |*op, i| {
+        const opcode = random.intRangeAtMost(u8, 0xe6, 0xe8);
+        code[2 * i] = opcode;
+        if (opcode == 0xe8) {
+            const n = random.intRangeAtMost(usize, 1, 14);
+            const m = random.intRangeAtMost(usize, n + 1, 30 - n);
+            const k = if (m <= 16) 16 * (n - 1) + m - 1 else 16 * (29 - m) + n - 1;
+            code[2 * i + 1] = @as(u8, @intCast(k)) ^ 143;
+            op.* = .{ .op = opcode, .n = n, .m = m };
+        } else {
+            const n = random.intRangeAtMost(usize, 17, 235);
+            code[2 * i + 1] = @intCast((n + 111) % 256);
+            op.* = .{ .op = opcode, .n = n, .m = 0 };
+        }
+    }
+
+    var evm: Evm = undefined;
+    try evm.init(testing.allocator, null, .AMSTERDAM, null, primitives.ZERO_ADDRESS, 0, null);
+    defer evm.deinit();
+    try evm.initTransactionState(null);
+    const to = Address.fromU256(0x2222);
+    var frame = try Frame.init(testing.allocator, &code, gas, to, to, 0, &.{}, @ptrCast(&evm), .AMSTERDAM, false);
+    defer frame.deinit();
+    var model: [1024]u256 = undefined;
+    var len = random.intRangeAtMost(usize, 236, model.len - steps);
+    for (model[0..len]) |*word| {
+        word.* = random.int(u256);
+        try frame.pushStack(word.*);
+    }
+
+    for (ops, 1..) |op, step| {
+        errdefer std.debug.print("EIP-8024 seed 0x{x}, step {d}\n", .{ seed, step });
+        const top = len - 1;
+        if (op.op == 0xe6) {
+            model[len] = model[len - op.n];
+            len += 1;
+        } else {
+            std.mem.swap(u256, &model[top - op.n], &model[top - op.m]);
+        }
+        try frame.step();
+        try testing.expectEqual(@as(u32, @intCast(2 * step)), frame.pc);
+        try testing.expectEqual(@as(i64, @intCast(gas - 3 * step)), frame.gas_remaining);
+        try testing.expectEqualSlices(u256, model[0..len], frame.stack.items);
+    }
+}

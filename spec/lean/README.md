@@ -30,9 +30,9 @@ standard library (`Std.HashMap`, `Std.HashSet`); it has no Mathlib dependency.
 | `EvmSpec/Bytecode.lean` | JUMPDEST analysis and the zero-padded PUSH immediate reader |
 | `EvmSpec/Machine.lean` | Small-step interpreter for one standalone frame |
 | `EvmSpec/MultiFrame.lean` | Multi-frame call-tree state (`WorldState`), undo-journal `checkpoint`/`rollbackTo`, EIP-150 63/64 gas forwarding, `STATICCALL` immutability, depth-1024 limit, ETH conservation (68 theorems) |
-| `EvmSpec/AmsterdamGas.lean` | Glamsterdam formal specs: EIP-8037 two-dimensional gas & LIFO reservoir refill, EIP-7708 ETH transfer logs, EIP-8246 non-burning `SELFDESTRUCT`, EIP-8024 `DUPN`/`SWAPN`/`EXCHANGE` bijections (76 theorems) |
+| `EvmSpec/AmsterdamGas.lean` | Glamsterdam formal specs: EIP-8037 two-dimensional gas & LIFO reservoir refill, EIP-7708 ETH transfer logs, EIP-8246 non-burning `SELFDESTRUCT`, EIP-8024 `DUPN`/`SWAPN`/`EXCHANGE` bijections and EXCHANGE stack effects (78 theorems) |
 | `EvmSpec/FrameTx.lean` | Bogotá EIP-8141 Type `0x06` Frame Transaction formal spec: EIP-8250 2D keyed nonces, `APPROVE` authority/monotonicity/payer-soundness, `VERIFY` calldata privacy masking, `TXPARAM*`/`FRAMEPARAM` bounds (33 theorems) |
-| `EvmSpec/Theorems.lean` | 67 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame`, `AmsterdamGas`, and `FrameTx`; 273 theorems total with `Refinement`) |
+| `EvmSpec/Theorems.lean` | 67 kernel-checked single-frame and cross-module integration theorems (re-imports `MultiFrame`, `AmsterdamGas`, and `FrameTx`; 275 theorems total with `Refinement`) |
 | `EvmSpec/Refinement.lean` | 29 width-independent arithmetic facts the Zig implementation relies on (word alignment, memory expansion, EIP-150 forwarding cap, reduced `ADDMOD`, limb multiplication, stack and opcode-mask indices, `EXP` gas, EIP-3529 clear-refund telescoping). Each implication has a witness `example`, and `#guard_msgs` pins the axioms of 12 theorems. The same facts are checked bit-precisely by `verify/smt/` |
 | `EvmSpec/Main.lean` | TSV oracle loop |
 
@@ -98,9 +98,9 @@ OK	RETURN	99976	0	00000000000000000000000000000000000000000000000000000000000000
 ## Theorems
 
 Across `EvmSpec/Theorems.lean` (67), `EvmSpec/MultiFrame.lean` (68),
-`EvmSpec/AmsterdamGas.lean` (76), `EvmSpec/FrameTx.lean` (33), and
+`EvmSpec/AmsterdamGas.lean` (78), `EvmSpec/FrameTx.lean` (33), and
 `EvmSpec/Refinement.lean` (29), the
-specification contains **273 kernel-checked theorems** (zero admitted goals,
+specification contains **275 kernel-checked theorems** (zero admitted goals,
 zero custom axioms) relying only on Lean 4's standard axioms (`propext`,
 `Quot.sound`, `Classical.choice`). A selection:
 
@@ -146,6 +146,12 @@ zero custom axioms) relying only on Lean 4's standard axioms (`propext`,
 | `ethTransferLog_none_iff`, `ethTransferLog_emitter_system` | EIP-7708 emits `none` iff `value = 0 ∨ from = to`; nonzero distinct transfers always emit from `SYSTEM_ADDRESS` (`0xff..fe`) |
 | `selfdestructAmsterdam_conserves_totalBalance`, `selfdestructLegacy_self_burns_supply` | EIP-8246 self-destruct-to-self preserves total ETH supply (zero burn) |
 | `decodeSingle_encodeSingle`, `encodeSingle_decodeSingle`, `decodePair_encodePair`, `encodePair_decodePair`, `eip8024_jumpdest_and_push_compat` | EIP-8024 `DUPN`/`SWAPN` (219 codes) and `EXCHANGE` (210 codes) are exact bijections onto valid stack indices and never collide with `0x5b..0x7f` |
+| `exchangeStack_other`, `exchangeStack_involutive` | For every decoded EXCHANGE with sufficient stack height, other slots are unchanged and a second identical exchange restores the stack. |
+
+Run `lake build EvmSpec.AmsterdamGas` here to check the proofs. From the repository root,
+`zig build unit` replays 32 mixed DUPN, SWAPN and EXCHANGE traces (seeds
+`0x80240000` through `0x8024001f`). Each trace checks all 256-bit stack words, PC
+and remaining gas against an independent array model after each of 96 steps.
 
 ### Bogotá EIP-8141 Frame Transactions (`EvmSpec/FrameTx.lean`)
 
