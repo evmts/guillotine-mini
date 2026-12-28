@@ -351,7 +351,8 @@ pub const RecordedLog = struct {
 };
 
 /// Bridges `guillotine-mini`'s `HostInterface` and optional `Inspector` to a
-/// C-ABI `EvmcHostInterface`.
+/// C-ABI `EvmcHostInterface`. It keeps no snapshots: after a message fails, the
+/// embedder must undo that message's writes and drop its logs.
 pub const EvmcHostBridge = struct {
     const SlotKey = struct { address: [20]u8, slot: u256 };
 

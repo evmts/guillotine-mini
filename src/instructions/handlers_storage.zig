@@ -51,7 +51,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         /// because its answer sets the price.
         inline fn originalValue(frame: *FrameType, evm: anytype, key: u256, current: u256, value: u256) u256 {
             if (EvmcFrame.get(evm)) |external| return external.setStorage(frame.address, key, current, value);
-            return evm.storage.get_original(frame.address, key);
+            return if (evm.hardfork.isAtLeast(.ISTANBUL)) evm.storage.get_original(frame.address, key) else 0;
         }
 
         inline fn store(frame: *FrameType, evm: anytype, key: u256, current: u256, value: u256) FrameType.EvmError!void {
