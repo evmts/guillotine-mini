@@ -17,7 +17,7 @@ Defined in `src/evm_config.zig`. Passed at compile time to `Evm(config)` and `Fr
 | `max_initcode_size` | `u32` | `49152` | Wired into `Evm.inner_create()` (Shanghai+); initcode exceeding this limit fails with `error.OutOfGas` |
 | `block_gas_limit` | `u64` | `30_000_000` | Default `BlockContext.block_gas_limit` when `vm.init()` receives `block_context == null` |
 | `memory_initial_capacity` | `usize` | `4096` | Config field with no core execution consumer |
-| `memory_limit` | `u64` | `0xFFFFFF` (~16.7 MB) | Wired into `Frame` memory expansion (`@min(config.memory_limit, maxInt(u32)) & ~31`); exceeding it fails with `error.OutOfGas` |
+| `memory_limit` | `u64` | `maxInt(u32) - 31` (about 4 GiB) | Wired into `Frame` memory expansion (`@min(config.memory_limit, maxInt(u32)) & ~31`); exceeding it fails with `error.OutOfGas` |
 | `max_call_depth` | `u16` | `1024` | `Evm.inner_call()` reports `error.callDepthExceeded` and `Evm.inner_create()` reports `error.CallDepthExceeded`. The limit also pre-sizes `Evm.frames` to `max_call_depth + 1` |
 | `opcode_overrides` | `[]const OpcodeOverride` | `&.{}` | Custom native opcode handlers checked in `Frame.executeOpcode()` |
 | `precompile_overrides` | `[]const PrecompileOverride` | `&.{}` | Custom or replaced precompiles checked in `Evm.executePrecompile()` |

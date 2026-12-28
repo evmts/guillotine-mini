@@ -257,7 +257,7 @@ Inspect individual accounts in Zig with `prestate.account(address)`.
 
 ### 4. `AccessListInspector` (`eth_createAccessList`)
 
-Collects EIP-2929 address and storage-slot accesses via `onAccess`. The inspector retains observations from reverted frames even though the EVM restores its EIP-2929 warmth sets on rollback. The inspector automatically excludes successfully created contracts.
+Collects EIP-2929 address and storage-slot accesses via `onAccess`. The inspector retains observations from reverted frames even though the EVM restores its EIP-2929 warmth sets on rollback. The inspector automatically excludes successfully created contracts unless their storage slots were accessed.
 
 ```zig
 var al = guillotine.AccessListInspector.init(allocator, .{
