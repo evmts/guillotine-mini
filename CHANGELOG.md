@@ -8,6 +8,7 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
+- **Frame reservation in safe builds**: the 1,025-frame list no longer gets filled with a debug pattern for each new `Evm`. Results are unchanged.
 - **Empty accounts before Spurious Dragon**: when a nested call fails, an account that it created with a zero balance is now deleted from the host. It previously stayed as an existing empty account.
 - Forked storage now retains committed writes and clears across calls. Reverted writes leave seeded values intact.
 - Wait for asynchronous execution before using synchronous methods on the same handle. The SDK rejects overlapping synchronous access.

@@ -1902,6 +1902,40 @@ test "R1 depth: recursion stops at depth 1024 and the frame list never reallocat
     try testing.expectEqual(@as(usize, 0), vm.frames.items.len);
 }
 
+test "R1 depth: reserving the frame list leaves it unfilled" {
+    const testing = std.testing;
+    // Paint each allocation to tell reserved memory from filled memory.
+    const Painting = struct {
+        fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+            const block = std.testing.allocator.rawAlloc(len, alignment, ra) orelse return null;
+            @memset(block[0..len], 0x5a);
+            return block;
+        }
+        fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+            std.testing.allocator.rawFree(memory, alignment, ra);
+        }
+    };
+    const painting = std.mem.Allocator{ .ptr = undefined, .vtable = &.{
+        .alloc = Painting.alloc,
+        .resize = std.mem.Allocator.noResize,
+        .remap = std.mem.Allocator.noRemap,
+        .free = Painting.free,
+    } };
+    var vm: Evm = undefined;
+    try vm.init(painting, null, .BERLIN, null, r1_caller, 0, null);
+    defer vm.deinit();
+    try vm.initTransactionState(null);
+
+    try testing.expectEqual(Evm.max_frames, vm.frames.capacity);
+    const Frame = std.meta.Elem(@TypeOf(vm.frames.items));
+    const bytes: [*]const u8 = @ptrCast(vm.frames.items.ptr);
+    for (bytes[0 .. @sizeOf(Frame) * Evm.max_frames]) |byte| try testing.expectEqual(@as(u8, 0x5a), byte);
+    // The next transaction keeps the same block.
+    const reserved = vm.frames.items.ptr;
+    try vm.initTransactionState(null);
+    try testing.expectEqual(reserved, vm.frames.items.ptr);
+}
+
 test "R1 depth: inner_call and inner_create refuse a full frame list before pushing" {
     const testing = std.testing;
 

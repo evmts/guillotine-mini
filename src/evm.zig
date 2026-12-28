@@ -669,7 +669,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.code_cache.reclaimEvicted(self.allocator);
             }
             if (reserve_frames and self.frames.capacity < max_frames) {
-                try self.frames.ensureTotalCapacityPrecise(self.arena.allocator(), max_frames);
+                try self.reserveFrames();
             }
 
             self.logs = .empty;
@@ -2452,13 +2452,26 @@ pub fn Evm(comptime config: EvmConfig) type {
             }
         }
 
+        /// Reserve exactly `max_frames` slots while no frame is live. A typed allocation fills
+        /// the whole block with 0xaa in safe builds, although most calls push one frame.
+        /// `rawAlloc` leaves it untouched. Every push writes its frame whole, and nothing reads
+        /// past `items`. The arena owns the block.
+        fn reserveFrames(self: *Self) error{OutOfMemory}!void {
+            std.debug.assert(self.frames.items.len == 0);
+            const block = self.arena.allocator().rawAlloc(@sizeOf(FrameType) * max_frames, .of(FrameType), @returnAddress()) orelse
+                return error.OutOfMemory;
+            const slots: [*]FrameType = @ptrCast(@alignCast(block));
+            self.frames.items = slots[0..0];
+            self.frames.capacity = max_frames;
+        }
+
         /// Whether another frame may be pushed. Guarantees `frames` never reallocates while
         /// ancestors hold `*Frame`: the depth budget is reserved when no frame is live, and a
         /// list built by other means is never grown past its capacity.
         pub fn canPushFrame(self: *Self) bool {
             if (self.frames.items.len >= max_frames) return false;
             if (self.frames.items.len == 0 and self.frames.capacity < max_frames) {
-                self.frames.ensureTotalCapacityPrecise(self.arena.allocator(), max_frames) catch return false;
+                self.reserveFrames() catch return false;
             }
             return self.frames.items.len < self.frames.capacity;
         }
