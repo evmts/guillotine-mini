@@ -21,35 +21,32 @@ const LATTICE_Y2 = 9931322734385697763;
 /// `residue / FR_MOD` and `f2 < 1`. It is negative only below this residue.
 const NEGATIVE_BELOW: u256 = @as(u512, FR_MOD) * LATTICE_Y2 / LATTICE_Y1 + 1;
 
-/// `scalar * LATTICE_Y2 % FR_MOD` for a reduced scalar, by double-and-add.
-/// A wide division would push `precompile-07.wasm` over its size budget.
-fn residue(scalar: u256) u256 {
+/// `scalar * factor % FR_MOD` for any scalar, by double-and-add. A wide division
+/// would push `precompile-07.wasm` over its size budget.
+noinline fn mulMod(scalar: u256, factor: u64) u256 {
     var result: u256 = 0;
-    var bits: u64 = LATTICE_Y2;
-    for (0..64) |_| {
-        result = reduceOnce(result * 2);
-        if (bits >> 63 != 0) result = reduceOnce(result + scalar);
+    var bits = scalar;
+    for (0..256) |_| {
+        // Both addends are below FR_MOD < 2^254, so the sum cannot overflow.
+        inline for (.{ result, if (bits >> 255 != 0) factor else 0 }) |addend| {
+            result += addend;
+            if (result >= FR_MOD) result -= FR_MOD;
+        }
         bits <<= 1;
     }
     return result;
 }
 
-fn reduceOnce(value: u256) u256 {
-    return if (value >= FR_MOD) value - FR_MOD else value;
-}
-
 /// Replace `s * P` with the equal `(FR_MOD - s) * -P` when the half of `s` can
 /// be negative. The residue of `FR_MOD - s` is then close to `FR_MOD`, so its
-/// half is positive.
+/// half is positive. A zero scalar becomes `FR_MOD`, which also gives infinity.
 fn avoidNegativeHalf(input: *[96]u8) void {
-    var scalar = std.mem.readInt(u256, input[64..96], .big);
-    while (scalar >= FR_MOD) scalar -= FR_MOD; // At most five times.
-    if (scalar == 0 or residue(scalar) >= NEGATIVE_BELOW) return;
+    const scalar = std.mem.readInt(u256, input[64..96], .big);
+    if (mulMod(scalar, LATTICE_Y2) >= NEGATIVE_BELOW) return;
+    std.mem.writeInt(u256, input[64..96], FR_MOD - mulMod(scalar, 1), .big);
+    // Infinity (y = 0) is its own negation, and an invalid y must stay invalid.
     const y = std.mem.readInt(u256, input[32..64], .big);
-    if (y >= FP_MOD) return; // An invalid y must stay invalid.
-    // Infinity has y = 0 and is its own negation.
-    if (y != 0) std.mem.writeInt(u256, input[32..64], FP_MOD - y, .big);
-    std.mem.writeInt(u256, input[64..96], FR_MOD - scalar, .big);
+    if (y != 0 and y < FP_MOD) std.mem.writeInt(u256, input[32..64], FP_MOD - y, .big);
 }
 
 pub fn executeWithHardfork(
@@ -73,13 +70,13 @@ fn pointAndScalar(x: u256, y: u256, scalar: u256) [96]u8 {
     return input;
 }
 
-test "BN254 residue matches wide division" {
+test "BN254 mulMod matches wide division" {
     var prng: std.Random.DefaultPrng = .init(0x254);
-    for ([_]u256{ 0, 1, 2, FR_MOD - 2, FR_MOD - 1 }) |scalar|
-        try std.testing.expectEqual(@as(u320, scalar) * LATTICE_Y2 % FR_MOD, residue(scalar));
-    for (0..1_000) |_| {
-        const scalar = prng.random().int(u256) % FR_MOD;
-        try std.testing.expectEqual(@as(u320, scalar) * LATTICE_Y2 % FR_MOD, residue(scalar));
+    for (0..1_000) |i| {
+        const edges = [_]u256{ 0, 1, FR_MOD - 1, FR_MOD, FR_MOD + 1, 5 * FR_MOD, std.math.maxInt(u256) };
+        const scalar = if (i < edges.len) edges[i] else prng.random().int(u256);
+        for ([_]u64{ 1, LATTICE_Y2 }) |factor|
+            try std.testing.expectEqual(@as(u320, scalar) * factor % FR_MOD, mulMod(scalar, factor));
     }
 }
 
