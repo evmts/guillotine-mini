@@ -145,6 +145,12 @@ jobs:
           zig build eest-runner -Doptimize=ReleaseFast -- \
             --dir "$fixtures_dir" --exclude-fork amsterdam --json | tee "$RUNNER_TEMP/eest.json"
           jq -e '.success == true and .totals.failed == 0 and .totals.passed >= 66652' "$RUNNER_TEMP/eest.json"
+      - name: Run all 1,488 Cancun and Prague blockchain tests
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 ethereum-tests
+          TEST_FORMAT=json zig build specs-blockchain | grep -o '{"success".*' > "$RUNNER_TEMP/blockchain.json"
+          jq -e '.success == true and .total == 1488 and .passed == .total' "$RUNNER_TEMP/blockchain.json"
 
   factory-audit:
     name: Factory, Trust & Lighthouse Audit

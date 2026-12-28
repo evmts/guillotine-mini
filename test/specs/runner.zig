@@ -10,6 +10,8 @@ const test_host_mod = @import("test_host.zig");
 const TestHost = test_host_mod.TestHost;
 const StorageSlotKey = test_host_mod.StorageSlotKey;
 const assembler = @import("assembler.zig");
+const commitments = @import("commitments.zig");
+const rlp = @import("rlp.zig");
 const trace = @import("evm").trace;
 const Hardfork = evm_mod.Hardfork;
 const StateGasReservoir = evm_mod.hardfork_hooks.StateGasReservoir;
@@ -364,6 +366,61 @@ fn headerErrorNames(err: anyerror) []const []const u8 {
         else => &.{},
     };
 }
+
+/// Fixture `BlockException.*` names for a block that fails to decode.
+fn decodeErrorNames(err: commitments.DecodeError) []const []const u8 {
+    return switch (err) {
+        error.InvalidRlp => &.{"RLP_STRUCTURES_ENCODING"},
+        error.WithdrawalsNotRead => &.{ "RLP_STRUCTURES_ENCODING", "RLP_WITHDRAWALS_NOT_READ" },
+        error.FieldOverflow64 => &.{ "RLP_STRUCTURES_ENCODING", "RLP_INVALID_FIELD_OVERFLOW_64" },
+        error.OutOfMemory => &.{},
+    };
+}
+
+/// A header field that differs from what executing the block produced.
+const CommitmentMismatch = enum {
+    gas_used,
+    transactions_root,
+    state_root,
+    receipts_root,
+    logs_bloom,
+    withdrawals_root,
+
+    fn names(self: CommitmentMismatch) []const []const u8 {
+        return switch (self) {
+            .gas_used => &.{"INVALID_GAS_USED"},
+            .transactions_root => &.{"INVALID_TRANSACTIONS_ROOT"},
+            .state_root => &.{"INVALID_STATE_ROOT"},
+            .receipts_root => &.{"INVALID_RECEIPTS_ROOT"},
+            .logs_bloom => &.{"INVALID_LOG_BLOOM"},
+            .withdrawals_root => &.{"INVALID_WITHDRAWALS_ROOT"},
+        };
+    }
+
+    /// The first differing field, in the order EELS `state_transition` checks
+    /// them. `host` holds the state after the block's withdrawals.
+    fn find(
+        allocator: std.mem.Allocator,
+        header: *const BlockHeader.BlockHeader,
+        body: commitments.Body,
+        result: *const commitments.BlockResult,
+        host: *const TestHost,
+    ) !?CommitmentMismatch {
+        var arena_state = std.heap.ArenaAllocator.init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const same = std.mem.eql;
+        if (header.gas_used != result.gas_used) return .gas_used;
+        if (!same(u8, &header.transactions_root, &try commitments.indexedRoot(arena, body.transactions))) return .transactions_root;
+        if (!same(u8, &header.state_root, &try commitments.stateRoot(arena, host))) return .state_root;
+        if (!same(u8, &header.receipts_root, &try commitments.indexedRoot(arena, result.receipts.items))) return .receipts_root;
+        if (!same(u8, &header.logs_bloom, &result.bloom)) return .logs_bloom;
+        if (header.withdrawals_root) |root| {
+            if (!same(u8, &root, &try commitments.indexedRoot(arena, body.withdrawals))) return .withdrawals_root;
+        }
+        return null;
+    }
+};
 
 /// True when `expected` names `rejection`.
 fn expectsRejection(expected: ?[]const u8, rejection: TxRejection) bool {
@@ -1551,123 +1608,11 @@ fn parseAccessListJson(allocator: std.mem.Allocator, items: []const std.json.Val
     return entries;
 }
 
-// ---------------------------------------------------------------- RLP
-
-/// One RLP item at the start of a byte string.
-const RlpItem = struct {
-    /// Header plus payload length.
-    encoded_len: usize,
-    payload: []const u8,
-    is_list: bool,
-};
-
-fn rlpItem(bytes: []const u8) !RlpItem {
-    if (bytes.len == 0) return error.InvalidRlp;
-    const prefix = bytes[0];
-    if (prefix < 0x80) return .{ .encoded_len = 1, .payload = bytes[0..1], .is_list = false };
-    const is_list = prefix >= 0xc0;
-    const short: usize = prefix - @as(u8, if (is_list) 0xc0 else 0x80);
-    var header: usize = 1;
-    var len: usize = short;
-    if (short > 55) {
-        const len_of_len = short - 55;
-        if (len_of_len > @sizeOf(usize) or bytes.len < 1 + len_of_len) return error.InvalidRlp;
-        len = 0;
-        for (bytes[1 .. 1 + len_of_len]) |b| len = (len << 8) | b;
-        header += len_of_len;
-    }
-    if (bytes.len - header < len) return error.InvalidRlp;
-    return .{ .encoded_len = header + len, .payload = bytes[header .. header + len], .is_list = is_list };
-}
-
-/// Splits a list payload into the raw encodings of its items.
-fn rlpListItems(allocator: std.mem.Allocator, payload: []const u8) ![]const []const u8 {
-    var items: std.ArrayList([]const u8) = .empty;
-    errdefer items.deinit(allocator);
-    var rest = payload;
-    while (rest.len > 0) {
-        const item = try rlpItem(rest);
-        try items.append(allocator, rest[0..item.encoded_len]);
-        rest = rest[item.encoded_len..];
-    }
-    return items.toOwnedSlice(allocator);
-}
-
-/// Decodes a big-endian unsigned integer item.
-fn rlpUint(comptime T: type, raw: []const u8) !T {
-    const item = try rlpItem(raw);
-    if (item.is_list or item.payload.len > @sizeOf(T)) return error.InvalidTransactionFormat;
-    var value: T = 0;
-    for (item.payload) |b| value = (value << 8) | b;
-    return value;
-}
-
-fn rlpAppendHeader(out: *std.ArrayList(u8), allocator: std.mem.Allocator, offset: u8, len: usize) !void {
-    if (len < 56) return out.append(allocator, offset + @as(u8, @intCast(len)));
-    var buf: [@sizeOf(usize)]u8 = undefined;
-    std.mem.writeInt(usize, &buf, len, .big);
-    const skip = @clz(len) / 8;
-    try out.append(allocator, offset + 55 + @as(u8, @intCast(buf.len - skip)));
-    try out.appendSlice(allocator, buf[skip..]);
-}
-
-fn rlpAppendString(out: *std.ArrayList(u8), allocator: std.mem.Allocator, bytes: []const u8) !void {
-    if (bytes.len == 1 and bytes[0] < 0x80) return out.append(allocator, bytes[0]);
-    try rlpAppendHeader(out, allocator, 0x80, bytes.len);
-    try out.appendSlice(allocator, bytes);
-}
-
-fn rlpAppendUint(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: u256) !void {
-    var buf: [32]u8 = undefined;
-    std.mem.writeInt(u256, &buf, value, .big);
-    try rlpAppendString(out, allocator, buf[@clz(value) / 8 ..]);
-}
-
-/// keccak256 of `prefix ++ rlp(list(items))`, where items are raw encodings.
-fn hashRlpList(allocator: std.mem.Allocator, prefix: []const u8, items: []const []const u8) ![32]u8 {
-    var payload_len: usize = 0;
-    for (items) |item| payload_len += item.len;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-    try out.appendSlice(allocator, prefix);
-    try rlpAppendHeader(&out, allocator, 0xc0, payload_len);
-    for (items) |item| try out.appendSlice(allocator, item);
-    var hash: [32]u8 = undefined;
-    std.crypto.hash.sha3.Keccak256.hash(out.items, &hash, .{});
-    return hash;
-}
-
 /// keccak256(rlp(logs)), each log encoded as [address, [topics], data].
 fn logsHash(allocator: std.mem.Allocator, logs: []const evm_mod.Log) ![32]u8 {
-    var encoded: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (encoded.items) |item| allocator.free(item);
-        encoded.deinit(allocator);
-    }
-    for (logs) |log| {
-        var topics: std.ArrayList(u8) = .empty;
-        defer topics.deinit(allocator);
-        for (log.topics) |topic| {
-            var buf: [32]u8 = undefined;
-            std.mem.writeInt(u256, &buf, topic, .big);
-            try rlpAppendString(&topics, allocator, &buf);
-        }
-        var fields: std.ArrayList(u8) = .empty;
-        defer fields.deinit(allocator);
-        try rlpAppendString(&fields, allocator, &log.address.bytes);
-        try rlpAppendHeader(&fields, allocator, 0xc0, topics.items.len);
-        try fields.appendSlice(allocator, topics.items);
-        try rlpAppendString(&fields, allocator, log.data);
-
-        var item: std.ArrayList(u8) = .empty;
-        errdefer item.deinit(allocator);
-        try rlpAppendHeader(&item, allocator, 0xc0, fields.items.len);
-        try item.appendSlice(allocator, fields.items);
-        const owned = try item.toOwnedSlice(allocator);
-        errdefer allocator.free(owned);
-        try encoded.append(allocator, owned);
-    }
-    return hashRlpList(allocator, &.{}, encoded.items);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    return commitments.keccak(try commitments.encodeLogs(arena.allocator(), logs));
 }
 
 fn expectLogsHash(allocator: std.mem.Allocator, expected_json: std.json.Value, logs: []const evm_mod.Log) !void {
@@ -1714,9 +1659,9 @@ fn validateTxBytesEnvelope(
     }
 
     const body = if (tx_type == 0) raw else raw[1..];
-    const outer = rlpItem(body) catch return .invalid_signature;
+    const outer = rlp.item(body) catch return .invalid_signature;
     if (!outer.is_list or outer.encoded_len != body.len) return .invalid_signature;
-    const fields = rlpListItems(allocator, outer.payload) catch return .invalid_signature;
+    const fields = rlp.listItems(allocator, outer.payload) catch return .invalid_signature;
     defer allocator.free(fields);
 
     const expected_fields: usize = switch (tx_type) {
@@ -1729,38 +1674,38 @@ fn validateTxBytesEnvelope(
     };
     if (fields.len != expected_fields) return .invalid_signature;
 
-    const v = rlpUint(u256, fields[fields.len - 3]) catch return .invalid_signature;
-    const r = rlpUint(u256, fields[fields.len - 2]) catch return .invalid_signature;
-    const s = rlpUint(u256, fields[fields.len - 1]) catch return .invalid_signature;
+    const v = rlp.uint(u256, fields[fields.len - 3]) catch return .invalid_signature;
+    const r = rlp.uint(u256, fields[fields.len - 2]) catch return .invalid_signature;
+    const s = rlp.uint(u256, fields[fields.len - 1]) catch return .invalid_signature;
 
     var y_parity: u256 = undefined;
     var signing_hash: [32]u8 = undefined;
     if (tx_type == 0) {
         if (v == 27 or v == 28) {
             y_parity = v - 27;
-            signing_hash = try hashRlpList(allocator, &.{}, fields[0..6]);
+            signing_hash = try rlp.hashList(allocator, &.{}, fields[0..6]);
         } else if (v >= 35 and hf.isAtLeast(.SPURIOUS_DRAGON)) {
             const tx_chain_id = (v - 35) / 2;
             if (tx_chain_id != block_chain_id) return .invalid_chain_id;
             y_parity = (v - 35) % 2;
             var chain_fields: std.ArrayList(u8) = .empty;
             defer chain_fields.deinit(allocator);
-            try rlpAppendUint(&chain_fields, allocator, tx_chain_id);
+            try rlp.appendUint(&chain_fields, allocator, tx_chain_id);
             const chain_id_len = chain_fields.items.len;
             try chain_fields.appendSlice(allocator, &.{ 0x80, 0x80 });
             const items = [_][]const u8{
                 fields[0],                           fields[1],                                            fields[2],                               fields[3], fields[4], fields[5],
                 chain_fields.items[0..chain_id_len], chain_fields.items[chain_id_len .. chain_id_len + 1], chain_fields.items[chain_id_len + 1 ..],
             };
-            signing_hash = try hashRlpList(allocator, &.{}, &items);
+            signing_hash = try rlp.hashList(allocator, &.{}, &items);
         } else {
             return .invalid_signature;
         }
     } else {
-        const tx_chain_id = rlpUint(u256, fields[0]) catch return .invalid_chain_id;
+        const tx_chain_id = rlp.uint(u256, fields[0]) catch return .invalid_chain_id;
         if (tx_chain_id != block_chain_id) return .invalid_chain_id;
         y_parity = v;
-        signing_hash = try hashRlpList(allocator, &.{tx_type}, fields[0 .. fields.len - 3]);
+        signing_hash = try rlp.hashList(allocator, &.{tx_type}, fields[0 .. fields.len - 3]);
     }
 
     if (recoverTxSender(hf, signing_hash, y_parity, r, s) == null) return .invalid_signature;
@@ -1805,9 +1750,9 @@ fn decodeRawTransaction(allocator: std.mem.Allocator, hf: Hardfork, raw: []const
         else => return error.UnsupportedTransactionType,
     }
     const body = if (tx_type == 0) raw else raw[1..];
-    const outer = try rlpItem(body);
+    const outer = try rlp.item(body);
     if (!outer.is_list or outer.encoded_len != body.len) return error.InvalidTransactionFormat;
-    const fields = try rlpListItems(allocator, outer.payload);
+    const fields = try rlp.listItems(allocator, outer.payload);
     defer allocator.free(fields);
 
     const field_count: usize = switch (tx_type) {
@@ -1823,57 +1768,57 @@ fn decodeRawTransaction(allocator: std.mem.Allocator, hf: Hardfork, raw: []const
     const gas_limit_idx = base + 1 + fee_fields;
 
     var tx: RawTransaction = undefined;
-    tx.chain_id = if (tx_type == 0) null else try rlpUint(u256, fields[0]);
-    tx.nonce = try rlpUint(u64, fields[base]);
+    tx.chain_id = if (tx_type == 0) null else try rlp.uint(u256, fields[0]);
+    tx.nonce = try rlp.uint(u64, fields[base]);
     tx.is_fee_market = tx_type == 2;
     if (tx_type == 2) {
-        tx.max_priority_fee_per_gas = try rlpUint(u256, fields[2]);
-        tx.max_fee_per_gas = try rlpUint(u256, fields[3]);
+        tx.max_priority_fee_per_gas = try rlp.uint(u256, fields[2]);
+        tx.max_fee_per_gas = try rlp.uint(u256, fields[3]);
     } else {
-        tx.max_fee_per_gas = try rlpUint(u256, fields[base + 1]);
+        tx.max_fee_per_gas = try rlp.uint(u256, fields[base + 1]);
         tx.max_priority_fee_per_gas = tx.max_fee_per_gas;
     }
-    tx.gas_limit = try rlpUint(u64, fields[gas_limit_idx]);
-    const to_item = try rlpItem(fields[gas_limit_idx + 1]);
+    tx.gas_limit = try rlp.uint(u64, fields[gas_limit_idx]);
+    const to_item = try rlp.item(fields[gas_limit_idx + 1]);
     if (to_item.is_list) return error.InvalidTransactionFormat;
     tx.to = switch (to_item.payload.len) {
         0 => null,
         20 => Address{ .bytes = to_item.payload[0..20].* },
         else => return error.InvalidTransactionFormat,
     };
-    tx.value = try rlpUint(u256, fields[gas_limit_idx + 2]);
-    const data_item = try rlpItem(fields[gas_limit_idx + 3]);
+    tx.value = try rlp.uint(u256, fields[gas_limit_idx + 2]);
+    const data_item = try rlp.item(fields[gas_limit_idx + 3]);
     if (data_item.is_list) return error.InvalidTransactionFormat;
     tx.data = data_item.payload;
 
     // Signature and signing hash.
-    const v = try rlpUint(u256, fields[field_count - 3]);
-    const r = try rlpUint(u256, fields[field_count - 2]);
-    const s = try rlpUint(u256, fields[field_count - 1]);
+    const v = try rlp.uint(u256, fields[field_count - 3]);
+    const r = try rlp.uint(u256, fields[field_count - 2]);
+    const s = try rlp.uint(u256, fields[field_count - 1]);
     var y_parity: u256 = undefined;
     var signing_hash: [32]u8 = undefined;
     if (tx_type == 0) {
         if (v == 27 or v == 28) {
             y_parity = v - 27;
-            signing_hash = try hashRlpList(allocator, &.{}, fields[0..6]);
+            signing_hash = try rlp.hashList(allocator, &.{}, fields[0..6]);
         } else if (v >= 35 and hf.isAtLeast(.SPURIOUS_DRAGON)) {
             // EIP-155: sign [nonce, gasPrice, gas, to, value, data, chainId, 0, 0].
             y_parity = (v - 35) % 2;
             tx.chain_id = (v - 35) / 2;
             var chain_fields: std.ArrayList(u8) = .empty;
             defer chain_fields.deinit(allocator);
-            try rlpAppendUint(&chain_fields, allocator, (v - 35) / 2);
+            try rlp.appendUint(&chain_fields, allocator, (v - 35) / 2);
             const chain_id_len = chain_fields.items.len;
             try chain_fields.appendSlice(allocator, &.{ 0x80, 0x80 });
             const items = [_][]const u8{
                 fields[0],                           fields[1],                                            fields[2],                               fields[3], fields[4], fields[5],
                 chain_fields.items[0..chain_id_len], chain_fields.items[chain_id_len .. chain_id_len + 1], chain_fields.items[chain_id_len + 1 ..],
             };
-            signing_hash = try hashRlpList(allocator, &.{}, &items);
+            signing_hash = try rlp.hashList(allocator, &.{}, &items);
         } else return error.InvalidTransactionSignature;
     } else {
         y_parity = v;
-        signing_hash = try hashRlpList(allocator, &.{tx_type}, fields[0 .. field_count - 3]);
+        signing_hash = try rlp.hashList(allocator, &.{tx_type}, fields[0 .. field_count - 3]);
     }
     tx.sender = recoverTxSender(hf, signing_hash, y_parity, r, s) orelse return error.InvalidTransactionSignature;
 
@@ -1883,9 +1828,9 @@ fn decodeRawTransaction(allocator: std.mem.Allocator, hf: Hardfork, raw: []const
         tx.access_list = try allocator.alloc(primitives.AccessList.AccessListEntry, 0);
         return tx;
     }
-    const list_item = try rlpItem(fields[gas_limit_idx + 4]);
+    const list_item = try rlp.item(fields[gas_limit_idx + 4]);
     if (!list_item.is_list) return error.InvalidTransactionFormat;
-    const raw_entries = try rlpListItems(allocator, list_item.payload);
+    const raw_entries = try rlp.listItems(allocator, list_item.payload);
     defer allocator.free(raw_entries);
     const entries = try allocator.alloc(primitives.AccessList.AccessListEntry, raw_entries.len);
     var filled: usize = 0;
@@ -1894,21 +1839,21 @@ fn decodeRawTransaction(allocator: std.mem.Allocator, hf: Hardfork, raw: []const
         allocator.free(entries);
     }
     for (raw_entries) |raw_entry| {
-        const entry_item = try rlpItem(raw_entry);
+        const entry_item = try rlp.item(raw_entry);
         if (!entry_item.is_list) return error.InvalidTransactionFormat;
-        const parts = try rlpListItems(allocator, entry_item.payload);
+        const parts = try rlp.listItems(allocator, entry_item.payload);
         defer allocator.free(parts);
         if (parts.len != 2) return error.InvalidTransactionFormat;
-        const address_item = try rlpItem(parts[0]);
+        const address_item = try rlp.item(parts[0]);
         if (address_item.is_list or address_item.payload.len != 20) return error.InvalidTransactionFormat;
-        const keys_item = try rlpItem(parts[1]);
+        const keys_item = try rlp.item(parts[1]);
         if (!keys_item.is_list) return error.InvalidTransactionFormat;
-        const raw_keys = try rlpListItems(allocator, keys_item.payload);
+        const raw_keys = try rlp.listItems(allocator, keys_item.payload);
         defer allocator.free(raw_keys);
         const keys = try allocator.alloc([32]u8, raw_keys.len);
         errdefer allocator.free(keys);
         for (raw_keys, keys) |raw_key, *key| {
-            const key_item = try rlpItem(raw_key);
+            const key_item = try rlp.item(raw_key);
             if (key_item.is_list or key_item.payload.len != 32) return error.InvalidTransactionFormat;
             key.* = key_item.payload[0..32].*;
         }
@@ -2087,9 +2032,16 @@ fn runBlockSystemCalls(
     }
 }
 
+/// A block body field. Fixtures keep an invalid block's fields in `rlp_decoded`.
+fn blockBodyField(block: std.json.Value, field: []const u8) ?std.json.Value {
+    if (block.object.get(field)) |value| return value;
+    const decoded = block.object.get("rlp_decoded") orelse return null;
+    return if (decoded == .object) decoded.object.get(field) else null;
+}
+
 /// EIP-4895: credits one block's withdrawals (amounts in Gwei).
 fn applyBlockWithdrawals(test_host: *TestHost, block: std.json.Value) !void {
-    const withdrawals = block.object.get("withdrawals") orelse return;
+    const withdrawals = blockBodyField(block, "withdrawals") orelse return;
     if (withdrawals != .array) return error.InvalidWithdrawals;
     for (withdrawals.array.items) |withdrawal| {
         if (withdrawal != .object) return error.InvalidWithdrawals;
@@ -2463,12 +2415,32 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
         var segment_txs: []const std.json.Value = transactions_list.items;
         // State tests: the post entry's expectation. Blocks: the block's own.
         var expected_exception: ?[]const u8 = variant.expectedException();
+        // The encoded body, to compare the header with what the block did. Null
+        // when this runner does not produce every value: pre-merge blocks pay
+        // mining rewards, and Amsterdam changes block gas accounting.
+        var block_arena = std.heap.ArenaAllocator.init(allocator);
+        defer block_arena.deinit();
+        var block_body: ?commitments.Body = null;
+        var block_result: commitments.BlockResult = .{};
 
         if (block) |b| {
             if (b != .object) return error.InvalidBlock;
             expected_exception = jsonString(b.object.get("expectException"));
             const parent = try chain.parentOf(b);
             if (hardfork) |hf| {
+                if (hf.isAtLeast(.MERGE) and hf.isBefore(.AMSTERDAM)) {
+                    if (jsonString(b.object.get("rlp"))) |encoded| {
+                        const raw = try primitives.Hex.hexToBytes(block_arena.allocator(), encoded);
+                        block_body = commitments.decodeBody(block_arena.allocator(), raw, hf.isAtLeast(.SHANGHAI)) catch |err| {
+                            const want = expected_exception orelse return err;
+                            if (!exceptionNamesAny(want, decodeErrorNames(err))) {
+                                std.debug.print("block {d} does not decode ({s}) but the fixture expects {s}\n", .{ segment_index, @errorName(err), want });
+                                return error.WrongExceptionRaised;
+                            }
+                            continue :block_loop;
+                        };
+                    }
+                }
                 validateBlockHeaderConstants(allocator, hf, b, chain.blocks.items[parent].json) catch |err| {
                     const names = headerErrorNames(err);
                     const want = expected_exception orelse return err;
@@ -2482,7 +2454,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                 };
             }
             try chain.switchTo(&test_host, parent);
-            segment_txs = if (b.object.get("transactions")) |txs|
+            segment_txs = if (blockBodyField(b, "transactions")) |txs|
                 (if (txs == .array) txs.array.items else return error.InvalidBlockTransactions)
             else
                 &.{};
@@ -2515,6 +2487,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
 
             // Handle RLP-encoded transactions (Engine API format)
             if (tx == .string) {
+                block_body = null; // Raw transactions produce no receipt here.
                 if (try processRlpTransaction(allocator, &evm_instance, &test_host, tx.string, evm_instance.block_context)) |reason| {
                     if (block != null) {
                         rejection = reason;
@@ -2808,6 +2781,13 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                     rejection = rejection orelse .intrinsic_gas;
                     continue;
                 }
+                // Clients that check fees first name the fee when both are wrong.
+                if (evm_instance.hardfork.isAtLeast(.LONDON) and max_fee_per_gas_for_validation < tx_base_fee and
+                    expectsRejection(expected_exception, .insufficient_max_fee))
+                {
+                    rejection = rejection orelse .insufficient_max_fee;
+                    continue;
+                }
                 // If we get here, the test doesn't expect this exception, so fail
                 return error.IntrinsicGasTooLow;
             }
@@ -2825,8 +2805,8 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                 return if (over_cap) error.TransactionGasLimitExceedsMaximum else error.IntrinsicGasTooLow;
             };
 
-            // Transaction gas limit cannot exceed the block gas limit.
-            if (gas_limit > evm_instance.block_context.block_gas_limit) {
+            // A transaction must fit in the gas its block has left.
+            if (gas_limit > evm_instance.block_context.block_gas_limit -| block_result.gas_used) {
                 rejection = rejection orelse .gas_allowance_exceeded;
                 continue;
             }
@@ -3024,6 +3004,8 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                 }
             }
 
+            var succeeded = false;
+            const log_start = tx_logs.items.len;
             const execution_gas_used = if (!ready) blk: {
                 if (meter) |*m| try m.before.restore(&test_host);
                 // Preparation forfeits execution gas but restores state gas.
@@ -3044,6 +3026,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                     .input = tx_data,
                     .gas = dispatch.gas_left,
                 } });
+                succeeded = result.success;
                 try tx_logs.appendSlice(allocator, result.logs);
                 break :blk budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
             };
@@ -3070,6 +3053,12 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             const coinbase_reward = @as(u256, gas_for_coinbase) * priority_fee_per_gas;
             const coinbase_balance = test_host.balances.get(coinbase) orelse 0;
             try test_host.setBalance(coinbase, coinbase_balance + coinbase_reward);
+
+            // Amsterdam counts block gas before refunds, so it is not tracked.
+            if (block != null and evm_instance.hardfork.isBefore(.AMSTERDAM)) {
+                const tx_type: u8 = if (tx.object.get("type")) |kind| std.math.cast(u8, try parseIntFromJson(kind)) orelse return error.InvalidTransactionFormat else 0;
+                try block_result.add(block_arena.allocator(), tx_type, succeeded, settlement.gas_used, tx_logs.items[log_start..]);
+            }
         }
 
         const b = block orelse continue;
@@ -3087,14 +3076,32 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             rejection = null;
             continue;
         }
+        // EIP-4895: withdrawals apply at the end of their own block.
+        try applyBlockWithdrawals(&test_host, b);
+        if (block_body) |body| {
+            if (extractHeaderJson(b)) |header_json| {
+                var header = BlockHeader.init();
+                _ = try fillHeaderFromJson(block_arena.allocator(), header_json, &header);
+                if (try CommitmentMismatch.find(allocator, &header, body, &block_result, &test_host)) |mismatch| {
+                    const want = expected_exception orelse {
+                        std.debug.print("block {d} is expected to be valid but its {s} differs from the execution result\n", .{ segment_index, @tagName(mismatch) });
+                        return error.BlockCommitmentMismatch;
+                    };
+                    if (!exceptionNamesAny(want, mismatch.names())) {
+                        std.debug.print("block {d} has the wrong {s} but the fixture expects {s}\n", .{ segment_index, @tagName(mismatch), want });
+                        return error.WrongExceptionRaised;
+                    }
+                    try chain.blocks.items[chain.current].state.?.restore(&test_host);
+                    continue;
+                }
+            }
+        }
         if (expected_exception) |want| {
-            // Header and transactions are valid, so the block is invalid for a
-            // body rule this runner cannot check. Skip rather than pass.
-            std.debug.print("block {d} expects {s}, which its header and transactions do not show; skipping\n", .{ segment_index, want });
+            // Nothing this runner checks makes the block invalid. Skip rather
+            // than pass.
+            std.debug.print("block {d} expects {s}, which this runner cannot show; skipping\n", .{ segment_index, want });
             return error.SkipZigTest;
         }
-        // EIP-4895: withdrawals apply at the end of their own accepted block.
-        try applyBlockWithdrawals(&test_host, b);
         try chain.accept(b);
     }
 
@@ -4090,31 +4097,31 @@ test "set-code transactions need Prague and a destination" {
 fn signedLegacyTxHex(allocator: std.mem.Allocator, key: [32]u8, gas_limit: u64, to: ?Address, value: u256) ![]u8 {
     var unsigned: std.ArrayList(u8) = .empty;
     defer unsigned.deinit(allocator);
-    try rlpAppendUint(&unsigned, allocator, 0); // nonce
-    try rlpAppendUint(&unsigned, allocator, 10); // gas price
-    try rlpAppendUint(&unsigned, allocator, gas_limit);
-    try rlpAppendString(&unsigned, allocator, if (to) |addr| &addr.bytes else &.{});
-    try rlpAppendUint(&unsigned, allocator, value);
-    try rlpAppendString(&unsigned, allocator, &.{});
+    try rlp.appendUint(&unsigned, allocator, 0); // nonce
+    try rlp.appendUint(&unsigned, allocator, 10); // gas price
+    try rlp.appendUint(&unsigned, allocator, gas_limit);
+    try rlp.appendString(&unsigned, allocator, if (to) |addr| &addr.bytes else &.{});
+    try rlp.appendUint(&unsigned, allocator, value);
+    try rlp.appendString(&unsigned, allocator, &.{});
 
     var signing: std.ArrayList(u8) = .empty;
     defer signing.deinit(allocator);
     try signing.appendSlice(allocator, unsigned.items);
-    try rlpAppendUint(&signing, allocator, 1);
-    try rlpAppendUint(&signing, allocator, 0);
-    try rlpAppendUint(&signing, allocator, 0);
-    const hash = try hashRlpList(allocator, &.{}, &.{signing.items});
+    try rlp.appendUint(&signing, allocator, 1);
+    try rlp.appendUint(&signing, allocator, 0);
+    try rlp.appendUint(&signing, allocator, 0);
+    const hash = try rlp.hashList(allocator, &.{}, &.{signing.items});
     const signature = try primitives.crypto.Crypto.unaudited_signHash(hash, key);
 
     var fields: std.ArrayList(u8) = .empty;
     defer fields.deinit(allocator);
     try fields.appendSlice(allocator, unsigned.items);
-    try rlpAppendUint(&fields, allocator, 37 + @as(u256, signature.recoveryId()));
-    try rlpAppendUint(&fields, allocator, signature.r);
-    try rlpAppendUint(&fields, allocator, signature.s);
+    try rlp.appendUint(&fields, allocator, 37 + @as(u256, signature.recoveryId()));
+    try rlp.appendUint(&fields, allocator, signature.r);
+    try rlp.appendUint(&fields, allocator, signature.s);
     var tx: std.ArrayList(u8) = .empty;
     defer tx.deinit(allocator);
-    try rlpAppendHeader(&tx, allocator, 0xc0, fields.items.len);
+    try rlp.appendHeader(&tx, allocator, 0xc0, fields.items.len);
     try tx.appendSlice(allocator, fields.items);
     return std.fmt.allocPrint(allocator, "0x{x}", .{tx.items});
 }
@@ -4203,14 +4210,6 @@ test "createAwareBaseGas charges the creation surcharge from Homestead" {
     try testing.expectEqual(@as(u64, 21_000), createAwareBaseGas(.FRONTIER, true));
     try testing.expectEqual(@as(u64, 53_000), createAwareBaseGas(.HOMESTEAD, true));
     try testing.expectEqual(@as(u64, 21_000), createAwareBaseGas(.CANCUN, false));
-}
-
-test "rlpItem rejects truncated input" {
-    try testing.expectError(error.InvalidRlp, rlpItem(&.{ 0x82, 0x01 }));
-    try testing.expectError(error.InvalidRlp, rlpItem(&.{ 0xb8, 0x40 }));
-    const item = try rlpItem(&.{ 0xc2, 0x01, 0x02 });
-    try testing.expect(item.is_list);
-    try testing.expectEqual(@as(usize, 3), item.encoded_len);
 }
 
 test "exceptionNamesAny matches whole names only" {
@@ -4450,6 +4449,77 @@ fn badGasLimitFixture(comptime expect: []const u8) []const u8 {
 test "a block header error must be the expected one" {
     try runFixtureForTest(badGasLimitFixture("BlockException.INVALID_GASLIMIT"));
     try testing.expectError(error.WrongExceptionRaised, runFixtureForTest(badGasLimitFixture("BlockException.INVALID_BASEFEE_PER_GAS")));
+}
+
+/// A Shanghai chain with one block on a 16,777,216 gas limit. `header` adds
+/// header fields and `rest` adds block fields.
+fn oneBlockFixture(comptime header: []const u8, comptime rest: []const u8) []const u8 {
+    return
+    \\{"network": "Shanghai",
+    \\"genesisBlockHeader": {"number": "0x00", "timestamp": "0x00", "gasLimit": "0x01000000", "gasUsed": "0x800000", "baseFeePerGas": "0x07",
+    \\  "difficulty": "0x00", "nonce": "0x0000000000000000", "uncleHash": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347"},
+    \\"pre": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00", "code": "0x", "storage": {}}},
+    \\"postState": {"0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00"}},
+    \\"blocks": [{"rlp_decoded": {"blockHeader": {"parentHash": "0x018a7213e748b21eb6282a8b1947fd957ba01c6afb188fedd42332eb3004aedd", "number": "0x01", "timestamp": "0x0c", "gasLimit": "0x01000000", "baseFeePerGas": "0x07",
+    \\    "difficulty": "0x00", "nonce": "0x0000000000000000", "uncleHash": "0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347",
+    ++ header ++ "}" ++ rest ++ "}]}";
+}
+
+/// `oneBlockFixture` with a valid transfer, then one with `second_gas` and
+/// `second_price`. The block expects `want`.
+fn rejectedTransactionFixture(comptime second_gas: []const u8, comptime second_price: []const u8, comptime want: []const u8) []const u8 {
+    const tx =
+        \\"sender": "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b", "to": "0x1000000000000000000000000000000000000000", "value": "0x00", "data": "0x", "nonce":
+    ;
+    return oneBlockFixture(
+        \\"gasUsed": "0x5208", "withdrawalsRoot": "0x0000000000000000000000000000000000000000000000000000000000000000"
+    , ", \"transactions\": [{" ++ tx ++ " \"0x00\", \"gasPrice\": \"0x0a\", \"gasLimit\": \"0x5208\"}, {" ++ tx ++ " \"0x01\", \"gasPrice\": \"" ++ second_price ++ "\", \"gasLimit\": \"" ++ second_gas ++ "\"}]}, \"expectException\": \"" ++ want ++ "\"");
+}
+
+test "an invalid block runs the transactions under rlp_decoded" {
+    // The first transaction is valid and its effects are dropped with the block.
+    try runFixtureForTest(rejectedTransactionFixture("0x5207", "0x0a", "TransactionException.INTRINSIC_GAS_TOO_LOW"));
+    try testing.expectError(error.WrongExceptionRaised, runFixtureForTest(rejectedTransactionFixture("0xffffff", "0x0a", "TransactionException.NONCE_MISMATCH_TOO_LOW")));
+    // A fee cap below the base fee may be named instead, but only when it is.
+    try runFixtureForTest(rejectedTransactionFixture("0x5207", "0x06", "TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS"));
+    try testing.expectError(error.IntrinsicGasTooLow, runFixtureForTest(rejectedTransactionFixture("0x5207", "0x0a", "TransactionException.INSUFFICIENT_MAX_FEE_PER_GAS")));
+    // The whole block limit no longer fits after 21,000 gas; the rest does,
+    // and nothing else here makes the block invalid.
+    try runFixtureForTest(rejectedTransactionFixture("0x01000000", "0x0a", "TransactionException.GAS_ALLOWANCE_EXCEEDED"));
+    try runFixtureForTest(rejectedTransactionFixture("0xffadf9", "0x0a", "TransactionException.GAS_ALLOWANCE_EXCEEDED"));
+    try testing.expectError(error.SkipZigTest, runFixtureForTest(rejectedTransactionFixture("0xffadf8", "0x0a", "TransactionException.GAS_ALLOWANCE_EXCEEDED")));
+}
+
+const empty_root = "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421";
+/// State root of `oneBlockFixture`'s only account, computed outside this repo.
+const one_block_state_root = "0x517f2cdf6adb1a644878c390ffab4e130f1bed4b498ef7ce58c5addd98d61018";
+
+/// An empty block: RLP list of a header placeholder and three empty lists.
+fn emptyBlockFixture(comptime state: []const u8, comptime receipts: []const u8, comptime withdrawals: []const u8, comptime rlp_hex: []const u8, comptime expect: []const u8) []const u8 {
+    return oneBlockFixture(
+        "\"gasUsed\": \"0x00\", \"transactionsTrie\": \"" ++ empty_root ++ "\", \"stateRoot\": \"" ++ state ++
+            "\", \"receiptTrie\": \"" ++ receipts ++ "\", \"withdrawalsRoot\": \"" ++ withdrawals ++ "\"",
+        "}, \"rlp\": \"" ++ rlp_hex ++ "\"" ++ expect,
+    );
+}
+
+test "a block's header must match its execution result" {
+    const zero = "0x0000000000000000000000000000000000000000000000000000000000000000";
+    const ok = "0xc4c0c0c0c0";
+    const root = one_block_state_root;
+    try runFixtureForTest(emptyBlockFixture(root, empty_root, empty_root, ok, ""));
+    try testing.expectError(error.BlockCommitmentMismatch, runFixtureForTest(emptyBlockFixture(zero, empty_root, empty_root, ok, "")));
+
+    const want_state = ", \"expectException\": \"BlockException.INVALID_STATE_ROOT\"";
+    try runFixtureForTest(emptyBlockFixture(zero, empty_root, empty_root, ok, want_state));
+    try testing.expectError(error.WrongExceptionRaised, runFixtureForTest(emptyBlockFixture(root, zero, empty_root, ok, want_state)));
+    // A block with nothing wrong is still skipped, never passed.
+    try testing.expectError(error.SkipZigTest, runFixtureForTest(emptyBlockFixture(root, empty_root, empty_root, ok, want_state)));
+
+    try runFixtureForTest(emptyBlockFixture(root, zero, empty_root, ok, ", \"expectException\": \"BlockException.INVALID_RECEIPTS_ROOT\""));
+    try runFixtureForTest(emptyBlockFixture(root, empty_root, zero, ok, ", \"expectException\": \"BlockException.INVALID_WITHDRAWALS_ROOT\""));
+    try runFixtureForTest(emptyBlockFixture(root, empty_root, empty_root, "0xc3c0c0c0", ", \"expectException\": \"BlockException.RLP_WITHDRAWALS_NOT_READ\""));
+    try testing.expectError(error.WithdrawalsNotRead, runFixtureForTest(emptyBlockFixture(root, empty_root, empty_root, "0xc3c0c0c0", "")));
 }
 
 test "access-list parse error on entry 2 frees only initialized entries" {
