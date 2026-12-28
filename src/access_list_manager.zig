@@ -61,6 +61,7 @@ pub const AccessListManager = struct {
 
     /// Mark `addr` warm (with rollback journal). Returns true if already warm.
     pub inline fn warmAddress(self: *AccessListManager, addr: Address) !bool {
+        if (self.isPrecompileWarm(addr)) return true;
         const entry = try self.warm_addresses.getOrPut(addr);
         if (entry.found_existing) return true;
         self.addr_journal.append(self.allocator, addr) catch |err| {
@@ -89,7 +90,6 @@ pub const AccessListManager = struct {
             hardfork_hooks.GasSchedule.forFork(hf)
         else
             &hardfork_hooks.GasSchedule.prague;
-        if (self.isPrecompileWarm(addr)) return schedule.warm_access;
         return if (try self.warmAddress(addr))
             schedule.warm_access
         else
@@ -113,7 +113,6 @@ pub const AccessListManager = struct {
     /// Pre-warm multiple addresses (marks them as already accessed)
     pub fn pre_warm_addresses(self: *AccessListManager, addresses: []const Address) !void {
         for (addresses) |addr| {
-            if (self.isPrecompileWarm(addr)) continue;
             _ = try self.warmAddress(addr);
         }
     }
@@ -129,9 +128,7 @@ pub const AccessListManager = struct {
     pub fn pre_warm_from_access_list(self: *AccessListManager, access_list: AccessList) !void {
         for (access_list) |entry| {
             // Pre-warm address
-            if (!self.isPrecompileWarm(entry.address)) {
-                _ = try self.warmAddress(entry.address);
-            }
+            _ = try self.warmAddress(entry.address);
 
             // Pre-warm storage keys (convert Hash to u256)
             for (entry.storage_keys) |key_hash| {
@@ -205,6 +202,33 @@ test "AccessListManager: init creates empty warm sets" {
 
     try std.testing.expectEqual(@as(usize, 0), manager.warm_addresses.count());
     try std.testing.expectEqual(@as(usize, 0), manager.warm_storage_slots.count());
+}
+
+test "AccessListManager: warmAddress journals only explicitly warmed addresses" {
+    var manager = AccessListManager.init(std.testing.allocator);
+    defer manager.deinit();
+
+    const precompile = evm_mod.P256VERIFY_ADDRESS;
+    const ordinary = Address.fromU256(0x101);
+    manager.precompile_hardfork = .OSAKA;
+    const before = try manager.snapshot();
+    try std.testing.expect(manager.is_address_warm(precompile));
+    try std.testing.expect(try manager.warmAddress(precompile));
+    try std.testing.expectEqual(@as(u64, 100), try manager.access_address(precompile));
+    try std.testing.expectEqual(before, try manager.snapshot());
+    try std.testing.expectEqual(0, manager.warm_addresses.count());
+
+    try std.testing.expect(!try manager.warmAddress(ordinary));
+    try std.testing.expect(try manager.warmAddress(ordinary));
+    try std.testing.expectEqual(1, manager.addr_journal.items.len);
+    try manager.restore(before);
+    try std.testing.expect(!manager.is_address_warm(ordinary));
+    try std.testing.expect(manager.is_address_warm(precompile));
+
+    manager.clear();
+    manager.precompile_hardfork = .PRAGUE;
+    try std.testing.expect(!try manager.warmAddress(precompile));
+    try std.testing.expect(try manager.warmAddress(precompile));
 }
 
 test "AccessListManager: access_address returns cold then warm" {
