@@ -44,8 +44,8 @@ describe("edge worker JSON-RPC envelope", () => {
 });
 
 describe.skipIf(!dir)("edge worker execution on the real WASM engine", () => {
-  const estimate = async (call: object, stateProvider?: StateProvider): Promise<bigint> => {
-    const answer = await rpc({ id: 1, method: "eth_estimateGas", params: [call] }, { wasm, precompiles: [], stateProvider });
+  const estimate = async (call: object, stateProvider?: StateProvider, env = {}): Promise<bigint> => {
+    const answer = await rpc({ id: 1, method: "eth_estimateGas", params: [call] }, { wasm, precompiles: [], stateProvider }, env);
     expect(answer.error).toBeUndefined();
     return BigInt(answer.result!);
   };
@@ -86,6 +86,19 @@ describe.skipIf(!dir)("edge worker execution on the real WASM engine", () => {
     const accessList = [{ address: TARGET, storageKeys: [word(1)] }];
     expect(await estimate({ bytecode: "0x60015400" })).toBe(23_103n);
     expect(await estimate({ bytecode: "0x60015400", accessList })).toBe(21_000n + 2_400n + 1_900n + 103n);
+  });
+
+  test("Amsterdam estimates use its base charge, floor, access list and state gas", async () => {
+    const amsterdam = (call: object): Promise<bigint> => estimate(call, undefined, { HARDFORK: "amsterdam" });
+    expect(await amsterdam({ to: TARGET })).toBe(15_000n);
+    expect(await amsterdam({ from: TARGET, to: TARGET })).toBe(12_000n);
+    // 64 per byte, zero or not: 12,000 + 3,000 + 64,000.
+    expect(await amsterdam({ to: TARGET, data: `0x${"00".repeat(1000)}` })).toBe(79_000n);
+    // One address and two keys: 2,900 + 4,000, plus 64 * 84 for the list data.
+    const accessList = [{ address: CALLEE, storageKeys: [word(1), word(2)] }];
+    expect(await amsterdam({ to: TARGET, accessList })).toBe(15_000n + 6_900n + 5_376n);
+    // PUSH1, PUSH1, SSTORE to a cold new slot: 12,100 regular and 64 * 1,530 state gas.
+    expect(await amsterdam({ bytecode: "0x6001600055" })).toBe(15_000n + 6n + 12_100n + 97_920n);
   });
 
   test("access list gas matches replay with the returned list", async () => {
