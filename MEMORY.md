@@ -42,6 +42,7 @@ The checker requires every inventoried scope to match a reviewed boundary below.
 | evm.zig | executeP256Verify | [TEST] `src/evm_test.zig` | Valid verification returns an allocator-owned success word. Invalid input returns an empty output and insufficient gas returns before copying. |
 | evmc_adapter.zig | * | [TEST] `src/devtools_test.zig` | EVMC host callbacks borrow their context and foreign buffers for one call. Cached keys and values live in the bridge, whose deinit releases its collections. |
 | evmc_exports.zig | * | [ARG] `src/evmc_exports.zig` | The VM instance belongs to the host until its destroy callback. HostProxy code copies use the execution arena. Output crossing the ABI must outlive it and carries a separate release callback. |
+| evmc_frame.zig | invoke | [ARG] `src/evmc_frame.zig` | The host owns the child result. A deferred call runs its release callback, when present, on every return path. Nonempty call and revert data are copied into the transaction arena before release. Successful creation skips that copy. A failed copy sets the out-of-memory latch and returns an empty failure result. |
 | flamegraph.zig | * | [TEST] `src/oom_safety_test.zig` | The collector owns samples and retained labels. Rendering builds temporary trees and sorted views whose lifetime ends independently of the sample map. |
 | frame.zig | * | [FUZZ] `src/havoc_fuzz_test.zig` | Stack and linear memory belong to the frame's allocator. Growth invalidates borrowed backing pointers. getMemorySlice and readMemoryAlloc instead give the caller a copy using its supplied allocator. |
 | hardfork_hooks.zig | * | [ARG] `src/hardfork_hooks.zig` | Recorders own copied code and per-event lists, and dispose of removed copies during rollback or teardown. OwnedLog takes separate copies of transfer topics and data. |
@@ -118,6 +119,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evm.zig` | `Evm.freePendingStateChanges` | free:1 |
 | `src/evm.zig` | `Evm.init` | ArenaAllocator:4 |
 | `src/evm.zig` | `Evm.initTransactionStateInternal` | appendSlice:1, ensureTotalCapacity:1, ensureTotalCapacityPrecise:1 |
+| `src/evm.zig` | `Evm.inner_create` | create:1 |
 | `src/evm.zig` | `Evm.installAsyncCodeView` | dupe:1, free:1, put:1 |
 | `src/evm.zig` | `Evm.installCallCodeView` | put:1 |
 | `src/evm.zig` | `Evm.markAsyncKnown` | append:1 |
@@ -179,6 +181,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evmc_exports.zig` | `releaseResultCb` | ABI:1, free:1 |
 | `src/evmc_exports.zig` | `setOptionCb` | ABI:1 |
 | `src/evmc_exports.zig` | `toEvmcResult` | dupe:1 |
+| `src/evmc_frame.zig` | `invoke` | dupe:1 |
 | `src/flamegraph.zig` | `FlamegraphCollector.TreeNode.getOrCreateChild` | append:1, create:1 |
 | `src/flamegraph.zig` | `FlamegraphCollector.addSample` | dupe:1, free:1, put:1 |
 | `src/flamegraph.zig` | `FlamegraphCollector.appendHexBytes` | ensureUnusedCapacity:1 |
