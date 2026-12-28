@@ -2588,6 +2588,82 @@ test "R1 touched: an empty account touched only inside a reverted call is not de
     }
 }
 
+// ---- Empty accounts before EIP-161 -----------------------------------------
+
+/// `R1Host` that keeps zero-balance entries as existing empty accounts.
+fn r1LegacyHost(backing: *R1Host) host_mod.HostInterface {
+    const S = struct {
+        fn accountExists(ptr: *anyopaque, addr: primitives.Address) bool {
+            const self = R1Host.cast(ptr);
+            return self.balances.contains(addr) or self.nonces.contains(addr) or self.code.contains(addr);
+        }
+        const vtable = blk: {
+            var table = R1Host.vtable;
+            table.accountExists = accountExists;
+            break :blk table;
+        };
+    };
+    return .{ .ptr = backing, .vtable = &S.vtable };
+}
+
+/// CALL(50000, target, value, 0, 0, 0, 0); POP
+fn r1CallOnce(comptime target: primitives.Address, comptime value: u8) [36]u8 {
+    return [_]u8{ 0x60, 0, 0x60, 0, 0x60, 0, 0x60, 0, 0x60, value, 0x73 } ++ target.bytes ++ [_]u8{ 0x61, 0xc3, 0x50, 0xf1, 0x50 };
+}
+
+test "a failed call removes the empty account it created before EIP-161" {
+    const testing = std.testing;
+    inline for (.{ 0, 1 }) |value| {
+        for ([_]primitives.Hardfork{ .FRONTIER, .HOMESTEAD, .TANGERINE_WHISTLE }) |fork| {
+            for ([_]bool{ false, true }) |already_exists| {
+                var backing: R1Host = undefined;
+                backing.init(testing.allocator);
+                defer backing.deinit();
+                const host = r1LegacyHost(&backing);
+                // The root calls a contract that calls `r1_empty` and then fails.
+                R1Host.setCode(&backing, r1_contract, &r1CallOnce(r1_other, 5));
+                R1Host.setCode(&backing, r1_other, &(r1CallOnce(r1_empty, value) ++ [_]u8{0xfe}));
+                R1Host.setBalance(&backing, r1_contract, 100);
+                if (already_exists) R1Host.setBalance(&backing, r1_empty, 0);
+
+                var vm: Evm = undefined;
+                try vm.init(testing.allocator, host, fork, null, r1_caller, 0, null);
+                defer vm.deinit();
+                const result = vm.call(.{ .call = .{ .caller = r1_caller, .to = r1_contract, .value = 0, .input = &.{}, .gas = 1_000_000 } });
+                try testing.expect(result.success);
+                try testing.expectEqual(already_exists, host.accountExists(r1_empty));
+                try testing.expectEqual(@as(u256, 0), host.getBalance(r1_empty));
+                try testing.expectEqual(@as(u256, 100), host.getBalance(r1_contract));
+            }
+        }
+    }
+}
+
+test "only the first call to an absent account pays for it before EIP-161" {
+    const testing = std.testing;
+    for ([_]primitives.Hardfork{ .FRONTIER, .HOMESTEAD, .TANGERINE_WHISTLE }) |fork| {
+        var used: [2]u64 = undefined;
+        inline for (.{ 1, 2 }, &used) |calls, *gas| {
+            var backing: R1Host = undefined;
+            backing.init(testing.allocator);
+            defer backing.deinit();
+            const host = r1LegacyHost(&backing);
+            const two_calls = r1CallOnce(r1_empty, 0) ++ r1CallOnce(r1_empty, 0);
+            R1Host.setCode(&backing, r1_contract, two_calls[0 .. calls * two_calls.len / 2]);
+
+            var vm: Evm = undefined;
+            try vm.init(testing.allocator, host, fork, null, r1_caller, 0, null);
+            defer vm.deinit();
+            const result = vm.call(.{ .call = .{ .caller = r1_caller, .to = r1_contract, .value = 0, .input = &.{}, .gas = 1_000_000 } });
+            try testing.expect(result.success);
+            try testing.expect(host.accountExists(r1_empty));
+            gas.* = 1_000_000 - result.gas_left;
+        }
+        // The first call pays 25,000 on top of what each call costs.
+        try testing.expectEqual(@as(u64, 25_000), used[0] - (used[1] - used[0]));
+    }
+}
+
 // ---- EIP-7702 delegation helpers (Contract B, F-08 / C-12 / R1-016) ---------
 
 test "R1 7702: get_raw_code and get_delegated_target separate stored code from executable code" {

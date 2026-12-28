@@ -70,6 +70,7 @@ pub const TestHost = struct {
                 .setStorage = setStorage,
                 .getNonce = getNonceVTable,
                 .setNonce = setNonceVTable,
+                .accountExists = accountExistsVTable,
                 .accountHasStorage = accountHasStorageVTable,
                 .deleteAccount = deleteAccountVTable,
             },
@@ -208,6 +209,14 @@ pub const TestHost = struct {
     fn getNonceVTable(ptr: *anyopaque, address: Address) u64 {
         const self: *Self = @ptrCast(@alignCast(ptr));
         return self.getNonce(address);
+    }
+
+    /// Counts an account with only a zero balance entry. Before EIP-161 such an
+    /// empty account stays in the state, and calling it costs less.
+    fn accountExistsVTable(ptr: *anyopaque, address: Address) bool {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        return self.balances.contains(address) or self.nonces.contains(address) or
+            self.code.contains(address) or self.accountHasStorage(address);
     }
 
     fn accountHasStorageVTable(ptr: *anyopaque, address: Address) bool {

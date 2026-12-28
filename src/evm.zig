@@ -1157,9 +1157,15 @@ pub fn Evm(comptime config: EvmConfig) type {
         pub fn setBalanceWithSnapshot(self: *Self, addr: primitives.Address, new_balance: u256) !void {
             if (self.storage.undo_log.depth > 0) {
                 if (self.host) |h| {
-                    try self.storage.undo_log.push(self.storage.allocator, .{
-                        .balance = .{ .addr = addr, .prev = h.getBalance(addr) },
-                    });
+                    // Before EIP-161 a zero balance write creates an empty account,
+                    // so a revert has to delete it again.
+                    if (self.hardfork.isBefore(.SPURIOUS_DRAGON) and !h.accountExists(addr)) {
+                        try self.storage.undo_log.push(self.storage.allocator, .{ .balance_absent = addr });
+                    } else {
+                        try self.storage.undo_log.push(self.storage.allocator, .{
+                            .balance = .{ .addr = addr, .prev = h.getBalance(addr) },
+                        });
+                    }
                 } else if (self.balances.get(addr)) |prev| {
                     try self.storage.undo_log.push(self.storage.allocator, .{
                         .balance = .{ .addr = addr, .prev = prev },
@@ -2347,8 +2353,11 @@ pub fn Evm(comptime config: EvmConfig) type {
 
             // Unwind linear undo log in reverse order.
             const entries = &self.storage.undo_log.entries;
-            while (entries.items.len > cp.undo_len) {
-                switch (entries.pop().?) {
+            const undone = entries.items[cp.undo_len..];
+            var remaining = undone.len;
+            while (remaining > 0) {
+                remaining -= 1;
+                switch (undone[remaining]) {
                     .storage => |e| try self.writeStorageRaw(e.key, e.prev),
                     .original_added => |key| _ = self.storage.original_storage.remove(key),
                     .transient => |e| if (e.prev == 0) {
@@ -2357,13 +2366,23 @@ pub fn Evm(comptime config: EvmConfig) type {
                         try self.storage.transient.put(e.key, e.prev);
                     },
                     .balance => |e| try self.writeBalanceRaw(e.addr, e.prev),
-                    .balance_absent => |addr| _ = self.balances.remove(addr),
+                    // A host account goes last: an older entry would write it again.
+                    .balance_absent => |addr| if (self.host == null) {
+                        _ = self.balances.remove(addr);
+                    },
                     .nonce => |e| try self.writeNonceRaw(e.addr, e.prev),
                     .code => |e| try self.writeCodeRaw(e.addr, e.prev, false),
                     .created_added => |addr| _ = self.created_accounts.remove(addr),
                     .selfdestructed_added => |addr| _ = self.selfdestructed_accounts.remove(addr),
                 }
             }
+            if (self.host) |h| {
+                for (undone) |entry| switch (entry) {
+                    .balance_absent => |addr| h.deleteAccount(addr),
+                    else => {},
+                };
+            }
+            entries.shrinkRetainingCapacity(cp.undo_len);
 
             // EIP-7928: roll back BAL state mutations while preserving address accesses and
             // demoting reverted storage writes to reads.
