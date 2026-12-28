@@ -1013,6 +1013,13 @@ pub const StateGasReservoir = struct {
         return .{ .gas_left = gas_left, .reservoir = evm_gas - gas_left };
     }
 
+    /// Gas spent after intrinsic charges and before refunds, measured from the
+    /// initial split. State charges that spilled into regular gas are already
+    /// reflected in gas_left. A returned stipend cannot refund intrinsic gas.
+    pub fn spent(self: StateGasReservoir, gas_left: u64, reservoir: u64) u64 {
+        return (self.gas_left + self.reservoir) -| gas_left -| reservoir;
+    }
+
     /// Charges state gas: reservoir first, then `gas_left`.
     pub fn chargeState(self: *StateGasReservoir, amount: u64) error{OutOfGas}!void {
         const from_reservoir = @min(self.reservoir, amount);
@@ -1491,6 +1498,15 @@ test "tx gas admission and reservoir split agree at every fork boundary" {
     const prague = StateGasReservoir.init(ForkWithAmsterdam.PRAGUE, 30_000_000, intrinsic).?;
     try testing.expectEqual(@as(u64, 30_000_000 - intrinsic), prague.gas_left);
     try testing.expectEqual(@as(u64, 0), prague.reservoir);
+}
+
+test "StateGasReservoir.spent counts a spill once and returns unspent state gas on halt" {
+    const budget = StateGasReservoir.init(ForkWithAmsterdam.AMSTERDAM, 16_777_216 + 50, 21_000).?;
+    var remaining = budget;
+    try remaining.chargeState(70);
+    try testing.expectEqual(@as(u64, 70), budget.spent(remaining.gas_left, remaining.reservoir));
+    try testing.expectEqual(@as(u64, 16_777_216 - 21_000), budget.spent(0, 50));
+    try testing.expectEqual(@as(u64, 0), budget.spent(budget.gas_left + 1, 50));
 }
 
 test "StateGasReservoir.chargeState draws from the reservoir first" {
