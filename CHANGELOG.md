@@ -4,11 +4,16 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-28
+
 ### Added
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
 - **Empty accounts before Spurious Dragon**: when a nested call fails, an account that it created with a zero balance is now deleted from the host. It previously stayed as an existing empty account.
+- **EVMC host state**: storage, account access, transient storage, block hashes, child calls and selfdestructs go through the host's ABI 12 callbacks. `CREATE` and `CREATE2` children run the init code that the host supplies. The VM reports version 0.3.0.
+- **Amsterdam fixtures**: transaction gas is split into regular and state gas, state charges settle on both fixture paths, and failed delegation preparation rolls back.
+- **Workers**: a failed JSON-RPC call or Genesis error is reported to the caller instead of being lost.
 - Forked storage now retains committed writes and clears across calls. Reverted writes leave seeded values intact.
 - Wait for asynchronous execution before using synchronous methods on the same handle. The SDK rejects overlapping synchronous access.
 - **Fork-mode traces**: `trace`, `callTrace` and `flamegraphSvg` recorded every abandoned attempt of a call that restarted for missing state. They now record the final attempt only.

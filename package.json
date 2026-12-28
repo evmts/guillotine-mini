@@ -1,6 +1,6 @@
 {
   "name": "@tevm/guillotine-mini",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Minimal, formally verified Ethereum Virtual Machine (EVM) in Zig with universal zero-dependency TypeScript/WASM SDK",
   "type": "module",
   "main": "./dist/index.js",

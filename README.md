@@ -73,7 +73,7 @@ Guillotine Mini has no MCP server. It is a library that runs inside the caller's
 Guillotine Mini pins `evmts/voltaire` by immutable revision and content hash in `build.zig.zon`, so any Zig `0.17.1` project can fetch it standalone with one command:
 
 ```bash
-zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.1.tar.gz
+zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.3.0.tar.gz
 ```
 
 ```zig
