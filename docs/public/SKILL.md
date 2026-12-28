@@ -9,7 +9,7 @@ description: Run EVM bytecode in-process with @tevm/guillotine-mini, a WebAssemb
 
 Use it to answer "what does this bytecode return, and what does it cost?" Use [Tevm](https://tevm.sh) or [ZEVM](https://zevm.sh) when you need blocks, transactions, a mempool or JSON-RPC.
 
-Every code block below is a file in [`examples/skill/`](https://github.com/evmts/guillotine-mini/tree/main/examples/skill). `test/skill.test.mjs` runs each one and compares what it prints with its `// =>` comments.
+Every code block below is a file in [`examples/skill/`](https://github.com/evmts/guillotine-mini/tree/main/examples/skill). [`test/skill.test.mjs`](https://github.com/evmts/guillotine-mini/blob/main/test/skill.test.mjs) runs each one and compares what it prints with its `// =>` comments.
 
 ## Install
 
