@@ -113,8 +113,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evm.zig` | `Evm.deinit` | deinit:6 |
 | `src/evm.zig` | `Evm.dumpStateChanges` | dupe:1, free:1 |
 | `src/evm.zig` | `Evm.emitEthTransferLog` | append:1, dupe:2 |
-| `src/evm.zig` | `Evm.executeCreate` | dupe:1 |
-| `src/evm.zig` | `Evm.executeInnerCall` | dupe:1 |
+| `src/evm.zig` | `Evm.finishInitCode` | dupe:1 |
 | `src/evm.zig` | `Evm.freePendingStateChanges` | free:1 |
 | `src/evm.zig` | `Evm.init` | ArenaAllocator:4 |
 | `src/evm.zig` | `Evm.initTransactionStateInternal` | appendSlice:1, ensureTotalCapacity:1 |
@@ -136,6 +135,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evm.zig` | `Evm.setCodeWithSnapshot` | dupe:2, free:1 |
 | `src/evm.zig` | `Evm.setNonceWithSnapshot` | put:1 |
 | `src/evm.zig` | `Evm.setStoragePrestate` | ensureUnusedCapacity:1, put:1 |
+| `src/evm.zig` | `Evm.settleInnerCall` | dupe:1 |
 | `src/evm.zig` | `Evm.supplyAsyncBalance` | put:1 |
 | `src/evm.zig` | `Evm.supplyAsyncCode` | dupe:1, put:1 |
 | `src/evm.zig` | `Evm.supplyAsyncNonce` | put:1 |
@@ -231,6 +231,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/instructions/handlers_log.zig` | `HandlersWithConfig.log` | append:1, dupe:1 |
 | `src/instructions/handlers_system.zig` | `HandlersWithConfig.callCommon` | free:1 |
 | `src/instructions/handlers_system.zig` | `HandlersWithConfig.createCommon` | free:1 |
+| `src/instructions/handlers_system.zig` | `HandlersWithConfig.prepareCreate` | free:1 |
 | `src/instructions/handlers_system.zig` | `HandlersWithConfig.selfdestruct` | put:2 |
 | `src/js_callbacks.zig` | `js_opcode_callback` | ABI:1 |
 | `src/js_callbacks.zig` | `js_precompile_callback` | ABI:1 |

@@ -122,6 +122,7 @@ const bench_wasm = S.Shell.Test({
 const spec_runner_srcs = S.Filegroup({
   srcs: [
     S.file("test/specs/runner.zig"),
+    S.file("test/specs/authority_recovery.zig"),
     S.file("test/specs/test_host.zig"),
     S.file("test/specs/assembler.zig"),
     S.file("test/specs/header_validator.zig"),
