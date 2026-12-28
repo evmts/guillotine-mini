@@ -2,7 +2,7 @@
 
 ## Quick Start
 
-Set up Zig 0.15.2, Cargo and the pinned sibling Voltaire checkout using the [native build instructions](../README.md#install). Run these commands from the Guillotine Mini repository root.
+Set up Zig 0.17.1, Cargo and the pinned sibling Voltaire checkout using the [native build instructions](../README.md#install). Run these commands from the Guillotine Mini repository root.
 
 ```sh
 zig build examples                # compile the example executable

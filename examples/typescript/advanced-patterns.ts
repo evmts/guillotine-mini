@@ -16,7 +16,7 @@
  * - Factory contracts
  */
 
-import { loadWasm } from './basic-usage.ts';
+import { check, loadWasm } from './basic-usage.ts';
 
 function hexToAddress(hex: string): Uint8Array {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
@@ -189,18 +189,19 @@ async function example1_nestedCalls() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     console.log(`⛽ Gas used: ${gasUsed}\n`);
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      const result = bytesToU256(outputBuffer);
-      console.log(`📤 Final result: ${result}`);
-      console.log(`✅ Expected: 104, Got: ${result}, Match: ${result === 104n}`);
-    }
+    const result = bytesToU256(outputBuffer);
+    console.log(`📤 Final result: ${result}`);
+    check(result === 104n, `Expected 104, got ${result}`);
+    console.log('✅ Result matches the expected value, 104');
 
     console.log('');
 
@@ -307,17 +308,18 @@ async function example2_valueTransfers() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     console.log(`⛽ Gas used: ${gasUsed}\n`);
 
     // Get output (call success)
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      const callSuccess = bytesToU256(outputBuffer);
-      console.log(`📤 Call result: ${callSuccess === 1n ? 'SUCCESS' : 'FAILED'}\n`);
-    }
+    const callSuccess = bytesToU256(outputBuffer);
+    console.log(`📤 Call result: ${callSuccess === 1n ? 'SUCCESS' : 'FAILED'}\n`);
+    check(callSuccess === 1n, 'The value transfer failed');
 
     console.log('💡 Note: Balance tracking requires host integration for full support\n');
 
@@ -435,6 +437,7 @@ async function example3_transientStorage() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     const gasRefund = wasm.evm_get_gas_refund(evmHandle);
@@ -444,17 +447,17 @@ async function example3_transientStorage() {
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length >= 64) {
+    check(outputBuffer.length === 64, `Expected 64 output bytes, got ${outputBuffer.length}`);
 
-      const transientValue = bytesToU256(outputBuffer.slice(0, 32));
-      const persistentValue = bytesToU256(outputBuffer.slice(32, 64));
+    const transientValue = bytesToU256(outputBuffer.slice(0, 32));
+    const persistentValue = bytesToU256(outputBuffer.slice(32, 64));
 
-      console.log('📤 Results:');
-      console.log(`   Transient (TLOAD): ${transientValue} (expected: 999)`);
-      console.log(`   Persistent (SLOAD): ${persistentValue} (expected: 888)`);
-      console.log(`\n✅ Transient match: ${transientValue === 999n}`);
-      console.log(`✅ Persistent match: ${persistentValue === 888n}`);
-    }
+    console.log('📤 Results:');
+    console.log(`   Transient (TLOAD): ${transientValue} (expected: 999)`);
+    console.log(`   Persistent (SLOAD): ${persistentValue} (expected: 888)`);
+    check(transientValue === 999n, `Expected transient value 999, got ${transientValue}`);
+    check(persistentValue === 888n, `Expected persistent value 888, got ${persistentValue}`);
+    console.log('\n✅ Both values match');
 
     console.log('\n💡 Note: Transient storage is cleared after transaction, persistent remains\n');
 
@@ -535,7 +538,7 @@ async function example4_accessList() {
         alloc(blobBaseFee)
       );
 
-      wasm.evm_execute(evmHandle);
+      check(wasm.evm_execute(evmHandle), 'EVM execution failed');
 
       gasWithoutAccessList = wasm.evm_get_gas_used(evmHandle);
       console.log(`⛽ WITHOUT access list: ${gasWithoutAccessList} gas`);
@@ -617,7 +620,7 @@ async function example4_accessList() {
         alloc(blobBaseFee)
       );
 
-      wasm.evm_execute(evmHandle);
+      check(wasm.evm_execute(evmHandle), 'EVM execution failed');
 
       const gasUsed2 = wasm.evm_get_gas_used(evmHandle);
       console.log(`⛽ WITH access list: ${gasUsed2} gas`);
@@ -625,6 +628,8 @@ async function example4_accessList() {
 
       const savings = gasWithoutAccessList - gasUsed2;
       console.log(`💰 Execution gas saved: ${savings}\n`);
+      // Three SLOADs at 100 gas each instead of 2100.
+      check(savings === 6000n, `Expected to save 6000 gas, saved ${savings}`);
       console.log('💡 Access lists are especially beneficial for multi-slot operations\n');
 
     } finally {

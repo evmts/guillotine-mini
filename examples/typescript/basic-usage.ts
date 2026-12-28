@@ -16,6 +16,11 @@ import { WASI } from 'node:wasi';
 
 const modulePath = fileURLToPath(import.meta.url);
 
+/** Throws unless `condition` holds, so that a failing example exits with an error. */
+export function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
 type Reactor = {
   memory: WebAssembly.Memory;
   evm_alloc(size: number): number;
@@ -229,6 +234,7 @@ async function example1_simpleArithmetic() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     // Get gas metrics
     const gasRemaining = wasm.evm_get_gas_remaining(evmHandle);
@@ -331,6 +337,7 @@ async function example2_returnValue() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     const gasRemaining = wasm.evm_get_gas_remaining(evmHandle);
@@ -340,14 +347,14 @@ async function example2_returnValue() {
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      // Decode as u256
-      const result = bytesToU256(outputBuffer);
-      console.log('📤 Output (raw):', Array.from(outputBuffer).map(b => '0x' + b.toString(16).padStart(2, '0')).join(''));
-      console.log('📤 Output (decoded):', result.toString());
-      console.log('\n✅ Expected: 5, Got:', result.toString(), result === 5n ? '✅' : '❌');
-    }
+    // Decode as u256
+    const result = bytesToU256(outputBuffer);
+    console.log('📤 Output (raw):', Array.from(outputBuffer).map(b => '0x' + b.toString(16).padStart(2, '0')).join(''));
+    console.log('📤 Output (decoded):', result.toString());
+    check(result === 5n, `Expected 5, got ${result}`);
+    console.log('\n✅ Result matches the expected value, 5');
 
     console.log('');
 
@@ -433,6 +440,7 @@ async function example3_storageOperations() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     const gasRemaining = wasm.evm_get_gas_remaining(evmHandle);
@@ -446,28 +454,30 @@ async function example3_storageOperations() {
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      const result = bytesToU256(outputBuffer);
-      console.log('📤 Output (decoded):', result.toString());
-      console.log('✅ Expected: 42, Got:', result.toString(), result === 42n ? '✅' : '❌');
-    }
+    const result = bytesToU256(outputBuffer);
+    console.log('📤 Output (decoded):', result.toString());
+    check(result === 42n, `Expected 42, got ${result}`);
+    console.log('✅ Result matches the expected value, 42');
 
     // Check storage changes
     const storageChangeCount = wasm.evm_get_storage_change_count(evmHandle);
     console.log(`\n📦 Storage changes: ${storageChangeCount}`);
+    check(storageChangeCount === 1, `Expected 1 storage change, got ${storageChangeCount}`);
 
     const addressOut = alloc(20);
     const slotOut = alloc(32);
     const valueOut = alloc(32);
     for (let i = 0; i < storageChangeCount; i++) {
-
-      const ok = wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut);
-      if (ok) {
-        const slot = bytesToU256(read(slotOut, 32));
-        const value = bytesToU256(read(valueOut, 32));
-        console.log(`  - Slot ${slot}: ${value}`);
-      }
+      check(
+        wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut),
+        `Failed to read storage change ${i}`
+      );
+      const slot = bytesToU256(read(slotOut, 32));
+      const value = bytesToU256(read(valueOut, 32));
+      console.log(`  - Slot ${slot}: ${value}`);
+      check(slot === 0n && value === 42n, `Unexpected storage change: slot ${slot} = ${value}`);
     }
 
     console.log('');

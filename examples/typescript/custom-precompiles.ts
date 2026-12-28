@@ -14,7 +14,7 @@
  * - Testing and development environments
  */
 
-import { loadWasm } from './basic-usage.ts';
+import { check, loadWasm } from './basic-usage.ts';
 
 // Helper functions
 function hexToAddress(hex: string): Uint8Array {
@@ -249,25 +249,27 @@ async function example1_stringReverser() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('\n✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     console.log(`⛽ Gas used: ${gasUsed}\n`);
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      // Decode as string (remove padding)
-      let text = '';
-      for (let i = 0; i < outputBuffer.length; i++) {
-        if (outputBuffer[i] === 0) break; // Stop at null terminator/padding
-        text += String.fromCharCode(outputBuffer[i]);
-      }
-
-      console.log('📤 Output (raw):', bytesToHex(outputBuffer));
-      console.log(`📤 Output (string): "${text}"`);
-      console.log(`✅ Match: ${text === inputText.split('').reverse().join('')}`);
+    // Decode as string (remove padding)
+    let text = '';
+    for (let i = 0; i < outputBuffer.length; i++) {
+      if (outputBuffer[i] === 0) break; // Stop at null terminator/padding
+      text += String.fromCharCode(outputBuffer[i]);
     }
+
+    console.log('📤 Output (raw):', bytesToHex(outputBuffer));
+    console.log(`📤 Output (string): "${text}"`);
+    const expected = inputText.split('').reverse().join('');
+    check(text === expected, `Expected "${expected}", got "${text}"`);
+    console.log('✅ Output is the reversed input');
 
     console.log('');
 
@@ -365,7 +367,7 @@ async function example2_fibonacci() {
       0x60, 0x00,       // PUSH1 0 (argsOffset)
       0x60, 0x00,       // PUSH1 0 (value)
       0x61, 0x20, 0x00, // PUSH2 0x2000 (precompile address)
-      0x62, 0x0f, 0xff, 0xff, // PUSH3 65535 (gas)
+      0x62, 0x0f, 0xff, 0xff, // PUSH3 1048575 (gas)
       0xf1,             // CALL
 
       // Return result
@@ -420,21 +422,19 @@ async function example2_fibonacci() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('\n✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     console.log(`⛽ Gas used: ${gasUsed}\n`);
 
     // Get output
     const outputBuffer = readOutput(evmHandle);
-    if (outputBuffer.length > 0) {
+    check(outputBuffer.length === 32, `Expected 32 output bytes, got ${outputBuffer.length}`);
 
-      const result = bytesToU256(outputBuffer);
-      console.log(`📤 fibonacci(${n}) = ${result}`);
-
-      // Verify (fibonacci(10) = 55)
-      const expected = 55n;
-      console.log(`✅ Expected: ${expected}, Got: ${result}, Match: ${result === expected}`);
-    }
+    const result = bytesToU256(outputBuffer);
+    console.log(`📤 fibonacci(${n}) = ${result}`);
+    check(result === 55n, `Expected 55, got ${result}`);
+    console.log('✅ Result matches the expected value, 55');
 
     console.log('');
 

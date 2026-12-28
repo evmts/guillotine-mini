@@ -15,7 +15,7 @@
  * - Security auditing
  */
 
-import { loadWasm } from './basic-usage.ts';
+import { check, loadWasm } from './basic-usage.ts';
 
 function hexToAddress(hex: string): Uint8Array {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
@@ -135,6 +135,7 @@ async function example1_storageChanges() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     const gasRemaining = wasm.evm_get_gas_remaining(evmHandle);
@@ -147,19 +148,26 @@ async function example1_storageChanges() {
     // Inspect storage changes
     const storageChangeCount = wasm.evm_get_storage_change_count(evmHandle);
     console.log(`📦 Storage Changes (${storageChangeCount} slots modified):\n`);
+    check(storageChangeCount === 3, `Expected 3 storage changes, got ${storageChangeCount}`);
 
     const addressOut = alloc(20);
     const slotOut = alloc(32);
     const valueOut = alloc(32);
+    const changes = new Map<bigint, bigint>();
     for (let i = 0; i < storageChangeCount; i++) {
-
-      const ok = wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut);
-      if (ok) {
-        const slot = bytesToU256(read(slotOut, 32));
-        const value = bytesToU256(read(valueOut, 32));
-        console.log(`  Slot ${slot}: ${value}`);
-      }
+      check(
+        wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut),
+        `Failed to read storage change ${i}`
+      );
+      const slot = bytesToU256(read(slotOut, 32));
+      const value = bytesToU256(read(valueOut, 32));
+      console.log(`  Slot ${slot}: ${value}`);
+      changes.set(slot, value);
     }
+    check(
+      changes.get(0n) === 100n && changes.get(1n) === 200n && changes.get(5n) === 300n,
+      'Storage changes do not match the bytecode'
+    );
 
     console.log('');
 
@@ -261,6 +269,7 @@ async function example2_eventLogs() {
     const success = wasm.evm_execute(evmHandle);
 
     console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     console.log(`⛽ Gas used: ${gasUsed}\n`);
@@ -268,6 +277,7 @@ async function example2_eventLogs() {
     // Inspect logs
     const logCount = wasm.evm_get_log_count(evmHandle);
     console.log(`📝 Event Logs (${logCount} emitted):\n`);
+    check(logCount === 2, `Expected 2 logs, got ${logCount}`);
 
     const addressOut = alloc(20);
     const topicsCountOut = alloc(4);
@@ -288,30 +298,29 @@ async function example2_eventLogs() {
         dataCapacity
       );
 
-      if (ok) {
-        const metadata = new DataView(wasm.memory.buffer);
-        const topicsCount = metadata.getUint32(topicsCountOut, true);
-        console.log(`  Log ${i}:`);
-        console.log(`    Address: ${addressToHex(read(addressOut, 20))}`);
-        console.log(`    Topics (${topicsCount}):`);
+      check(ok, `Failed to read log ${i}`);
+      const metadata = new DataView(wasm.memory.buffer);
+      const topicsCount = metadata.getUint32(topicsCountOut, true);
+      console.log(`  Log ${i}:`);
+      console.log(`    Address: ${addressToHex(read(addressOut, 20))}`);
+      console.log(`    Topics (${topicsCount}):`);
 
-        for (let j = 0; j < topicsCount; j++) {
-          const topicBytes = read(topicsOut + j * 32, 32);
-          const topic = bytesToU256(topicBytes);
-          console.log(`      [${j}] ${topic.toString(16).padStart(64, '0')}`);
-        }
-
-        const dataLen = metadata.getUint32(dataLenOut, true);
-        const data = read(dataOut, Math.min(dataLen, dataCapacity));
-        console.log(`    Data (${dataLen} bytes): ${bytesToHex(data)}`);
-
-        // Try to decode as ASCII
-        const ascii = Array.from(data)
-          .map(b => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
-          .join('');
-        console.log(`    Data (ASCII): "${ascii}"`);
-        console.log('');
+      for (let j = 0; j < topicsCount; j++) {
+        const topicBytes = read(topicsOut + j * 32, 32);
+        const topic = bytesToU256(topicBytes);
+        console.log(`      [${j}] ${topic.toString(16).padStart(64, '0')}`);
       }
+
+      const dataLen = metadata.getUint32(dataLenOut, true);
+      const data = read(dataOut, Math.min(dataLen, dataCapacity));
+      console.log(`    Data (${dataLen} bytes): ${bytesToHex(data)}`);
+
+      // Try to decode as ASCII
+      const ascii = Array.from(data)
+        .map(b => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
+        .join('');
+      console.log(`    Data (ASCII): "${ascii}"`);
+      console.log('');
     }
 
   } finally {
@@ -398,7 +407,8 @@ async function example3_gasRefundAnalysis() {
     // Execute
     const success = wasm.evm_execute(evmHandle);
 
-    console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED\n');
+    console.log('✅ Execution:', success ? 'SUCCESS' : 'FAILED');
+    check(success, 'EVM execution failed');
 
     const gasUsed = wasm.evm_get_gas_used(evmHandle);
     const gasRemaining = wasm.evm_get_gas_remaining(evmHandle);
@@ -408,26 +418,31 @@ async function example3_gasRefundAnalysis() {
     console.log(`   Initial gas: ${gas}`);
     console.log(`   Gas used: ${gasUsed}`);
     console.log(`   Gas remaining: ${gasRemaining}`);
-    console.log(`   Gas refund: ${gasRefund}`);
+    console.log(`   Refund counter: ${gasRefund}`);
+    // The WASM API reports gas used before the refund is applied.
+    const refundCap = gasUsed / 5n;
+    const appliedRefund = gasRefund < refundCap ? gasRefund : refundCap;
     console.log(`\n💡 Note: Refund is capped at 1/5 of gas used (EIP-3529, London+)`);
-    console.log(`   Max refundable: ${Number(gasUsed) / 5}`);
-    console.log(`   Actual refund: ${gasRefund}\n`);
+    console.log(`   Max refundable: ${refundCap}`);
+    console.log(`   Refund applied by a transaction: ${appliedRefund}\n`);
 
     // Check storage changes
     const storageChangeCount = wasm.evm_get_storage_change_count(evmHandle);
     console.log(`📦 Storage Changes:`);
+    check(storageChangeCount === 1, `Expected 1 storage change, got ${storageChangeCount}`);
 
     const addressOut = alloc(20);
     const slotOut = alloc(32);
     const valueOut = alloc(32);
     for (let i = 0; i < storageChangeCount; i++) {
-
-      const ok = wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut);
-      if (ok) {
-        const slot = bytesToU256(read(slotOut, 32));
-        const value = bytesToU256(read(valueOut, 32));
-        console.log(`   Slot ${slot}: 100 -> ${value} (cleared)`);
-      }
+      check(
+        wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut),
+        `Failed to read storage change ${i}`
+      );
+      const slot = bytesToU256(read(slotOut, 32));
+      const value = bytesToU256(read(valueOut, 32));
+      check(slot === 0n && value === 0n, `Expected slot 0 to be cleared, got slot ${slot} = ${value}`);
+      console.log(`   Slot ${slot}: 100 -> ${value} (cleared)`);
     }
 
     console.log('');

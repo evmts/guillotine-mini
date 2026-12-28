@@ -43,9 +43,11 @@ bun examples/typescript/tracing.ts
 bun examples/typescript/custom-precompiles.ts
 bun examples/typescript/advanced-patterns.ts
 
-# Or with Node.js (requires ts-node)
-npx ts-node examples/typescript/basic-usage.ts
+# Or with Node.js 24 or newer
+node examples/typescript/basic-usage.ts
 ```
+
+An example exits with a nonzero status when execution fails or a result it reads is wrong.
 
 ---
 
@@ -72,36 +74,38 @@ Learn the fundamentals of EVM execution:
 
 ### Key API Functions
 
+The WASM functions take pointers into WASM memory, not typed arrays. `loadWasm()` in `basic-usage.ts` returns two helpers: `alloc()` copies bytes into WASM memory (or reserves a number of bytes) and returns the pointer, and `read()` copies bytes back out.
+
 ```typescript
 // Create EVM instance
-const evmHandle = wasm.evm_create(hardforkBytes, hardforkBytes.length, logLevel);
+const evmHandle = wasm.evm_create(alloc(hardforkBytes), hardforkBytes.length, logLevel);
 
 // Set bytecode
-wasm.evm_set_bytecode(evmHandle, bytecode, bytecode.length);
+wasm.evm_set_bytecode(evmHandle, alloc(bytecode), bytecode.length);
 
 // Set execution context
 wasm.evm_set_execution_context(
   evmHandle,
   gas,
-  caller,
-  address,
-  value,
-  calldata,
+  alloc(caller),
+  alloc(address),
+  alloc(value),
+  alloc(calldata),
   calldata.length
 );
 
 // Set blockchain context
 wasm.evm_set_blockchain_context(
   evmHandle,
-  chainId,
+  alloc(chainId),
   blockNumber,
   blockTimestamp,
-  blockDifficulty,
-  blockPrevrandao,
-  blockCoinbase,
+  alloc(blockDifficulty),
+  alloc(blockPrevrandao),
+  alloc(blockCoinbase),
   blockGasLimit,
-  blockBaseFee,
-  blobBaseFee
+  alloc(blockBaseFee),
+  alloc(blobBaseFee)
 );
 
 // Execute
@@ -110,7 +114,9 @@ const success = wasm.evm_execute(evmHandle);
 // Get results
 const gasUsed = wasm.evm_get_gas_used(evmHandle);
 const outputLen = wasm.evm_get_output_len(evmHandle);
-wasm.evm_get_output(evmHandle, outputBuffer, outputLen);
+const outputPtr = alloc(outputLen);
+wasm.evm_get_output(evmHandle, outputPtr, outputLen);
+const output = read(outputPtr, outputLen);
 
 // Clean up
 wasm.evm_destroy(evmHandle);
@@ -159,29 +165,38 @@ Integrate the EVM with external state backends:
 // 1. Enable storage injector
 wasm.evm_enable_storage_injector(evmHandle);
 
-// 2. Start execution (returns first request)
-let continueExecution = wasm.evm_call_ffi(evmHandle, requestPtr);
+// 2. Start execution (writes the first request to requestPtr)
+let ok = wasm.evm_call_ffi(evmHandle, requestPtr);
 
-// 3. Async loop
-while (continueExecution) {
-  const requestType = memory[requestPtr];
+// 3. Answer requests until the EVM reports a result
+while (true) {
+  // WASM memory can grow between calls, so create a new view each time.
+  const request = new Uint8Array(wasm.memory.buffer, requestPtr, REQUEST_SIZE);
+  const requestType = request[0];
+  if (!ok || requestType === RequestType.ERROR) throw new Error('Async execution failed');
+  if (requestType === RequestType.RESULT) break;
 
   if (requestType === RequestType.NEED_STORAGE) {
-    // Query backend
-    const value = await backend.getStorage(address, slot);
+    const address = request.slice(1, 21);
+    const slot = request.slice(21, 53);
+    const value = await backend.getStorage(address, bytesToU256(slot));
 
-    // Build response
     const response = new Uint8Array(84); // address(20) + slot(32) + value(32)
-    // ... pack data
-
-    // Continue execution
-    continueExecution = wasm.evm_continue_ffi(evmHandle, 1, response, 84, requestPtr);
-  }
-  else if (requestType === RequestType.RESULT) {
-    break; // Done
+    response.set(address, 0);
+    response.set(slot, 20);
+    response.set(u256ToBytes(value), 52);
+    ok = wasm.evm_continue_ffi(evmHandle, requestType, alloc(response), response.length, requestPtr);
+  } else if (requestType === RequestType.READY_TO_COMMIT) {
+    // Save the state changes, then acknowledge the commit.
+    ok = wasm.evm_continue_ffi(evmHandle, requestType, requestPtr, 0, requestPtr);
+  } else {
+    // An unanswered request would repeat forever.
+    throw new Error(`Unsupported async request type: ${requestType}`);
   }
 }
 ```
+
+`async-execution.ts` has the complete loop, including balance requests and reading the state changes.
 
 ### Request Types
 
@@ -229,35 +244,34 @@ Debug and analyze EVM execution:
 
 ```typescript
 // Storage changes
+const addressOut = alloc(20);
+const slotOut = alloc(32);
+const valueOut = alloc(32);
 const count = wasm.evm_get_storage_change_count(evmHandle);
 for (let i = 0; i < count; i++) {
-  const addressOut = new Uint8Array(20);
-  const slotOut = new Uint8Array(32);
-  const valueOut = new Uint8Array(32);
-
   wasm.evm_get_storage_change(evmHandle, i, addressOut, slotOut, valueOut);
 
-  const slot = bytesToU256(slotOut);
-  const value = bytesToU256(valueOut);
+  const slot = bytesToU256(read(slotOut, 32));
+  const value = bytesToU256(read(valueOut, 32));
   console.log(`Slot ${slot}: ${value}`);
 }
 
 // Event logs
+const topicsCountOut = alloc(4); // u32
+const topicsOut = alloc(4 * 32);
+const dataLenOut = alloc(4); // u32
+const dataCapacity = 1024;
+const dataOut = alloc(dataCapacity);
 const logCount = wasm.evm_get_log_count(evmHandle);
 for (let i = 0; i < logCount; i++) {
-  const addressOut = new Uint8Array(20);
-  const topicsCountOut = new Uint32Array(1);
-  const topicsOut = new Uint8Array(4 * 32);
-  const dataLenOut = new Uint32Array(1);
-  const dataOut = new Uint8Array(1024);
-
   wasm.evm_get_log(
     evmHandle, i,
     addressOut, topicsCountOut, topicsOut,
-    dataLenOut, dataOut, dataOut.length
+    dataLenOut, dataOut, dataCapacity
   );
 
-  console.log(`Log ${i}: ${topicsCountOut[0]} topics`);
+  const topicsCount = new DataView(wasm.memory.buffer).getUint32(topicsCountOut, true);
+  console.log(`Log ${i}: ${topicsCount} topics`);
 }
 
 // Gas refunds
