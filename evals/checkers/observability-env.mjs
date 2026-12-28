@@ -6,4 +6,7 @@ const lint = spawnSync(process.execPath, ["scripts/observability-lint.mjs", "--s
 assert.equal(lint.status, 0, `observability-lint failed: ${lint.stdout}\n${lint.stderr}`);
 const doc = spawnSync("bash", ["scripts/agent-env.sh", "--doctor"], { encoding: "utf8" });
 assert.equal(doc.status, 0, `agent-env --doctor failed: ${doc.stderr}`);
-assert.equal(doc.stdout.includes("0.15.2"), true, "agent-env must resolve Zig 0.15.2");
+const doctor = JSON.parse(doc.stdout);
+assert.equal(doctor.pinned_zig, "0.17.1", "agent-env must track the repository Zig pin");
+assert.equal(doctor.zig_version, doctor.pinned_zig, "agent-env must resolve the pinned Zig executable");
+assert.equal(doctor.zig_match, true);
