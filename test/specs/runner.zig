@@ -532,6 +532,17 @@ fn chargeDelegateAccess(hf: Hardfork, host: *TestHost, sender: Address, recipien
 /// secp256k1 group order.
 const SECP256K1N: u256 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
+/// Defined in authority_recovery.zig, which build.zig optimizes in Debug builds.
+extern fn guillotine_spec_recover_authority(
+    chain_id: u64,
+    address: *const [20]u8,
+    nonce: u64,
+    y_parity: u8,
+    r: *const [32]u8,
+    s: *const [32]u8,
+    authority: *[20]u8,
+) callconv(.c) bool;
+
 /// Recovers an EIP-7702 authority from the tuple's signature. Returns null on
 /// any invalid signature (y_parity > 1, r or s out of range, high s, or no
 /// recovery), which makes EELS skip the tuple.
@@ -543,17 +554,13 @@ fn recoverAuthority(chain_id: u256, address: Address, nonce: u256, y_parity: u25
     // valid tuple here (chain id and nonce are range-checked by the caller).
     const chain_id_u64 = std.math.cast(u64, chain_id) orelse return null;
     const nonce_u64 = std.math.cast(u64, nonce) orelse return null;
-    var auth = primitives.Authorization.Authorization{
-        .chain_id = chain_id_u64,
-        .address = address,
-        .nonce = nonce_u64,
-        .v = @intCast(y_parity),
-        .r = undefined,
-        .s = undefined,
-    };
-    std.mem.writeInt(u256, &auth.r, r, .big);
-    std.mem.writeInt(u256, &auth.s, s, .big);
-    return auth.authority() catch null;
+    var r_bytes: [32]u8 = undefined;
+    var s_bytes: [32]u8 = undefined;
+    std.mem.writeInt(u256, &r_bytes, r, .big);
+    std.mem.writeInt(u256, &s_bytes, s, .big);
+    var authority: Address = undefined;
+    if (!guillotine_spec_recover_authority(chain_id_u64, &address.bytes, nonce_u64, @intCast(y_parity), &r_bytes, &s_bytes, &authority.bytes)) return null;
+    return authority;
 }
 
 // Run a single test case from JSON

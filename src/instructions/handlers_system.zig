@@ -7,6 +7,7 @@ const GasConstants = primitives.GasConstants;
 const Address = primitives.Address.Address;
 const precompiles = @import("precompiles");
 const hardfork_hooks = @import("../hardfork_hooks.zig");
+const call_phase = @import("../evm_config.zig").call_phase;
 
 /// Handlers struct - provides system operation handlers for a Frame type
 /// The FrameType must have methods: getEvm, consumeGas, popStack, pushStack,
@@ -20,6 +21,8 @@ pub fn Handlers(FrameType: type) type {
 /// `consumeGas` call so callers can meter gas themselves.
 pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type {
     const CallParams = FrameType.EvmType.CallParams;
+    const CallResult = FrameType.EvmType.CallResult;
+    const CreateResult = FrameType.EvmType.CreateResult;
 
     return struct {
         inline fn charge(frame: *FrameType, amount: u64) FrameType.EvmError!void {
@@ -72,8 +75,30 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             return false;
         }
 
-        /// Shared CREATE / CREATE2 implementation.
+        /// Shared CREATE / CREATE2 implementation. Split like `callCommon`, so a nested
+        /// creation keeps only this small function on the native stack.
         noinline fn createCommon(frame: *FrameType, is_create2: bool) FrameType.EvmError!void {
+            const evm = frame.getEvm();
+            const frame_allocator = frame.allocator;
+            var pending: PendingCreate = undefined;
+            try prepareCreate(frame, is_create2, &pending);
+            defer if (pending.init_code_buf) |buf| frame_allocator.free(buf);
+            const result = try evm.inner_create(pending.value, pending.init_code, pending.gas, pending.salt);
+            // Nested execution may move frames; re-fetch the active frame.
+            return finishCreate(evm.getCurrentFrame() orelse frame, &pending, &result);
+        }
+
+        const PendingCreate = struct {
+            value: u256,
+            salt: ?u256,
+            init_code: []const u8,
+            /// Owned copy of the init code when parent memory cannot back it.
+            init_code_buf: ?[]u8,
+            gas: u64,
+            state_gas: u64,
+        };
+
+        fn prepareCreate(frame: *FrameType, is_create2: bool, pending: *PendingCreate) callconv(call_phase) FrameType.EvmError!void {
             const evm = frame.getEvm();
 
             // EIP-1014: CREATE2 opcode was introduced in Constantinople hardfork
@@ -107,14 +132,13 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             // Read init code from memory (zero-copy when backed by parent memory).
             var init_code: []const u8 = &.{};
             var init_code_buf: ?[]u8 = null;
-            const frame_allocator = frame.allocator;
-            defer if (init_code_buf) |buf| frame_allocator.free(buf);
+            errdefer if (init_code_buf) |buf| frame.allocator.free(buf);
             if (range) |r| {
                 try frame.expandMemory(r.end);
                 if (r.end <= frame.memory.items.len) {
                     init_code = frame.memory.items[r.offset..@intCast(r.end)];
                 } else {
-                    const code = try frame.readMemoryAlloc(frame_allocator, r);
+                    const code = try frame.readMemoryAlloc(frame.allocator, r);
                     init_code_buf = code;
                     init_code = code;
                 }
@@ -152,15 +176,23 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             else
                 remaining_gas;
 
-            const result = try evm.inner_create(value, init_code, max_gas, if (is_create2) salt else null);
-            // Nested execution may move frames; re-fetch the active frame.
-            const active_frame = evm.getCurrentFrame() orelse frame;
-            if (config.charge_gas and create_state_gas > 0 and !result.success) {
-                active_frame.refundStateGas(create_state_gas);
+            pending.* = .{
+                .value = value,
+                .salt = if (is_create2) salt else null,
+                .init_code = init_code,
+                .init_code_buf = init_code_buf,
+                .gas = max_gas,
+                .state_gas = create_state_gas,
+            };
+        }
+
+        fn finishCreate(active_frame: *FrameType, pending: *const PendingCreate, result: *const CreateResult) callconv(call_phase) FrameType.EvmError!void {
+            if (config.charge_gas and pending.state_gas > 0 and !result.success) {
+                active_frame.refundStateGas(pending.state_gas);
             }
 
             // Update gas
-            const gas_used = max_gas -| result.gas_left;
+            const gas_used = pending.gas -| result.gas_left;
             if (active_frame.step_metering) active_frame.step_child_gas_spent = gas_used;
             // Safely cast gas_used - if it exceeds i64::MAX, clamp gas_remaining to 0
             const gas_used_i64 = std.math.cast(i64, gas_used) orelse {
@@ -184,7 +216,30 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
         ///
         /// Mirrors execution-specs `system.py`: compute memory expansion and extra gas,
         /// derive the forwarded gas, charge everything at once, then expand memory.
+        ///
+        /// Runs the child from a small native stack frame. `prepareCall` and `finishCall`
+        /// return before and after it, so their locals are not multiplied by the call depth.
         noinline fn callCommon(frame: *FrameType, kind: CallKind) FrameType.EvmError!void {
+            const evm = frame.getEvm();
+            const frame_allocator = frame.allocator;
+            var pending: PendingCall = undefined;
+            try prepareCall(frame, kind, &pending);
+            defer if (pending.input_buf) |buf| frame_allocator.free(buf);
+            const result = evm.inner_call(pending.params);
+            return finishCall(evm, &pending, &result);
+        }
+
+        const PendingCall = struct {
+            params: CallParams,
+            /// Owned copy of the input when parent memory cannot back it.
+            input_buf: ?[]u8,
+            out_offset: u32,
+            out_len: u32,
+            available_gas: u64,
+            new_account_state_gas: u64,
+        };
+
+        fn prepareCall(frame: *FrameType, kind: CallKind, pending: *PendingCall) callconv(call_phase) FrameType.EvmError!void {
             const evm = frame.getEvm();
 
             // EIP-7: DELEGATECALL was introduced in Homestead hardfork
@@ -298,19 +353,25 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             // Read input data from memory (zero-copy when backed by parent memory).
             var input_data: []const u8 = &.{};
             var input_data_buf: ?[]u8 = null;
-            const frame_allocator = frame.allocator;
-            defer if (input_data_buf) |buf| frame_allocator.free(buf);
             if (in_range) |r| {
                 if (r.end <= frame.memory.items.len and evm.precompile_overrides.len == 0) {
                     input_data = frame.memory.items[r.offset..@intCast(r.end)];
                 } else {
-                    const data = try frame.readMemoryAlloc(frame_allocator, r);
+                    const data = try frame.readMemoryAlloc(frame.allocator, r);
                     input_data_buf = data;
                     input_data = data;
                 }
             }
 
-            const params = switch (kind) {
+            pending.* = .{
+                .params = undefined,
+                .input_buf = input_data_buf,
+                .out_offset = if (out_range) |r| r.offset else 0,
+                .out_len = if (out_range) |r| r.len else 0,
+                .available_gas = available_gas,
+                .new_account_state_gas = new_account_state_gas,
+            };
+            pending.params = switch (kind) {
                 .call => CallParams{ .call = .{
                     .caller = frame.address,
                     .to = call_address,
@@ -340,18 +401,20 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                     .gas = available_gas,
                 } },
             };
-            const result = evm.inner_call(params);
+        }
+
+        fn finishCall(evm: *FrameType.EvmType, pending: *const PendingCall, result: *const CallResult) callconv(call_phase) FrameType.EvmError!void {
             // Nested execution may move frames; re-fetch the active frame.
             const active_frame = evm.getCurrentFrame() orelse return error.MemoryError;
-            if (config.charge_gas and new_account_state_gas > 0 and !result.success) {
-                active_frame.refundStateGas(new_account_state_gas);
+            if (config.charge_gas and pending.new_account_state_gas > 0 and !result.success) {
+                active_frame.refundStateGas(pending.new_account_state_gas);
             }
 
             // Write output to memory (expansion was charged upfront). Only the bytes the
             // child returned are written; the rest of the output region is untouched.
-            if (out_range) |r| {
-                const copy_len = @min(@as(usize, r.len), result.output.len);
-                try active_frame.writeMemorySlice(r.offset, result.output[0..copy_len]);
+            if (pending.out_len > 0) {
+                const copy_len = @min(@as(usize, pending.out_len), result.output.len);
+                try active_frame.writeMemorySlice(pending.out_offset, result.output[0..copy_len]);
             }
 
             active_frame.return_data = result.output;
@@ -359,8 +422,8 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
 
             // Refund unused gas (including any unused stipend).
             // Per Python: evm.gas_left += child_evm.gas_left
-            const gas_to_refund = @min(result.gas_left, available_gas);
-            if (active_frame.step_metering) active_frame.step_child_gas_spent = available_gas - gas_to_refund;
+            const gas_to_refund = @min(result.gas_left, pending.available_gas);
+            if (active_frame.step_metering) active_frame.step_child_gas_spent = pending.available_gas - gas_to_refund;
             const gas_to_refund_i64 = std.math.cast(i64, gas_to_refund) orelse std.math.maxInt(i64);
             active_frame.gas_remaining = active_frame.gas_remaining +| gas_to_refund_i64;
 

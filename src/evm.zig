@@ -17,6 +17,7 @@ const precompiles = @import("precompiles");
 const crypto = @import("crypto");
 const evm_config = @import("evm_config.zig");
 const EvmConfig = evm_config.EvmConfig;
+const call_phase = evm_config.call_phase;
 const storage_injector = @import("storage_injector.zig");
 const StorageInjector = storage_injector.StorageInjector;
 const storage_mod = @import("storage.zig");
@@ -2497,7 +2498,40 @@ pub fn Evm(comptime config: EvmConfig) type {
             return result;
         }
 
+        /// Runs the child from a small native stack frame. `beginInnerCall` and
+        /// `finishInnerCall` return before and after it, so their locals are not multiplied
+        /// by the call depth.
         fn executeInnerCall(self: *Self, params: CallParams, resolved: ResolvedCode, value: u256, is_static: bool, observed: ?ObservedFrame) CallResult {
+            var pending: PendingInnerCall = undefined;
+            var result: CallResult = undefined;
+            if (self.beginInnerCall(&pending, &result, &params, &resolved, value, is_static, observed)) {
+                const failure: ?anyerror = if (self.frames.items[pending.frame_index].execute()) |_| null else |err| err;
+                self.finishInnerCall(&pending, &result, failure);
+            }
+            return result;
+        }
+
+        const PendingInnerCall = struct {
+            cp: Checkpoint,
+            address: Address,
+            call_type: inspector_mod.CallType,
+            parent_frame_idx: ?usize,
+            initial_reservoir: u64,
+            frame_index: usize,
+        };
+
+        /// Pushes the child frame and opens its checkpoint. Returns false, with `result` set
+        /// and nothing left open, when the call finishes without running bytecode.
+        fn beginInnerCall(self: *Self, pending: *PendingInnerCall, result: *CallResult, params: *const CallParams, resolved: *const ResolvedCode, value: u256, is_static: bool, observed: ?ObservedFrame) callconv(call_phase) bool {
+            pending.frame_index = std.math.maxInt(usize);
+            if (self.startInnerCall(pending, params.*, resolved.*, value, is_static, observed)) |finished| {
+                result.* = finished;
+                return false;
+            }
+            return true;
+        }
+
+        fn startInnerCall(self: *Self, pending: *PendingInnerCall, params: CallParams, resolved: ResolvedCode, value: u256, is_static: bool, observed: ?ObservedFrame) callconv(call_phase) ?CallResult {
             const tx_alloc = self.tx_arena.allocator();
 
             const address = params.get_to().?;
@@ -2538,23 +2572,24 @@ pub fn Evm(comptime config: EvmConfig) type {
                 return external.call(self, params, execution_caller, execution_address, value, is_static, resolved);
             }
 
-            var cp: Checkpoint = undefined;
-            self.takeCheckpoint(&cp) catch return failedResult(gas);
-            defer self.releaseCheckpoint(&cp);
+            const cp = &pending.cp;
+            self.takeCheckpoint(cp) catch return failedResult(gas);
+            var running = false;
+            defer if (!running) self.releaseCheckpoint(cp);
 
             if (value > 0 and call_type == .call) {
-                self.transferValue(frame_caller, address, value) catch return self.failAndRevert(&cp);
+                self.transferValue(frame_caller, address, value) catch return self.failAndRevert(cp);
             }
 
             const code = resolved.code;
-            if (self.async_restart_pending) return self.failAndRevert(&cp);
+            if (self.async_restart_pending) return self.failAndRevert(cp);
             if (code.len == 0) {
                 var gas_left = gas;
                 var output: []const u8 = &[_]u8{};
                 switch (if (resolved.is_delegated) PrecompileOutcome.none else self.runPrecompile(tx_alloc, address, input, gas, Self.isPrecompileAddress(address, self.hardfork))) {
                     // A failed precompile consumes its gas and undoes the value transfer.
                     .failure => |err| {
-                        self.revertBestEffort(&cp);
+                        self.revertBestEffort(cp);
                         // EELS touches the target before running it and keeps the touch of
                         // RIPEMD-160 when the call fails (see `revertToCheckpoint`).
                         if (call_type == .call and address.equals(RIPEMD160_ADDRESS)) {
@@ -2570,13 +2605,13 @@ pub fn Evm(comptime config: EvmConfig) type {
                     .none => {},
                 }
                 if (call_type == .call) {
-                    self.touchCallTarget(address) catch return self.failAndRevert(&cp);
+                    self.touchCallTarget(address) catch return self.failAndRevert(cp);
                 }
                 return CallResult{ .success = true, .gas_left = gas_left, .output = output };
             }
 
             // Resolving the callee already hit missing async data: do not run it on a guess.
-            if (self.async_restart_pending) return self.failAndRevert(&cp);
+            if (self.async_restart_pending) return self.failAndRevert(cp);
             // Gas above i64::MAX cannot be spent; cap instead of trapping on the cast.
             const frame_gas = std.math.cast(i64, gas) orelse std.math.maxInt(i64);
             const initial_reservoir = if (parent_frame_idx) |idx|
@@ -2591,18 +2626,37 @@ pub fn Evm(comptime config: EvmConfig) type {
                 value,
                 input,
                 is_static,
-            ) catch return self.failAndRevert(&cp);
+            ) catch return self.failAndRevert(cp);
             child_frame.state_gas_reservoir = initial_reservoir;
             // `canPushFrame` reserved the slot: this never reallocates `frames`.
             self.frames.appendAssumeCapacity(child_frame);
             self.attachFrame(observed, resolved.address);
-            const frame_index = self.frames.items.len - 1;
+            pending.address = address;
+            pending.call_type = call_type;
+            pending.parent_frame_idx = parent_frame_idx;
+            pending.initial_reservoir = initial_reservoir;
+            pending.frame_index = self.frames.items.len - 1;
+            running = true;
+            return null;
+        }
+
+        /// Closes the child frame and checkpoint opened by `beginInnerCall`.
+        fn finishInnerCall(self: *Self, pending: *PendingInnerCall, result: *CallResult, failure: ?anyerror) callconv(call_phase) void {
+            result.* = self.settleInnerCall(pending, failure);
+        }
+
+        fn settleInnerCall(self: *Self, pending: *PendingInnerCall, failure: ?anyerror) callconv(call_phase) CallResult {
+            const cp = &pending.cp;
+            const parent_frame_idx = pending.parent_frame_idx;
+            const initial_reservoir = pending.initial_reservoir;
+            const frame_index = pending.frame_index;
+            defer self.releaseCheckpoint(cp);
             defer {
                 self.releaseChildFrame(&self.frames.items[frame_index]);
                 self.frames.shrinkRetainingCapacity(frame_index);
             }
 
-            self.frames.items[frame_index].execute() catch |err| {
+            if (failure) |err| {
                 // Missing async data is not a failure of the callee. This function cannot
                 // return an error, so the request is recorded, every ancestor frame is stopped
                 // and the executor replays the transaction once the host has answered. In a
@@ -2610,13 +2664,13 @@ pub fn Evm(comptime config: EvmConfig) type {
                 if (err == error.NeedAsyncData) self.requestAsyncRestart(self.storage.async_data_request);
                 // Exceptional halt: all forwarded gas is consumed; restore parent reservoir.
                 self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                self.revertBestEffort(&cp);
+                self.revertBestEffort(cp);
                 return self.failed(0, err);
-            };
+            }
             if (self.async_restart_pending) {
                 // The callee (or a descendant) was stopped for missing data; its result is void.
                 self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                return self.failAndRevert(&cp);
+                return self.failAndRevert(cp);
             }
 
             const frame = &self.frames.items[frame_index];
@@ -2626,9 +2680,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             const child_spilled = frame.state_gas_spilled;
             const child_used = frame.state_gas_used;
             const output: []const u8 = if (frame.output.len > 0)
-                (tx_alloc.dupe(u8, frame.output) catch {
+                (self.tx_arena.allocator().dupe(u8, frame.output) catch {
                     self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                    return self.failAndRevert(&cp);
+                    return self.failAndRevert(cp);
                 })
             else
                 &[_]u8{};
@@ -2636,14 +2690,14 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (reverted) {
                 const gas_left = raw_gas_left +| child_spilled;
                 self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                self.revertToCheckpoint(&cp) catch return failedResult(0);
+                self.revertToCheckpoint(cp) catch return failedResult(0);
                 return CallResult{ .success = false, .gas_left = gas_left, .output = output };
             }
 
-            if (call_type == .call) {
-                self.touchCallTarget(address) catch {
+            if (pending.call_type == .call) {
+                self.touchCallTarget(pending.address) catch {
                     self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                    return self.failAndRevert(&cp);
+                    return self.failAndRevert(cp);
                 };
             }
             self.applyChildStateGas(
@@ -2703,22 +2757,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 try self.computeCreateAddress(caller, if (is_top_level_create) sender_nonce -| 1 else sender_nonce);
 
             const early = self.beginCreate(caller, new_address, value, init_code, gas, salt, is_top_level_create, sender_nonce);
-            const observed = if (self.inspector != null) self.enterFrame(.{
-                .frame_id = 0,
-                .parent_id = null,
-                .depth = 0,
-                .call_type = if (salt != null) .create2 else .create,
-                .from = caller,
-                .to = new_address,
-                .code_address = new_address,
-                .value = value,
-                .gas = gas,
-                .input = init_code,
-                .is_static = false,
-                .is_precompile = false,
-                .is_delegated = false,
-                .code = init_code,
-            }) else null;
+            const observed = if (self.inspector != null) self.observeCreate(caller, new_address, value, init_code, gas, salt != null) else null;
             const outcome: errors.CallError!CreateResult = if (early) |maybe_result|
                 maybe_result orelse self.executeCreate(
                     caller,
@@ -2733,16 +2772,39 @@ pub fn Evm(comptime config: EvmConfig) type {
                 err;
             if (observed) |observation| {
                 @branchHint(.unlikely);
-                const created = outcome catch |err| CreateResult{ .err = err };
-                const failure = if (created.success) null else inspector_mod.formatErrorName(created.err orelse error.RevertExecution);
-                self.exitFrame(observation, .{
-                    .success = created.success,
-                    .gas_left = created.gas_left,
-                    .output = if (created.success) self.getRawCode(new_address) else created.output,
-                    .created_address = if (created.success) new_address else null,
-                }, failure);
+                self.exitCreate(observation, new_address, outcome);
             }
             return outcome;
+        }
+
+        fn observeCreate(self: *Self, caller: Address, new_address: Address, value: u256, init_code: []const u8, gas: u64, is_create2: bool) callconv(call_phase) ?ObservedFrame {
+            return self.enterFrame(.{
+                .frame_id = 0,
+                .parent_id = null,
+                .depth = 0,
+                .call_type = if (is_create2) .create2 else .create,
+                .from = caller,
+                .to = new_address,
+                .code_address = new_address,
+                .value = value,
+                .gas = gas,
+                .input = init_code,
+                .is_static = false,
+                .is_precompile = false,
+                .is_delegated = false,
+                .code = init_code,
+            });
+        }
+
+        fn exitCreate(self: *Self, observation: ObservedFrame, new_address: Address, outcome: errors.CallError!CreateResult) callconv(call_phase) void {
+            const created = outcome catch |err| CreateResult{ .err = err };
+            const failure = if (created.success) null else inspector_mod.formatErrorName(created.err orelse error.RevertExecution);
+            self.exitFrame(observation, .{
+                .success = created.success,
+                .gas_left = created.gas_left,
+                .output = if (created.success) self.getRawCode(new_address) else created.output,
+                .created_address = if (created.success) new_address else null,
+            }, failure);
         }
 
         fn beginCreate(self: *Self, caller: Address, new_address: Address, value: u256, init_code: []const u8, gas: u64, salt: ?u256, is_top_level_create: bool, sender_nonce: u64) errors.CallError!?CreateResult {
@@ -2860,6 +2922,7 @@ pub fn Evm(comptime config: EvmConfig) type {
             } };
         }
 
+        /// Runs the init code from a small native stack frame; see `executeInnerCall`.
         fn executeCreate(
             self: *Self,
             caller: Address,
@@ -2870,6 +2933,33 @@ pub fn Evm(comptime config: EvmConfig) type {
             is_top_level_create: bool,
             observed: ?ObservedFrame,
         ) errors.CallError!CreateResult {
+            var pending: PendingInnerCreate = undefined;
+            if (try self.beginInitCode(&pending, caller, new_address, value, init_code, gas, is_top_level_create, observed)) |finished| return finished;
+            const failure: ?FrameType.EvmError = if (self.frames.items[pending.frame_index].execute()) |_| null else |err| err;
+            return self.finishInitCode(&pending, failure);
+        }
+
+        const PendingInnerCreate = struct {
+            cp: Checkpoint,
+            new_address: Address,
+            parent_frame_idx: ?usize,
+            initial_reservoir: u64,
+            frame_index: usize,
+        };
+
+        /// Opens the creation checkpoint and pushes the init-code frame. Returns a result, with
+        /// nothing left open, when the creation finishes without running init code.
+        fn beginInitCode(
+            self: *Self,
+            pending: *PendingInnerCreate,
+            caller: Address,
+            new_address: Address,
+            value: u256,
+            init_code: []const u8,
+            gas: u64,
+            is_top_level_create: bool,
+            observed: ?ObservedFrame,
+        ) callconv(call_phase) errors.CallError!?CreateResult {
             // 7. Everything below is one unit: any failure restores storage, original and
             //    transient storage, logs, balances, nonces, code, created/self-destructed/touched
             //    sets, warm sets and the refund counter to this point.
@@ -2879,12 +2969,13 @@ pub fn Evm(comptime config: EvmConfig) type {
             else
                 self.state_gas_reservoir;
 
-            var cp: Checkpoint = undefined;
-            try self.takeCheckpoint(&cp);
-            defer self.releaseCheckpoint(&cp);
+            const cp = &pending.cp;
+            try self.takeCheckpoint(cp);
+            var running = false;
+            defer if (!running) self.releaseCheckpoint(cp);
             errdefer {
                 self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                self.revertBestEffort(&cp);
+                self.revertBestEffort(cp);
             }
 
             // EIP-8037 (Amsterdam+): top-level creation charges NEW_ACCOUNT state gas in the
@@ -2901,7 +2992,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     const from_gas = create_state - from_res;
                     if (from_gas > start_gas) {
                         self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                        try self.revertToCheckpoint(&cp);
+                        try self.revertToCheckpoint(cp);
                         return .{ .err = error.OutOfGas };
                     }
                     start_reservoir -= from_res;
@@ -2943,16 +3034,35 @@ pub fn Evm(comptime config: EvmConfig) type {
             // `canPushFrame` reserved the slot: this never reallocates `frames`.
             self.frames.appendAssumeCapacity(init_frame);
             self.attachFrame(observed, new_address);
-            const frame_index = self.frames.items.len - 1;
+            pending.new_address = new_address;
+            pending.parent_frame_idx = parent_frame_idx;
+            pending.initial_reservoir = initial_reservoir;
+            pending.frame_index = self.frames.items.len - 1;
+            running = true;
+            return null;
+        }
+
+        /// Closes the init-code frame and checkpoint opened by `beginInitCode`, then deposits code.
+        fn finishInitCode(self: *Self, pending: *PendingInnerCreate, failure: ?FrameType.EvmError) callconv(call_phase) errors.CallError!CreateResult {
+            const cp = &pending.cp;
+            const new_address = pending.new_address;
+            const parent_frame_idx = pending.parent_frame_idx;
+            const initial_reservoir = pending.initial_reservoir;
+            const frame_index = pending.frame_index;
+            defer self.releaseCheckpoint(cp);
+            errdefer {
+                self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
+                self.revertBestEffort(cp);
+            }
             const frame_outcome = blk: {
                 defer {
                     self.releaseChildFrame(&self.frames.items[frame_index]);
                     self.frames.shrinkRetainingCapacity(frame_index);
                 }
 
-                self.frames.items[frame_index].execute() catch |err| {
+                if (failure) |err| {
                     self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                    try self.revertToCheckpoint(&cp);
+                    try self.revertToCheckpoint(cp);
                     if (err == error.NeedAsyncData and self.async_active) {
                         // Init code needs data the host has not supplied: propagate instead of
                         // failing the creation, so the transaction is replayed with the data.
@@ -2961,7 +3071,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                     }
                     // Exceptional halt in init code: all gas consumed, no return data.
                     return .{ .err = err };
-                };
+                }
                 if (self.async_restart_pending) {
                     return error.NeedAsyncData;
                 }
@@ -2985,7 +3095,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 // REVERT is the only failure that returns data and unused (plus LIFO spilled) gas.
                 const gas_left = frame_outcome.gas_left +| frame_outcome.spilled;
                 self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                try self.revertToCheckpoint(&cp);
+                try self.revertToCheckpoint(cp);
                 return .{
                     .address = primitives.ZERO_ADDRESS,
                     .success = false,
@@ -3006,7 +3116,7 @@ pub fn Evm(comptime config: EvmConfig) type {
                 .ok => |ok| ok,
                 .err => |err| {
                     self.applyChildStateGas(parent_frame_idx, initial_reservoir, 0, 0, 0, true);
-                    try self.revertToCheckpoint(&cp);
+                    try self.revertToCheckpoint(cp);
                     return .{ .err = err };
                 },
             };

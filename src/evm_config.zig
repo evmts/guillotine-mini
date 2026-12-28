@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const primitives = @import("voltaire");
 const Hardfork = primitives.Hardfork;
 const Address = primitives.Address.Address;
@@ -22,6 +23,11 @@ pub const OpcodeOverride = struct {
     opcode: u8,
     handler: *const anyopaque,
 };
+
+/// Calling convention for the functions that run before and after a child call.
+/// Separate functions keep their locals off the stack while the child runs. Each has
+/// one caller, so `ReleaseSmall` inlines it to stay within the WebAssembly size budget.
+pub const call_phase: std.builtin.CallingConvention = if (builtin.mode == .small) .@"inline" else .auto;
 
 /// Configuration for the minimal EVM
 /// This is a simplified version of the performance EVM config

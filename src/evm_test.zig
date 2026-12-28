@@ -1936,6 +1936,80 @@ test "R1 depth: reserving the frame list leaves it unfilled" {
     try testing.expectEqual(reserved, vm.frames.items.ptr);
 }
 
+/// Runs `body` on a thread with the 8 MiB stack that macOS and Linux give a main thread
+/// and Node.js gives its worker pool. A level that needs over 8 KiB overflows it at depth 1024.
+fn r1OnDefaultHostStack(comptime body: fn () anyerror!void) !void {
+    const Runner = struct {
+        fn run(outcome: *anyerror!void) void {
+            outcome.* = body();
+        }
+    };
+    var outcome: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, Runner.run, .{&outcome});
+    thread.join();
+    return outcome;
+}
+
+test "R1 depth: every CALL kind reaches depth 1024 on an 8 MiB stack" {
+    try r1OnDefaultHostStack(struct {
+        fn body() anyerror!void {
+            inline for (.{
+                .{ 0xf1, true }, // CALL
+                .{ 0xf2, true }, // CALLCODE
+                .{ 0xf4, false }, // DELEGATECALL
+                .{ 0xfa, false }, // STATICCALL
+            }) |case| {
+                // <KIND>(GAS, ADDRESS, [value 0], 0, 0, 0, 32), then return the
+                // depth the child reported plus one.
+                const push_value = if (case[1]) [_]u8{ 0x60, 0x00 } else [_]u8{ 0x5b, 0x5b };
+                const recursive = [_]u8{ 0x60, 0x20, 0x60, 0x00, 0x60, 0x00, 0x60, 0x00 } ++ push_value ++ [_]u8{
+                    0x30, 0x5a, case[0], 0x50, // address, gas, KIND, POP
+                    0x60, 0x00, 0x51, 0x60, 0x01, 0x01, // mload(0) + 1
+                    0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3, // return it
+                };
+                var vm: Evm = undefined;
+                try vm.init(std.testing.allocator, null, .CANCUN, null, r1_caller, 0, null);
+                defer vm.deinit();
+                try vm.code.put(r1_contract, &recursive);
+                const result = vm.call(.{ .call = .{
+                    .caller = r1_caller,
+                    .to = r1_contract,
+                    .value = 0,
+                    .input = &.{},
+                    .gas = 1_000_000_000_000_000,
+                } });
+                try std.testing.expect(result.success);
+                try std.testing.expectEqual(@as(u256, Evm.max_frames), try r1Word(result.output));
+            }
+        }
+    }.body);
+}
+
+test "R1 depth: nested CREATE and CREATE2 reach depth 1024 on an 8 MiB stack" {
+    try r1OnDefaultHostStack(struct {
+        fn body() anyerror!void {
+            inline for (.{ [_]u8{ 0x5b, 0x5b, 0x38, 0x60, 0x00, 0x60, 0x00, 0xf0 }, [_]u8{ 0x60, 0x00, 0x38, 0x60, 0x00, 0x60, 0x00, 0xf5 } }) |create| {
+                // Copy this code to memory and run it again as init code.
+                const recursive = [_]u8{ 0x38, 0x60, 0x00, 0x60, 0x00, 0x39 } ++ create ++ [_]u8{0x00};
+                var vm: Evm = undefined;
+                try vm.init(std.testing.allocator, null, .CANCUN, null, r1_caller, 0, null);
+                defer vm.deinit();
+                try vm.code.put(r1_contract, &recursive);
+                const result = vm.call(.{ .call = .{
+                    .caller = r1_caller,
+                    .to = r1_contract,
+                    .value = 0,
+                    .input = &.{},
+                    .gas = 1_000_000_000_000_000,
+                } });
+                try std.testing.expect(result.success);
+                // The root and each of its 1,024 nested creations hold a nonce.
+                try std.testing.expectEqual(Evm.max_frames, vm.nonces.count());
+            }
+        }
+    }.body);
+}
+
 test "R1 depth: inner_call and inner_create refuse a full frame list before pushing" {
     const testing = std.testing;
 

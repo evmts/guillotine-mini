@@ -371,11 +371,30 @@ pub fn build(b: *std.Build) void {
             .{ .name = "voltaire", .module = primitives_mod },
         },
     };
+    // Debug secp256k1 recovery is too slow for fixtures with thousands of
+    // EIP-7702 tuples, so Debug builds link an optimized recovery library.
+    const authority_recovery = b.addLibrary(.{
+        .name = "spec-authority-recovery",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/specs/authority_recovery.zig"),
+            .target = target,
+            .optimize = if (optimize == .debug) .safe else optimize,
+            .imports = &.{.{
+                .name = "voltaire",
+                .module = if (optimize == .debug)
+                    b.dependency("voltaire", .{ .target = target, .optimize = .safe }).module("primitives")
+                else
+                    primitives_mod,
+            }},
+        }),
+    });
     const spec_runner_mod = b.createModule(spec_runner_options);
+    spec_runner_mod.linkLibrary(authority_recovery);
     // Preserve the package module and its public runner declaration.
     var exported_spec_runner = spec_runner_options;
     exported_spec_runner.root_source_file = b.path("test/specs/root.zig");
-    _ = b.addModule("spec_runner", exported_spec_runner);
+    b.addModule("spec_runner", exported_spec_runner).linkLibrary(authority_recovery);
 
     const state_root = generateSpecRoot(b, "state");
     if (force_refresh or !use_existing) state_root.step.dependOn(&fill_specs.step);

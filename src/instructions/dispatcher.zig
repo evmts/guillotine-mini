@@ -221,7 +221,23 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
         /// Execute only slow-path opcodes not handled by `Frame.executeFast`.
         /// Avoids duplicating all pure stack/ALU/comparison/bitwise/PUSH/DUP/SWAP/JUMP
         /// handlers between the fast loop and the fallback dispatcher.
+        ///
+        /// CALL and CREATE opcodes run a child frame before they return, so every live call
+        /// level keeps this function on the native stack. The other handlers stay in
+        /// `executeSlowLeaf`: a Debug build gives each switch arm its own stack slots.
         pub noinline fn executeSlow(frame: *FrameType, opcode: u8) EvmError!void {
+            return switch (opcode) {
+                0xf0 => SystemHandlers.create(frame),
+                0xf1 => SystemHandlers.call(frame),
+                0xf2 => SystemHandlers.callcode(frame),
+                0xf4 => SystemHandlers.delegatecall(frame),
+                0xf5 => SystemHandlers.create2(frame),
+                0xfa => SystemHandlers.staticcall(frame),
+                else => executeSlowLeaf(frame, opcode),
+            };
+        }
+
+        fn executeSlowLeaf(frame: *FrameType, opcode: u8) EvmError!void {
             comptime frame_interface.checkFrameInterface(FrameType, config);
             switch (opcode) {
                 0x0a => try ArithmeticHandlers.exp(frame),
@@ -261,13 +277,7 @@ pub fn DispatcherWithConfig(comptime FrameType: type, comptime config: HandlerCo
                 0xe6 => try StackHandlers.dupn(frame),
                 0xe7 => try StackHandlers.swapn(frame),
                 0xe8 => try StackHandlers.exchange(frame),
-                0xf0 => try SystemHandlers.create(frame),
-                0xf1 => try SystemHandlers.call(frame),
-                0xf2 => try SystemHandlers.callcode(frame),
                 0xf3 => try ControlFlowHandlers.ret(frame),
-                0xf4 => try SystemHandlers.delegatecall(frame),
-                0xf5 => try SystemHandlers.create2(frame),
-                0xfa => try SystemHandlers.staticcall(frame),
                 0xfd => try ControlFlowHandlers.revert(frame),
                 0xff => try SystemHandlers.selfdestruct(frame),
                 else => return error.InvalidOpcode,
