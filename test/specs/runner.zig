@@ -2011,6 +2011,14 @@ fn fixtureChainId(test_case: std.json.Value) !u256 {
     return parseU256FromJson(chain_id);
 }
 
+/// EIP-7843 supplies the consensus slot separately from the execution block
+/// number and timestamp. Earlier fixture schemas omit the field.
+fn fixtureSlotNumber(fields: std.json.Value) !u64 {
+    const slot = fields.object.get("slotNumber") orelse return 0;
+    if (slot == .integer and slot.integer < 0) return error.InvalidJsonNumber;
+    return parseIntFromJson(slot);
+}
+
 /// Execution context of one blockchain-fixture block, from its own header.
 fn blockContextFromHeader(test_case: std.json.Value, hardfork: ?Hardfork, header: std.json.Value) !evm_mod.BlockContext {
     if (header != .object) return error.InvalidBlockHeader;
@@ -2018,6 +2026,7 @@ fn blockContextFromHeader(test_case: std.json.Value, hardfork: ?Hardfork, header
     return .{
         .chain_id = try fixtureChainId(test_case),
         .block_number = if (h.get("number")) |v| try parseIntFromJson(v) else 0,
+        .slot_num = try fixtureSlotNumber(header),
         .block_timestamp = if (h.get("timestamp")) |v| try parseIntFromJson(v) else 0,
         .block_difficulty = if (h.get("difficulty")) |v| try parseU256FromJson(v) else 0,
         .block_prevrandao = if (h.get("mixHash")) |v| try parseU256FromJson(v) else 0,
@@ -2279,6 +2288,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             else
                 try fixtureChainId(test_case),
             .block_number = bn,
+            .slot_num = try fixtureSlotNumber(env),
             .block_timestamp = if (env.object.get("currentTimestamp")) |ts|
                 try parseIntFromJson(ts)
             else
@@ -2320,6 +2330,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                                 try parseIntFromJson(bn)
                             else
                                 0,
+                            .slot_num = try fixtureSlotNumber(block_params),
                             .block_timestamp = if (block_params.object.get("timestamp")) |ts|
                                 try parseIntFromJson(ts)
                             else
@@ -4488,6 +4499,37 @@ test "state-test BLOCKHASH computes keccak256(str(block_number)) within 256-bloc
         \\  "0x1000000000000000000000000000000000000000": {"nonce": "0x01", "storage": {"0x00": "0x044852b2a670ade5407e78fb2863c51de9fcb96542a07186fe3aeda6bb8a116d"}}}}]}}
     ;
     try runFixtureForTest(json);
+}
+
+test "Amsterdam SLOTNUM reads the fixture slot independently of block number and timestamp" {
+    const json =
+        \\{"env": {"currentCoinbase": "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba", "currentGasLimit": "0x05f5e100",
+        \\  "currentNumber": "0x01", "currentTimestamp": "0x03e8", "slotNumber": "0xffffffffffffffff", "currentBaseFee": "0x00"},
+        \\"pre": {
+        \\  "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "0x0de0b6b3a7640000", "nonce": "0x00", "code": "0x", "storage": {}},
+        \\  "0x1000000000000000000000000000000000000000": {"balance": "0x00", "nonce": "0x01", "code": "0x4b600055", "storage": {}}},
+        \\"transaction": {"data": ["0x"], "gasLimit": ["0x07a120"], "gasPrice": "0x0a", "nonce": "0x00",
+        \\  "sender": "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b", "to": "0x1000000000000000000000000000000000000000", "value": ["0x00"]},
+        \\"post": {"Amsterdam": [{"state": {
+        \\  "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01"},
+        \\  "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {},
+        \\  "0x1000000000000000000000000000000000000000": {"nonce": "0x01", "storage": {"0x00": "0xffffffffffffffff"}}}}]}}
+    ;
+    try runFixtureForTest(json);
+}
+
+test "block headers carry their own slot and legacy fixtures default to zero" {
+    const json =
+        \\[{"number":"0x05","slotNumber":"0x1234"},{"number":"0x06"},{"slotNumber":-1}]
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const headers = parsed.value.array.items;
+    const current = try blockContextFromHeader(headers[0], .AMSTERDAM, headers[0]);
+    const legacy = try blockContextFromHeader(headers[1], .OSAKA, headers[1]);
+    try testing.expectEqual(@as(u64, 0x1234), current.slot_num);
+    try testing.expectEqual(@as(u64, 0), legacy.slot_num);
+    try testing.expectError(error.InvalidJsonNumber, fixtureSlotNumber(headers[2]));
 }
 
 test "EIP-3607 rejects contract senders while Prague allows EIP-7702 delegated senders" {
