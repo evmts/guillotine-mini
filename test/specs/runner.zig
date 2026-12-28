@@ -12,6 +12,7 @@ const StorageSlotKey = test_host_mod.StorageSlotKey;
 const assembler = @import("assembler.zig");
 const trace = @import("evm").trace;
 const Hardfork = evm_mod.Hardfork;
+const StateGasReservoir = evm_mod.hardfork_hooks.StateGasReservoir;
 
 // Error type for tests that are not yet implemented
 pub const TestTodo = error.TestTodo;
@@ -1069,11 +1070,11 @@ fn selectAlternative(field: std.json.Value, index: usize) !std.json.Value {
     return field.array.items[index];
 }
 
-/// EIP-7825 (Osaka): maximum gas a single transaction may request (2^24).
-const TX_MAX_GAS_LIMIT: u64 = 16_777_216;
+/// EIP-7825 caps total gas on Osaka and regular gas from Amsterdam.
+const TX_MAX_GAS_LIMIT = evm_mod.hardfork_hooks.EIP7825_TX_GAS_LIMIT_CAP;
 
 fn exceedsTxGasLimitCap(hf: Hardfork, gas_limit: u64) bool {
-    return hf.isAtLeast(.OSAKA) and gas_limit > TX_MAX_GAS_LIMIT;
+    return !evm_mod.hardfork_hooks.isTxGasLimitAllowed(hf, gas_limit);
 }
 
 /// EIP-7702: an authorization applies only on chain 0 (any chain) or the
@@ -1858,7 +1859,8 @@ fn processRlpTransaction(
     if (txGasLimitTooLow(tx.gas_limit, intrinsic_gas, calldata_floor)) return .intrinsic_gas;
     if (tx.nonce >= std.math.maxInt(u64)) return .nonce_is_max;
     if (is_create and hf.isAtLeast(.SHANGHAI) and tx.data.len > primitives.GasConstants.MaxInitcodeSize) return .initcode_size;
-    if (exceedsTxGasLimitCap(hf, tx.gas_limit)) return .gas_limit_cap;
+    const budget = StateGasReservoir.init(hf, tx.gas_limit, intrinsic_gas) orelse
+        return if (exceedsTxGasLimitCap(hf, tx.gas_limit)) .gas_limit_cap else .intrinsic_gas;
 
     // Sender nonce and balance: affordability includes the value, but only
     // gas is bought here.
@@ -1875,21 +1877,21 @@ fn processRlpTransaction(
     evm_instance.origin = tx.sender;
     evm_instance.setAccessList(tx.access_list);
 
-    const execution_gas = tx.gas_limit - intrinsic_gas;
+    evm_instance.setStateGasReservoir(budget.reservoir);
     const result = if (tx.to) |to| evm_instance.call(.{ .call = .{
         .caller = tx.sender,
         .to = to,
         .value = tx.value,
         .input = tx.data,
-        .gas = execution_gas,
+        .gas = budget.gas_left,
     } }) else evm_instance.call(.{ .create = .{
         .caller = tx.sender,
         .value = tx.value,
         .init_code = tx.data,
-        .gas = execution_gas,
+        .gas = budget.gas_left,
     } });
 
-    const execution_gas_used = if (result.gas_left > execution_gas) 0 else execution_gas - result.gas_left;
+    const execution_gas_used = budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
     const refund_counter: u64 = if (evm_instance.gas_refund > 0) @intCast(evm_instance.gas_refund) else 0;
     const settlement = settleTxGas(hf, tx.gas_limit, intrinsic_gas + execution_gas_used, refund_counter, calldata_floor);
 
@@ -2747,25 +2749,23 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             }
             if (static_exception != null) return error.ExpectedStaticTransactionException;
 
-            // EIP-7825 (Osaka+): reject transactions above the per-tx gas cap.
-            if (hardfork) |hf| {
-                if (exceedsTxGasLimitCap(hf, gas_limit)) {
-                    if (expectsRejection(expected_exception, .gas_limit_cap)) {
-                        rejection = rejection orelse .gas_limit_cap;
-                        continue;
-                    }
-                    return error.TransactionGasLimitExceedsMaximum;
+            // EIP-8037: only regular gas is available to GAS and ordinary opcodes.
+            // Intrinsic gas must fit that budget even when tx.gas exceeds 2^24.
+            const budget = StateGasReservoir.init(evm_instance.hardfork, gas_limit, intrinsic_gas) orelse {
+                const over_cap = exceedsTxGasLimitCap(evm_instance.hardfork, gas_limit);
+                const reason: TxRejection = if (over_cap) .gas_limit_cap else .intrinsic_gas;
+                if (expectsRejection(expected_exception, reason)) {
+                    rejection = rejection orelse reason;
+                    continue;
                 }
-            }
+                return if (over_cap) error.TransactionGasLimitExceedsMaximum else error.IntrinsicGasTooLow;
+            };
 
             // Transaction gas limit cannot exceed the block gas limit.
             if (gas_limit > evm_instance.block_context.block_gas_limit) {
                 rejection = rejection orelse .gas_allowance_exceeded;
                 continue;
             }
-
-            // Calculate execution gas (gas available after intrinsic cost)
-            const execution_gas = gas_limit - intrinsic_gas;
 
             // Calculate blob gas fee for EIP-4844 transactions
             // For upfront check: use max_fee_per_blob_gas (worst case)
@@ -2968,6 +2968,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             var result_success: bool = undefined;
             var result_gas_left: u64 = undefined;
 
+            evm_instance.setStateGasReservoir(budget.reservoir);
             if (to == null) {
                 // The public root CREATE path runs the transaction epilogue
                 // (EIP-6780 self-destruct and EIP-161 touched-account cleanup).
@@ -2976,7 +2977,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                     .caller = sender,
                     .value = value,
                     .init_code = tx_data,
-                    .gas = execution_gas,
+                    .gas = budget.gas_left,
                 } });
                 result_success = create_result.success;
                 result_gas_left = create_result.gas_left;
@@ -2993,7 +2994,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                     .to = target_addr,
                     .value = value,
                     .input = tx_data,
-                    .gas = @intCast(execution_gas),
+                    .gas = budget.gas_left,
                 } });
                 result_success = call_result.success;
                 result_gas_left = call_result.gas_left;
@@ -3002,9 +3003,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
 
             const result = .{ .success = result_success, .gas_left = result_gas_left };
 
-            // Calculate gas used BEFORE applying refunds
-            // Note: result.gas_left can be > execution_gas if CALL stipend was not fully used
-            const execution_gas_used = if (result.gas_left > execution_gas) 0 else execution_gas - result.gas_left;
+            const execution_gas_used = budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
             const gas_used_before_refunds = intrinsic_gas + execution_gas_used;
 
             // Add authorization list refunds (EIP-7702, Prague+):
@@ -3453,6 +3452,12 @@ test "exceedsTxGasLimitCap applies from Osaka at 2^24" {
     try testing.expect(exceedsTxGasLimitCap(.OSAKA, TX_MAX_GAS_LIMIT + 1));
 }
 
+test "Amsterdam admits state gas above the Osaka cap and enforces the total cap" {
+    try testing.expect(!exceedsTxGasLimitCap(.AMSTERDAM, 16_777_217));
+    try testing.expect(!exceedsTxGasLimitCap(.AMSTERDAM, 4_294_967_295));
+    try testing.expect(exceedsTxGasLimitCap(.AMSTERDAM, 4_294_967_296));
+}
+
 test "Osaka post sections resolve to the Osaka fork" {
     const json =
         \\{"post": {"Osaka": [{"expectException": "TransactionException.GAS_LIMIT_EXCEEDS_MAXIMUM"}]}}
@@ -3678,6 +3683,32 @@ const fixture_env =
     \\"env": {"currentCoinbase": "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba", "currentGasLimit": "0x05f5e100",
     \\  "currentNumber": "0x01", "currentTimestamp": "0x03e8", "currentDifficulty": "0x00", "currentBaseFee": "0x00"}
 ;
+
+test "Amsterdam EIP-8037: GAS sees only regular gas and SSTORE charges both budgets once" {
+    // PUSH1 1 PUSH0 SSTORE GAS PUSH1 1 SSTORE STOP. With a 17M limit,
+    // GAS reads 2^24 - 21,000 - 5 - 12,100 - 2. At cap + 1, the first
+    // SSTORE spills another 97,919 from regular gas before GAS runs.
+    // Both pay 21,000 + 10 + 2 * (12,100 + 97,920) = 241,050.
+    const json = "{" ++ fixture_env ++
+        \\,"pre": {
+        \\  "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "100000000", "nonce": "0x00"},
+        \\  "0x1000000000000000000000000000000000000000": {"nonce": "0x01", "code": "0x60015f555a60015500"}},
+        \\"transaction": {"data": ["0x"], "gasLimit": ["16777217", "17000000"], "gasPrice": "0x01", "nonce": "0x00",
+        \\  "sender": "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b",
+        \\  "to": "0x1000000000000000000000000000000000000000", "value": ["0x00"]},
+        \\"post": {"Amsterdam": [
+        \\  {"indexes": {"gas": 0}, "state": {
+        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99758950"},
+        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "241050"},
+        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16646190"}}}},
+        \\  {"indexes": {"gas": 1}, "state": {
+        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99758950"},
+        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "241050"},
+        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16744109"}}}}
+        \\]}}
+    ;
+    try runFixtureForTest(json);
+}
 
 test "fixture expecting an exception fails when the transaction succeeds" {
     const json = "{" ++ fixture_env ++
