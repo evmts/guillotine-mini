@@ -36,7 +36,7 @@ Paste your own bytecode and calldata, choose a hardfork from **Frontier** throug
 - **Zero-dependency browser WASI Preview 1 shim** — instantiates `guillotine_mini.wasm` client-side, initializes the reactor via `_initialize()`, and manages 16-byte aligned `evm_alloc` / `evm_free` transfer buffers.
 - **Full consensus & observability** — enables EIP-3155 opcode tracing (`evm_enable_tracing`), Geth `callTracer` (`evm_enable_call_tracer`), EIP-2930 access list tracking (`evm_enable_access_list_tracker`), SVG/folded gas flamegraphs (`evm_enable_flamegraph`), and ABI revert decoding (`evm_decode_revert_json`).
 - **Time-travel step scrubber** — step forward, step back, play/pause, or scrub directly across captured EIP-3155 frames to inspect the 256-bit stack, 32-byte memory hex dump, gas deltas, call depth, storage, and return data.
-- **Lazy RPC state injection** — in **RPC Tx Replay** mode, `evm_call_ffi` suspends on cold code, storage, balance, or nonce reads and resumes via `evm_continue_ffi` after fetching only the touched slots over JSON-RPC.
+- **Lazy RPC state injection** — in **RPC Tx Replay** mode, `evm_call_ffi` suspends on cold code, storage, balance, or nonce reads and resumes via `evm_continue_ffi` after fetching only the touched slots over JSON-RPC. Use **Fetch Tx** with a call to an existing contract. Contract deployments cannot be replayed here.
 
 ### Which engine is running?
 
