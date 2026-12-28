@@ -48,12 +48,22 @@ async function check(browser, width) {
 	const target = '0x0000000000000000000000000000000000001234'
 	await page.getByLabel('Target Contract').fill(target)
 	await page.getByLabel('JSON-RPC URL').fill('https://mini.tevm.sh/mock')
-	await page.getByLabel('Optional Tx Hash').fill('0x' + '1'.repeat(64))
+	const callHash = '0x' + '1'.repeat(64)
+	const creationHash = '0x' + '2'.repeat(64)
+	const hash = page.getByLabel('Optional Tx Hash')
+	await hash.fill(callHash)
+	const rpcMethods = []
 	let deliver
 	const delayed = new Promise(resolve => { deliver = resolve })
 	await page.route('**/mock', async route => {
+		const { method, params } = route.request().postDataJSON()
+		rpcMethods.push(method)
+		if (method !== 'eth_getTransactionByHash') return route.abort()
 		await delayed
-		await route.fulfill({ json: { result: { to: target, input: '0xbeef', gas: '0x1' } } })
+		const result = params[0] === creationHash
+			? { to: null, input: '0x60006000f3', gas: '0x10000' }
+			: { to: target, input: '0xbeef', gas: '0x1' }
+		await route.fulfill({ json: { result } })
 	})
 	const request = page.waitForRequest('**/mock')
 	await click('Fetch Tx')
@@ -75,6 +85,23 @@ async function check(browser, width) {
 	await click('Fetch Tx')
 	await page.locator('.wp-hops').waitFor()
 	assert.equal(await data.inputValue(), '0xbeef')
+	const to = page.getByLabel('Target Contract')
+	const replay = page.getByRole('button', { name: 'Replay via Async FFI' })
+	assert.equal(await to.inputValue(), target)
+	assert.ok(await replay.isEnabled())
+	await hash.fill(creationHash)
+	await click('Fetch Tx')
+	await page.getByRole('alert').filter({ hasText: /deploys a contract/ }).waitFor()
+	assert.equal(await to.inputValue(), '')
+	assert.equal(await data.inputValue(), '0x')
+	assert.ok(await replay.isDisabled())
+	await replay.evaluate(button => button.click())
+	assert.ok(rpcMethods.every(method => method === 'eth_getTransactionByHash'))
+	await hash.fill(callHash)
+	await click('Fetch Tx')
+	await page.locator('.wp-hops').waitFor()
+	assert.equal(await to.inputValue(), target)
+	assert.ok(await replay.isEnabled())
 	await click('Local Bytecode Sandbox')
 	assert.equal(await linkedExample(), 'allowance')
 	assert.equal(await data.inputValue(), original)

@@ -1171,7 +1171,7 @@ export function WasmPlayground() {
 	const [rpcData, setRpcData] = useState('0x')
 	const [rpcFork, setRpcFork] = useState(PRESETS[0]!.hardfork)
 	const [caller, setCaller] = useState<string>(DEFAULT_CALLER)
-	const [target, setTarget] = useState<string>(DEFAULT_TARGET)
+	const [target, setTarget] = useState<string | null>(DEFAULT_TARGET)
 	const [valueWei, setValueWei] = useState<string>('0')
 
 	// RPC Replay fields
@@ -1276,7 +1276,7 @@ export function WasmPlayground() {
 	const executeCurrent = useCallback(
 		async (preset?: PlaygroundPreset, amount?: 40 | 100) => {
 			const api = apiRef.current
-			if (!api) return
+			if (!api || (!preset && mode === 'rpc' && !target?.trim())) return
 			abortRef.current?.abort()
 			const controller = new AbortController()
 			abortRef.current = controller
@@ -1302,7 +1302,7 @@ export function WasmPlayground() {
 					hardfork: fork,
 					gasLimit: parsedGas,
 					caller: local ? DEFAULT_CALLER : caller,
-					target: local ? DEFAULT_TARGET : target,
+					target: local ? DEFAULT_TARGET : target ?? '',
 					value: local ? '0' : valueWei,
 					bytecode: code,
 					calldata: input,
@@ -1400,8 +1400,15 @@ export function WasmPlayground() {
 			} | null>(rpcUrl.trim(), 'eth_getTransactionByHash', [hash], controller.signal)
 			if (controller.signal.aborted) return
 			if (!tx) throw new Error(`Transaction ${hash} not found on RPC`)
+			if (!tx.to?.trim()) {
+				setTarget(tx.to === null ? null : '')
+				setRpcData('0x')
+				setValueWei('0')
+				if (tx.to !== null) setRunError('The transaction has no target address.')
+				return
+			}
 			if (tx.from) setCaller(tx.from)
-			if (tx.to) setTarget(tx.to)
+			setTarget(tx.to)
 			setRpcData(tx.input ?? '0x')
 			setValueWei(tx.value ? BigInt(tx.value).toString() : '0')
 			setRpcGas(tx.gas ? BigInt(tx.gas).toString() : '500000')
@@ -1409,7 +1416,7 @@ export function WasmPlayground() {
 				const prevBlock = BigInt(tx.blockNumber) > 0n ? BigInt(tx.blockNumber) - 1n : 0n
 				setBlockTag(`0x${prevBlock.toString(16)}`)
 			}
-			setLiveHops([`Loaded tx ${hash.slice(0, 12)}.. targeting ${tx.to ?? '<create>'}`])
+			setLiveHops([`Loaded tx ${hash.slice(0, 12)}.. targeting ${tx.to}`])
 		} catch (err) {
 			if (!controller.signal.aborted) setRunError(err instanceof Error ? err.message : String(err))
 		} finally {
@@ -1652,7 +1659,7 @@ export function WasmPlayground() {
 							</label>
 							<label className="wp-field">
 								<span>Target Contract (to)</span>
-								<input spellCheck={false} value={target} onChange={(e) => setTarget(e.target.value)} />
+								<input spellCheck={false} value={target ?? ''} onChange={(e) => setTarget(e.target.value)} />
 							</label>
 							<label className="wp-field wp-field--sm">
 								<span>Value (wei)</span>
@@ -1686,7 +1693,7 @@ export function WasmPlayground() {
 					<button
 						type="button"
 						className="gm-btn gm-btn--primary"
-						disabled={wasmStatus !== 'ready' || running}
+						disabled={wasmStatus !== 'ready' || running || (mode === 'rpc' && !target?.trim())}
 						onClick={() => void executeCurrent()}
 					>
 						{running ? 'Executing…' : mode === 'rpc' ? 'Replay via Async FFI' : 'Execute in WASM'}
@@ -1715,6 +1722,12 @@ export function WasmPlayground() {
 					)}
 				</div>
 
+				{mode === 'rpc' && target === null && !running && !runError && (
+					<p className="gm-note gm-note--error" role="alert">
+						This transaction deploys a contract. Replay supports calls to existing contracts only.
+						Fetch a different transaction or enter a target to set up a manual call.
+					</p>
+				)}
 				{runError && <p className="gm-note gm-note--error" role="alert">{runError}</p>}
 
 				{result?.allowancePassed && (

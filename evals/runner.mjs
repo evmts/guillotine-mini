@@ -1,16 +1,13 @@
 #!/usr/bin/env node
-import fs from "node:fs";
+import { cases, dir } from "./suite.mjs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
-const dir = path.dirname(new URL(import.meta.url).pathname);
 const repoRoot = path.resolve(dir, "..");
 const selfCheck = process.argv.includes("--self-check");
-const lines = fs.readFileSync(path.join(dir, "suite.jsonl"), "utf8").trim().split("\n").filter(Boolean);
 
 let passed = 0;
-for (const ln of lines) {
-  const rec = JSON.parse(ln);
+for (const rec of cases) {
   const t0 = Date.now();
   const res = spawnSync(process.execPath, [path.join(dir, rec.checker), ...(selfCheck ? ["--self-check"] : [])], {
     cwd: repoRoot,
@@ -25,6 +22,6 @@ for (const ln of lines) {
     console.error(`FAIL ${rec.id} (${dt}ms): ${(res.stderr || res.stdout).trim()}`);
   }
 }
-const pct = ((passed / lines.length) * 100).toFixed(1);
-console.log(`\nguillotine-mini agent evals: ${passed}/${lines.length} passed (${pct}%)`);
-if (passed !== lines.length) process.exit(1);
+const pct = ((passed / cases.length) * 100).toFixed(1);
+console.log(`\nguillotine-mini agent evals: ${passed}/${cases.length} passed (${pct}%)`);
+if (passed !== cases.length) process.exit(1);
