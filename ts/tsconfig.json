@@ -18,6 +18,9 @@
     "evm.ts",
     "exex/types.ts",
     "exex/manager.ts",
-    "../cloudflare/evm-worker.ts"
+    "../cloudflare/wasm.d.ts",
+    "../cloudflare/evm-entry.ts",
+    "../cloudflare/evm-worker.ts",
+    "../cloudflare/genesis-worker.ts"
   ]
 }

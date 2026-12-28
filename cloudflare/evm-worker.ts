@@ -23,6 +23,7 @@ import {
   type WasmSource,
 } from "../ts/index.ts";
 import { compileWasmModule } from "../ts/precompiles.ts";
+import { EvmDiagnostics, type RpcOutcome } from "./evm-diagnostics.ts";
 
 export interface EvmWorkerEnv {
   readonly EVM_WASM?: WebAssembly.Module;
@@ -152,21 +153,29 @@ function buildCallOptions(callObj: RpcCallObject, blockTag: RpcBlockTag): CallOp
   };
 }
 
-function rpcOk(id: string | number | null | undefined, result: unknown): Record<string, unknown> {
-  return { jsonrpc: "2.0", id: id ?? null, result };
+// Keep execution outcome separate from the wire format. A failed trace still returns a JSON-RPC result.
+interface RpcReply {
+  readonly outcome: RpcOutcome;
+  readonly body: Record<string, unknown>;
+}
+
+function rpcOk(
+  id: JsonRpcRequest["id"],
+  result: unknown,
+  outcome: "ok" | "reverted" | "failedTrace" = "ok",
+): RpcReply {
+  return { outcome, body: { jsonrpc: "2.0", id: id ?? null, result } };
 }
 
 function rpcErr(
-  id: string | number | null | undefined,
+  outcome: "invalid" | "setup" | "internal" | "reverted",
+  id: JsonRpcRequest["id"],
   code: number,
   message: string,
   data?: unknown,
-): Record<string, unknown> {
-  return {
-    jsonrpc: "2.0",
-    id: id ?? null,
-    error: data !== undefined ? { code, message, data } : { code, message },
-  };
+): RpcReply {
+  const error = data !== undefined ? { code, message, data } : { code, message };
+  return { outcome, body: { jsonrpc: "2.0", id: id ?? null, error } };
 }
 
 async function handleSingleRpc(
@@ -174,7 +183,7 @@ async function handleSingleRpc(
   env: EvmWorkerEnv,
   rpcUrl: string | undefined,
   overrides?: WorkerDispatchOverrides,
-): Promise<Record<string, unknown>> {
+): Promise<RpcReply> {
   const id = req.id ?? null;
   if (req.method === "web3_clientVersion") {
     return rpcOk(id, `guillotine-mini/${SDK_VERSION}/wasm32-wasi`);
@@ -185,12 +194,12 @@ async function handleSingleRpc(
 
   const wasmSource: WasmSource | undefined = overrides?.wasm ?? env.EVM_WASM ?? env.WASM_URL;
   if (!wasmSource) {
-    return rpcErr(id, -32603, "EVM WASM binary is not configured (bind EVM_WASM or set WASM_URL)");
+    return rpcErr("setup", id, -32603, "EVM WASM binary is not configured (bind EVM_WASM or set WASM_URL)");
   }
 
   // Reject after the missing-WASM guard (preserves -32603) and before createEvm instantiates anything.
   if (!(SUPPORTED_METHODS as ReadonlyArray<string>).includes(req.method)) {
-    return rpcErr(id, -32601, `Method not found: ${req.method}`);
+    return rpcErr("invalid", id, -32601, `Method not found: ${req.method}`);
   }
 
   const params = req.params ?? [];
@@ -201,7 +210,7 @@ async function handleSingleRpc(
 
   // The EVM would run a creation as a call to the default target and report plausible nonsense.
   if (!callObj.to && !callObj.bytecode) {
-    return rpcErr(id, -32602, "Contract creation is not supported: `to` is required");
+    return rpcErr("invalid", id, -32602, "Contract creation is not supported: `to` is required");
   }
 
   const upstream = overrides?.stateProvider ?? (rpcUrl ? createJsonRpcProvider(rpcUrl) : undefined);
@@ -225,7 +234,7 @@ async function handleSingleRpc(
       if (!res.success) {
         const decoded = evm.decodeRevert(res.output);
         const reason = decoded?.reason ? `execution reverted: ${decoded.reason}` : "execution reverted";
-        return rpcErr(id, 3, reason, res.outputHex);
+        return rpcErr("reverted", id, 3, reason, res.outputHex);
       }
       return rpcOk(id, res.outputHex);
     }
@@ -235,7 +244,7 @@ async function handleSingleRpc(
       if (!res.success) {
         const decoded = evm.decodeRevert(res.output);
         const reason = decoded?.reason ? `execution reverted: ${decoded.reason}` : "execution reverted";
-        return rpcErr(id, 3, reason, res.outputHex);
+        return rpcErr("reverted", id, 3, reason, res.outputHex);
       }
       const executionGas = await searchExecutionGas(res.gasUsed, res.gasUsed + res.gasRemaining, async (gas) => {
         // The first run changed its own EVM's state, so probe on a fresh one.
@@ -259,7 +268,7 @@ async function handleSingleRpc(
         accessList,
         gasUsed: toHexQuantity(transactionGas({ ...callObj, accessList }, hardfork, result.gasUsed)),
         ...(result.success ? {} : { error: "execution reverted" }),
-      });
+      }, result.success ? "ok" : "reverted");
     }
 
     if (req.method === "debug_traceCall") {
@@ -269,13 +278,14 @@ async function handleSingleRpc(
           onlyTopCall: cfg.tracerConfig?.onlyTopCall,
           withLog: cfg.tracerConfig?.withLog,
         });
-        return rpcOk(id, traced.callFrame);
+        return rpcOk(id, traced.callFrame, traced.result.success ? "ok" : "failedTrace");
       }
       if (cfg.tracer === "flamegraph") {
         const fg = await evm.flamegraphSvg(callOpts);
-        return rpcOk(id, { svg: fg.svg, folded: fg.folded, gasUsed: toHexQuantity(fg.result.gasUsed) });
+        const result = { svg: fg.svg, folded: fg.folded, gasUsed: toHexQuantity(fg.result.gasUsed) };
+        return rpcOk(id, result, fg.result.success ? "ok" : "failedTrace");
       }
-      if (cfg.tracer) return rpcErr(id, -32602, `Unsupported tracer: ${cfg.tracer}`);
+      if (cfg.tracer) return rpcErr("invalid", id, -32602, `Unsupported tracer: ${cfg.tracer}`);
       const traced = await evm.trace(callOpts, {
         enableMemory: cfg.enableMemory,
         disableStack: cfg.disableStack,
@@ -287,13 +297,13 @@ async function handleSingleRpc(
         failed: !traced.result.success,
         returnValue: traced.result.outputHex,
         structLogs: traced.steps,
-      });
+      }, traced.result.success ? "ok" : "failedTrace");
     }
 
-    return rpcErr(id, -32601, `Method not found: ${req.method}`);
+    return rpcErr("invalid", id, -32601, `Method not found: ${req.method}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return rpcErr(id, -32000, message);
+    return rpcErr("internal", id, -32000, message);
   } finally {
     evm.dispose();
   }
@@ -302,18 +312,24 @@ async function handleSingleRpc(
 /** Answer one request or batch entry. A malformed or failing entry never fails its siblings. */
 async function handleRpcEntry(
   entry: unknown,
+  diagnostics: EvmDiagnostics,
   env: EvmWorkerEnv,
   rpcUrl: string | undefined,
   overrides?: WorkerDispatchOverrides,
 ): Promise<Record<string, unknown>> {
   const req = (typeof entry === "object" && entry !== null ? entry : {}) as Partial<JsonRpcRequest>;
   const id = typeof req.id === "string" || typeof req.id === "number" ? req.id : null;
-  if (typeof req.method !== "string") return rpcErr(id, -32600, "Invalid Request");
+  let reply: RpcReply;
   try {
-    return await handleSingleRpc(req as JsonRpcRequest, env, rpcUrl, overrides);
+    reply = typeof req.method === "string"
+      ? await handleSingleRpc(req as JsonRpcRequest, env, rpcUrl, overrides)
+      : rpcErr("invalid", id, -32600, "Invalid Request");
   } catch (err) {
-    return rpcErr(id, -32000, err instanceof Error ? err.message : String(err));
+    // Execution errors are caught inside handleSingleRpc. Setup can fail before an EVM exists.
+    reply = rpcErr("setup", id, -32000, err instanceof Error ? err.message : String(err));
   }
+  diagnostics.counts[reply.outcome]++;
+  return reply.body;
 }
 
 export async function handleEvmWorkerRequest(
@@ -321,12 +337,41 @@ export async function handleEvmWorkerRequest(
   env: EvmWorkerEnv,
   overrides?: WorkerDispatchOverrides,
 ): Promise<Response> {
+  const diagnostics = new EvmDiagnostics();
+  let response: Response | undefined;
+  try {
+    response = await dispatchRequest(request, env, diagnostics, overrides);
+    return response;
+  } finally {
+    diagnostics.emit(response?.status ?? 500);
+  }
+}
+
+async function dispatchRequest(
+  request: Request,
+  env: EvmWorkerEnv,
+  diagnostics: EvmDiagnostics,
+  overrides?: WorkerDispatchOverrides,
+): Promise<Response> {
   if (request.method === "OPTIONS") {
+    diagnostics.route = "preflight";
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/readyz") {
+    diagnostics.route = "ready";
+    // Configuration only. Never fetch or compile the module or contact an upstream for a probe.
+    const source = overrides?.wasm ?? env.EVM_WASM ?? env.WASM_URL;
+    const wasmConfigured = typeof source === "string" ? source.trim().length > 0 : Boolean(source);
+    const status = wasmConfigured ? "ready" : "not_ready";
+    return new Response(JSON.stringify({ status, wasmConfigured }), {
+      status: wasmConfigured ? 200 : 503,
+      headers: CORS_HEADERS,
+    });
+  }
   if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+    diagnostics.route = "health";
     return new Response(
       JSON.stringify({
         status: "ok",
@@ -339,32 +384,26 @@ export async function handleEvmWorkerRequest(
   }
 
   if (request.method !== "POST") {
-    return new Response(JSON.stringify(rpcErr(null, -32600, "Only POST JSON-RPC requests are supported")), {
-      status: 405,
-      headers: CORS_HEADERS,
-    });
+    const reply = rpcErr("invalid", null, -32600, "Only POST JSON-RPC requests are supported");
+    return new Response(JSON.stringify(reply.body), { status: 405, headers: CORS_HEADERS });
   }
 
+  diagnostics.route = "rpc";
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return new Response(JSON.stringify(rpcErr(null, -32700, "Parse error")), {
-      status: 400,
-      headers: CORS_HEADERS,
-    });
+    const reply = rpcErr("invalid", null, -32700, "Parse error");
+    return new Response(JSON.stringify(reply.body), { status: 400, headers: CORS_HEADERS });
   }
 
   const customRpc = env.ALLOW_CUSTOM_RPC === "true" ? request.headers.get("x-rpc-url") ?? undefined : undefined;
   const rpcUrl = customRpc ?? env.UPSTREAM_RPC_URL;
 
-  if (Array.isArray(body) && body.length > 0) {
-    const responses = await Promise.all(body.map((entry) => handleRpcEntry(entry, env, rpcUrl, overrides)));
-    return new Response(JSON.stringify(responses), { status: 200, headers: CORS_HEADERS });
-  }
-
+  const handle = (entry: unknown) => handleRpcEntry(entry, diagnostics, env, rpcUrl, overrides);
   // An empty batch is one invalid request, not an empty list of answers (JSON-RPC 2.0).
-  const response = await handleRpcEntry(body, env, rpcUrl, overrides);
+  diagnostics.batch = Array.isArray(body);
+  const response = Array.isArray(body) && body.length > 0 ? await Promise.all(body.map(handle)) : await handle(body);
   return new Response(JSON.stringify(response), { status: 200, headers: CORS_HEADERS });
 }
 

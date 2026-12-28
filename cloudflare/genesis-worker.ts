@@ -1,7 +1,20 @@
-const GENESIS_ZSTD_URLS: Record<string, string> = {
+const GENESIS_ZSTD_URLS = {
   "base": "https://raw.githubusercontent.com/ethereum-optimism/superchain-registry/main/superchain/extra/genesis/mainnet/base.json.zst",
   "base-sepolia": "https://raw.githubusercontent.com/ethereum-optimism/superchain-registry/main/superchain/extra/genesis/sepolia/base.json.zst",
 };
+
+type Chain = keyof typeof GENESIS_ZSTD_URLS;
+type Outcome =
+  | "method_not_allowed"
+  | "unsupported_chain"
+  | "transport_error"
+  | "upstream_error"
+  | "empty_body"
+  | "success";
+
+function isSupportedChain(chain: string): chain is Chain {
+  return Object.hasOwn(GENESIS_ZSTD_URLS, chain);
+}
 
 function normalizeChain(value: string | null): string | null {
   if (!value) return null;
@@ -18,8 +31,30 @@ function chainFromPath(pathname: string): string | null {
 
 export default {
   async fetch(request: Request): Promise<Response> {
+    const started = performance.now();
+    function complete(
+      response: Response,
+      outcome: Outcome,
+      chain: Chain | null = null,
+      upstreamStatus: number | null = null,
+    ): Response {
+      try {
+        console.log({
+          event: "genesis.request",
+          durationMs: performance.now() - started,
+          chain,
+          status: response.status,
+          upstreamStatus,
+          outcome,
+        });
+      } catch {
+        // Telemetry must never interrupt the response or its stream.
+      }
+      return response;
+    }
+
     if (request.method !== "GET") {
-      return new Response("Method not allowed", { status: 405 });
+      return complete(new Response("Method not allowed", { status: 405 }), "method_not_allowed");
     }
 
     const url = new URL(request.url);
@@ -27,17 +62,26 @@ export default {
       normalizeChain(url.searchParams.get("chain")) ??
       "base";
 
-    const upstream = GENESIS_ZSTD_URLS[chain];
-    if (!upstream) {
-      return new Response(`Unsupported chain: ${chain}`, { status: 400 });
+    if (!isSupportedChain(chain)) {
+      return complete(new Response(`Unsupported chain: ${chain}`, { status: 400 }), "unsupported_chain");
     }
 
-    const upstreamResponse = await fetch(upstream, {
-      cf: { cacheTtl: 60 * 60 * 24 },
-    });
+    const upstream = GENESIS_ZSTD_URLS[chain];
+    const init: RequestInit & { cf: { cacheTtl: number } } = { cf: { cacheTtl: 60 * 60 * 24 } };
+    let upstreamResponse: Response;
+    try {
+      upstreamResponse = await fetch(upstream, init);
+    } catch {
+      return complete(new Response("Failed to fetch genesis", { status: 502 }), "transport_error", chain);
+    }
 
     if (!upstreamResponse.ok || !upstreamResponse.body) {
-      return new Response("Failed to fetch genesis", { status: 502 });
+      return complete(
+        new Response("Failed to fetch genesis", { status: 502 }),
+        upstreamResponse.ok ? "empty_body" : "upstream_error",
+        chain,
+        upstreamResponse.status,
+      );
     }
 
     const headers = new Headers(upstreamResponse.headers);
@@ -48,6 +92,7 @@ export default {
     headers.set("x-genesis-encoding", "zstd");
     headers.set("x-genesis-source", upstream);
 
-    return new Response(upstreamResponse.body, { status: 200, headers });
+    const response = new Response(upstreamResponse.body, { status: 200, headers });
+    return complete(response, "success", chain, upstreamResponse.status);
   },
 };
