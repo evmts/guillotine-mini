@@ -110,7 +110,6 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/debugger.zig` | `ExecutionRecorder.opcodeEnd` | dupe:1 |
 | `src/debugger.zig` | `ExecutionRecorder.storageChange` | append:1 |
 | `src/evm.zig` | `Evm.acquireChildFrame` | ensureTotalCapacity:1 |
-| `src/evm.zig` | `Evm.canPushFrame` | ensureTotalCapacityPrecise:1 |
 | `src/evm.zig` | `Evm.deinit` | deinit:6 |
 | `src/evm.zig` | `Evm.dumpStateChanges` | dupe:1, free:1 |
 | `src/evm.zig` | `Evm.emitEthTransferLog` | append:1, dupe:2 |
@@ -118,7 +117,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evm.zig` | `Evm.executeInnerCall` | dupe:1 |
 | `src/evm.zig` | `Evm.freePendingStateChanges` | free:1 |
 | `src/evm.zig` | `Evm.init` | ArenaAllocator:4 |
-| `src/evm.zig` | `Evm.initTransactionStateInternal` | appendSlice:1, ensureTotalCapacity:1, ensureTotalCapacityPrecise:1 |
+| `src/evm.zig` | `Evm.initTransactionStateInternal` | appendSlice:1, ensureTotalCapacity:1 |
 | `src/evm.zig` | `Evm.inner_create` | create:1 |
 | `src/evm.zig` | `Evm.installAsyncCodeView` | dupe:1, free:1, put:1 |
 | `src/evm.zig` | `Evm.installCallCodeView` | put:1 |
@@ -130,6 +129,7 @@ The checker compares lexical operation counts by scope and tracks exported funct
 | `src/evm.zig` | `Evm.releaseAsyncCodeView` | free:1 |
 | `src/evm.zig` | `Evm.releaseCheckpoint` | deinit:1 |
 | `src/evm.zig` | `Evm.releaseChildFrame` | deinit:3, free:1 |
+| `src/evm.zig` | `Evm.reserveFrames` | rawAlloc:1 |
 | `src/evm.zig` | `Evm.revertToCheckpoint` | append:1, put:1 |
 | `src/evm.zig` | `Evm.runPrecompile` | dupe:1 |
 | `src/evm.zig` | `Evm.setBalanceWithSnapshot` | put:1 |
