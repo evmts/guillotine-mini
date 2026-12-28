@@ -5,6 +5,10 @@ on:
     branches: [main]
   schedule:
     - cron: "17 4 * * *"
+# Only a newer revision of the same PR supersedes an in-flight check.
+concurrency:
+  group: gm-fuzz-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
