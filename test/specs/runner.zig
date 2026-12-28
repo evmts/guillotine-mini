@@ -1135,6 +1135,55 @@ fn createAwareBaseGas(hf: Hardfork, is_create: bool) u64 {
     return primitives.GasConstants.TxGas;
 }
 
+const IntrinsicCosts = struct {
+    execution: u64,
+    floor: u64,
+
+    fn fits(self: IntrinsicCosts, hf: Hardfork, limit: u64) bool {
+        const regular = if (hf.isAtLeast(.AMSTERDAM)) @min(limit, TX_MAX_GAS_LIMIT) else limit;
+        return !txGasLimitTooLow(regular, self.execution, self.floor);
+    }
+};
+
+/// Follow EELS calculate_intrinsic_cost for both signed and JSON transactions.
+/// State-dependent creation and delegation charges belong to the execution frame.
+fn intrinsicCosts(hf: Hardfork, sender: Address, to: ?Address, value: u256, data: []const u8, addresses: u64, keys: u64, authorizations: u64) IntrinsicCosts {
+    const amsterdam = hf.isAtLeast(.AMSTERDAM);
+    const schedule = evm_mod.hardfork_hooks.GasSchedule.forFork(hf);
+    var base: u64 = createAwareBaseGas(hf, to == null);
+    if (amsterdam) {
+        // EIP-2780: self-transfers have neither a recipient nor a value charge.
+        base = 12_000;
+        if (to) |recipient| {
+            if (!sender.equals(recipient)) {
+                base += schedule.cold_account_access;
+                if (value != 0) base += 6_000;
+            }
+        } else base += schedule.create_access;
+    }
+    var execution = base;
+    var tokens: u64 = 0;
+    const nonzero: u64 = if (hf.isBefore(.ISTANBUL)) 68 else primitives.GasConstants.TxDataNonZeroGas;
+    for (data) |byte| {
+        execution += if (byte == 0) primitives.GasConstants.TxDataZeroGas else nonzero;
+        tokens += if (byte == 0) @as(u64, 1) else 4;
+    }
+    if (to == null and hf.isAtLeast(.SHANGHAI)) {
+        execution += @as(u64, (data.len + 31) / 32) * primitives.GasConstants.InitcodeWordGas;
+    }
+    execution += addresses * schedule.access_list_address + keys * schedule.access_list_storage_key;
+    execution += authorizations * (if (amsterdam) schedule.per_auth_base.regular else primitives.Authorization.PER_EMPTY_ACCOUNT_COST);
+
+    // EIP-7981 adds the same data surcharge to both sides of the maximum.
+    // EIP-7976 prices every calldata byte at four floor tokens, including zeroes.
+    if (amsterdam) {
+        const surcharge = (addresses * 80 + keys * 128) * 16;
+        return .{ .execution = execution + surcharge, .floor = base + @as(u64, data.len) * 4 * 16 + surcharge };
+    }
+    const floor: u64 = if (hf.isAtLeast(.PRAGUE)) primitives.GasConstants.TxGas + tokens * 10 else 0;
+    return .{ .execution = execution, .floor = floor };
+}
+
 /// Deep copy of a test host's account state, used to prove that a rejected
 /// transaction left state untouched.
 const HostSnapshot = struct {
@@ -1837,28 +1886,12 @@ fn processRlpTransaction(
     const priority_fee_per_gas = @min(tx.max_priority_fee_per_gas, tx.max_fee_per_gas - base_fee);
     const effective_gas_price = base_fee + priority_fee_per_gas;
 
-    // Intrinsic gas and EIP-7623 floor.
-    var intrinsic_gas: u64 = createAwareBaseGas(hf, is_create);
-    const non_zero_gas: u64 = if (hf.isBefore(.ISTANBUL)) 68 else primitives.GasConstants.TxDataNonZeroGas;
-    var tokens: u64 = 0;
-    for (tx.data) |byte| {
-        if (byte == 0) {
-            intrinsic_gas += primitives.GasConstants.TxDataZeroGas;
-            tokens += 1;
-        } else {
-            intrinsic_gas += non_zero_gas;
-            tokens += 4;
-        }
-    }
-    intrinsic_gas += @as(u64, tx.access_list.len) * primitives.AccessList.ACCESS_LIST_ADDRESS_COST;
-    intrinsic_gas += @as(u64, tx.storage_key_count) * primitives.AccessList.ACCESS_LIST_STORAGE_KEY_COST;
-    if (is_create and hf.isAtLeast(.SHANGHAI)) {
-        intrinsic_gas += @as(u64, (tx.data.len + 31) / 32) * primitives.GasConstants.InitcodeWordGas;
-    }
-    const calldata_floor: u64 = if (hf.isAtLeast(.PRAGUE)) tokens * 10 + primitives.GasConstants.TxGas else 0;
-    if (txGasLimitTooLow(tx.gas_limit, intrinsic_gas, calldata_floor)) return .intrinsic_gas;
+    const costs = intrinsicCosts(hf, tx.sender, tx.to, tx.value, tx.data, tx.access_list.len, tx.storage_key_count, 0);
+    const intrinsic_gas = costs.execution;
+    const calldata_floor = costs.floor;
+    if (!costs.fits(hf, tx.gas_limit)) return .intrinsic_gas;
     if (tx.nonce >= std.math.maxInt(u64)) return .nonce_is_max;
-    if (is_create and hf.isAtLeast(.SHANGHAI) and tx.data.len > primitives.GasConstants.MaxInitcodeSize) return .initcode_size;
+    if (is_create and hf.isAtLeast(.SHANGHAI) and tx.data.len > evm_mod.hardfork_hooks.maxInitcodeSize(hf, primitives.GasConstants.MaxInitcodeSize)) return .initcode_size;
     const budget = StateGasReservoir.init(hf, tx.gas_limit, intrinsic_gas) orelse
         return if (exceedsTxGasLimitCap(hf, tx.gas_limit)) .gas_limit_cap else .intrinsic_gas;
 
@@ -2617,104 +2650,51 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             }
             defer if (blob_hashes_storage) |hashes| allocator.free(hashes);
 
-            // Calculate intrinsic gas cost
-            // Contract creation transactions cost 53000 base gas, regular transactions cost 21000
-            var intrinsic_gas: u64 = createAwareBaseGas(evm_instance.hardfork, to == null);
+            // Parse access list for EIP-2930 (Berlin+)
+            var access_list_entries_storage: ?[]primitives.AccessList.AccessListEntry = null;
+            defer if (access_list_entries_storage) |entries| freeAccessList(allocator, entries);
 
-            // Add calldata cost (4 gas per zero byte, 16/68 gas per non-zero byte)
-            // Also track counts for EIP-7623 floor calculation (Prague+)
-            // EIP-2028 (Istanbul): Reduced non-zero calldata cost from 68 to 16 gas
-            const non_zero_gas_cost = if (evm_instance.hardfork.isBefore(.ISTANBUL))
-                68 // Pre-Istanbul intrinsic gas for non-zero tx data bytes
-            else
-                primitives.GasConstants.TxDataNonZeroGas; // 16 for Istanbul+
-            var zero_bytes: u64 = 0;
-            var non_zero_bytes: u64 = 0;
-            for (tx_data) |byte| {
-                if (byte == 0) {
-                    intrinsic_gas += primitives.GasConstants.TxDataZeroGas; // 4
-                    zero_bytes += 1;
-                } else {
-                    intrinsic_gas += non_zero_gas_cost;
-                    non_zero_bytes += 1;
-                }
-            }
-
-            // EIP-7623 (Prague+): Calculate calldata floor gas cost
-            // Ensures transactions pay minimum based on calldata size
-            const calldata_floor_gas_cost = if (evm_instance.hardfork.isAtLeast(.PRAGUE)) blk: {
-                const tokens_in_calldata = zero_bytes + non_zero_bytes * 4;
-                const FLOOR_CALLDATA_COST: u64 = 10;
-                break :blk tokens_in_calldata * FLOOR_CALLDATA_COST + primitives.GasConstants.TxGas;
-            } else 0;
-
-            // EIP-3860 (Shanghai+): Add init code cost for contract creation transactions
-            // Cost is 2 gas per word (32 bytes) of init code
-            // Per execution-specs: create_cost = TX_CREATE_COST + init_code_cost(ulen(tx.data))
-            if (to == null and evm_instance.hardfork.isAtLeast(.SHANGHAI)) {
-                const init_code_words = (tx_data.len + 31) / 32;
-                const init_code_cost = @as(u64, @intCast(init_code_words)) * primitives.GasConstants.InitcodeWordGas;
-                intrinsic_gas += init_code_cost;
-            }
-
-            // Add authorization list cost if present (EIP-7702, Prague+)
-            if (tx.object.get("authorizationList")) |auth_list_json| {
-                if (auth_list_json == .array) {
-                    // Per EIP-7702: PER_EMPTY_ACCOUNT_COST (25000) per authorization in intrinsic gas
-                    // (refund of 12500 may occur during execution if authority account exists)
-                    const auth_count = auth_list_json.array.items.len;
-                    intrinsic_gas += @as(u64, @intCast(auth_count)) * primitives.Authorization.PER_EMPTY_ACCOUNT_COST;
-                }
-            }
-
-            // Add access list cost if present
-            // Note: Some tests use "accessList" (singular), others use "accessLists" (plural)
-            if (tx.object.get("accessList")) |access_list_json| {
-                // accessList is a single access list (blockchain tests)
-                if (access_list_json == .array) {
-                    for (access_list_json.array.items) |entry| {
-                        // Each entry costs ACCESS_LIST_ADDRESS_COST (2400 gas)
-                        const addr_cost = primitives.AccessList.ACCESS_LIST_ADDRESS_COST;
-                        intrinsic_gas += addr_cost;
-
-                        // Add cost for storage keys (1900 gas each)
-                        if (entry.object.get("storageKeys")) |keys| {
-                            if (keys == .array) {
-                                const keys_cost = @as(u64, @intCast(keys.array.items.len)) * primitives.AccessList.ACCESS_LIST_STORAGE_KEY_COST;
-                                intrinsic_gas += keys_cost;
-                            }
+            // Parse access list from either "accessList" (blockchain tests) or "accessLists" (state tests)
+            const has_access_list_singular = tx.object.get("accessList") != null;
+            const access_list_json_opt = tx.object.get("accessList") orelse tx.object.get("accessLists");
+            var access_list_param: ?primitives.AccessList.AccessList = if (access_list_json_opt) |access_list_data| blk: {
+                // Determine which format we have
+                const access_list_array = if (has_access_list_singular) blk2: {
+                    // Handle accessList (singular) - direct array
+                    if (access_list_data == .array) {
+                        break :blk2 access_list_data.array;
+                    }
+                    break :blk null;
+                } else blk2: {
+                    // Handle accessLists (plural): one list per data alternative
+                    if (access_list_data == .array and access_list_data.array.items.len > 0) {
+                        const selected = try selectAlternative(access_list_data, variant.data);
+                        if (selected == .array) {
+                            break :blk2 selected.array;
                         }
                     }
-                }
-            } else if (tx.object.get("accessLists")) |access_lists_json| {
-                // accessLists holds one access list per data alternative.
-                if (access_lists_json == .array and access_lists_json.array.items.len > 0) {
-                    const access_list_json = try selectAlternative(access_lists_json, variant.data);
-                    if (access_list_json == .array) {
-                        for (access_list_json.array.items) |entry| {
-                            // Each entry costs ACCESS_LIST_ADDRESS_COST (2400 gas)
-                            const addr_cost = primitives.AccessList.ACCESS_LIST_ADDRESS_COST;
-                            intrinsic_gas += addr_cost;
+                    break :blk null;
+                };
 
-                            // Add cost for storage keys (1900 gas each)
-                            if (entry.object.get("storageKeys")) |keys| {
-                                if (keys == .array) {
-                                    const keys_cost = @as(u64, @intCast(keys.array.items.len)) * primitives.AccessList.ACCESS_LIST_STORAGE_KEY_COST;
-                                    intrinsic_gas += keys_cost;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                const entries = try parseAccessListJson(allocator, access_list_array.items);
+                access_list_entries_storage = entries;
+                break :blk entries;
+            } else null;
 
-            // EIP-3860: For contract-creation transactions (to == null), enforce initcode size limit here.
-            // The per-word initcode gas has already been charged in intrinsic gas calculation above (lines 900-903).
+            const access_entries = access_list_param orelse &.{};
+            var key_count: u64 = 0;
+            for (access_entries) |entry| key_count += entry.storage_keys.len;
+            const auth_count: u64 = if (tx.object.get("authorizationList")) |list| list.array.items.len else 0;
+            const costs = intrinsicCosts(evm_instance.hardfork, sender, to, value, tx_data, access_entries.len, key_count, auth_count);
+            const intrinsic_gas = costs.execution;
+            const calldata_floor_gas_cost = costs.floor;
+
+            // EIP-3860 and EIP-7954: the maximum initcode length depends on the fork.
             if (to == null) {
                 if (hardfork) |hf| {
                     if (hf.isAtLeast(.SHANGHAI)) {
                         // EIP-3860: Check initcode size limit for create transactions
-                        if (tx_data.len > primitives.GasConstants.MaxInitcodeSize) {
+                        if (tx_data.len > evm_mod.hardfork_hooks.maxInitcodeSize(hf, primitives.GasConstants.MaxInitcodeSize)) {
                             // Transaction is invalid - initcode too large
                             // Check if test expects this exception
                             if (expectsRejection(expected_exception, .initcode_size)) {
@@ -2735,7 +2715,7 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             const static_exception = try staticTransactionException(test_case, evm_instance.hardfork);
             // Ensure gas_limit covers the intrinsic cost and, from Prague, the
             // EIP-7623 calldata floor (EELS: max(intrinsic, floor) > tx.gas).
-            if (txGasLimitTooLow(gas_limit, intrinsic_gas, calldata_floor_gas_cost)) {
+            if (!costs.fits(evm_instance.hardfork, gas_limit)) {
                 if (static_exception) |expected| {
                     if (std.mem.eql(u8, expected, "TransactionException.INTRINSIC_GAS_TOO_LOW")) continue;
                 }
@@ -2859,37 +2839,6 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
             // call that fails (for example out of gas at exactly intrinsic gas)
             // also reverts the transfer. The runner never pre-transfers value.
             const target_addr = to orelse primitives.ZERO_ADDRESS;
-
-            // Parse access list for EIP-2930 (Berlin+)
-            var access_list_entries_storage: ?[]primitives.AccessList.AccessListEntry = null;
-            defer if (access_list_entries_storage) |entries| freeAccessList(allocator, entries);
-
-            // Parse access list from either "accessList" (blockchain tests) or "accessLists" (state tests)
-            const has_access_list_singular = tx.object.get("accessList") != null;
-            const access_list_json_opt = tx.object.get("accessList") orelse tx.object.get("accessLists");
-            var access_list_param: ?primitives.AccessList.AccessList = if (access_list_json_opt) |access_list_data| blk: {
-                // Determine which format we have
-                const access_list_array = if (has_access_list_singular) blk2: {
-                    // Handle accessList (singular) - direct array
-                    if (access_list_data == .array) {
-                        break :blk2 access_list_data.array;
-                    }
-                    break :blk null;
-                } else blk2: {
-                    // Handle accessLists (plural): one list per data alternative
-                    if (access_list_data == .array and access_list_data.array.items.len > 0) {
-                        const selected = try selectAlternative(access_list_data, variant.data);
-                        if (selected == .array) {
-                            break :blk2 selected.array;
-                        }
-                    }
-                    break :blk null;
-                };
-
-                const entries = try parseAccessListJson(allocator, access_list_array.items);
-                access_list_entries_storage = entries;
-                break :blk entries;
-            } else null;
 
             // Process authorization list for EIP-7702 (Prague+), following
             // EELS `set_delegation`. Authorities are warm for the transaction.
@@ -3684,11 +3633,28 @@ const fixture_env =
     \\  "currentNumber": "0x01", "currentTimestamp": "0x03e8", "currentDifficulty": "0x00", "currentBaseFee": "0x00"}
 ;
 
+test "Amsterdam intrinsic base, access list surcharge and uniform floor match EELS" {
+    const a = testAddress(1);
+    const b = testAddress(2);
+    try testing.expectEqual(@as(u64, 12_000), intrinsicCosts(.AMSTERDAM, a, a, 1, &.{}, 0, 0, 0).execution);
+    try testing.expectEqual(@as(u64, 15_000), intrinsicCosts(.AMSTERDAM, a, b, 0, &.{}, 0, 0, 0).execution);
+    try testing.expectEqual(@as(u64, 21_000), intrinsicCosts(.AMSTERDAM, a, b, 1, &.{}, 0, 0, 0).execution);
+    try testing.expectEqual(@as(u64, 24_006), intrinsicCosts(.AMSTERDAM, a, null, 0, &.{0}, 0, 0, 0).execution);
+    const priced = intrinsicCosts(.AMSTERDAM, a, b, 0, &.{ 0, 1 }, 1, 1, 1);
+    try testing.expectEqual(@as(u64, 15_000 + 20 + 2900 + 2000 + 3328 + 7816), priced.execution);
+    try testing.expectEqual(@as(u64, 15_000 + 128 + 3328), priced.floor);
+    const old = intrinsicCosts(.OSAKA, a, b, 0, &.{ 0, 1 }, 1, 1, 1);
+    try testing.expectEqual(@as(u64, 21_000 + 20 + 2400 + 1900 + 25_000), old.execution);
+    try testing.expectEqual(@as(u64, 21_050), old.floor);
+    const above = IntrinsicCosts{ .execution = 15_000, .floor = TX_MAX_GAS_LIMIT + 1 };
+    try testing.expect(!above.fits(.AMSTERDAM, TX_MAX_GAS_LIMIT + 1));
+}
+
 test "Amsterdam EIP-8037: GAS sees only regular gas and SSTORE charges both budgets once" {
     // PUSH1 1 PUSH0 SSTORE GAS PUSH1 1 SSTORE STOP. With a 17M limit,
-    // GAS reads 2^24 - 21,000 - 5 - 12,100 - 2. At cap + 1, the first
+    // GAS reads 2^24 - 15,000 - 5 - 12,100 - 2. At cap + 1, the first
     // SSTORE spills another 97,919 from regular gas before GAS runs.
-    // Both pay 21,000 + 10 + 2 * (12,100 + 97,920) = 241,050.
+    // Both pay 15,000 + 10 + 2 * (12,100 + 97,920) = 235,050.
     const json = "{" ++ fixture_env ++
         \\,"pre": {
         \\  "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"balance": "100000000", "nonce": "0x00"},
@@ -3698,13 +3664,13 @@ test "Amsterdam EIP-8037: GAS sees only regular gas and SSTORE charges both budg
         \\  "to": "0x1000000000000000000000000000000000000000", "value": ["0x00"]},
         \\"post": {"Amsterdam": [
         \\  {"indexes": {"gas": 0}, "state": {
-        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99758950"},
-        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "241050"},
-        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16646190"}}}},
+        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99764950"},
+        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "235050"},
+        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16652190"}}}},
         \\  {"indexes": {"gas": 1}, "state": {
-        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99758950"},
-        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "241050"},
-        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16744109"}}}}
+        \\    "0xa94f5374fce5edbc8e2a8697c15331677e6ebf0b": {"nonce": "0x01", "balance": "99764950"},
+        \\    "0x2adc25665018aa1fe0e6bc666dac8fc2697ff9ba": {"balance": "235050"},
+        \\    "0x1000000000000000000000000000000000000000": {"storage": {"0x00": "0x01", "0x01": "16750109"}}}}
         \\]}}
     ;
     try runFixtureForTest(json);
