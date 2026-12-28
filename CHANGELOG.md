@@ -15,6 +15,7 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 
 ### Fixed
 - **BN254 multiplication (`0x07`)**: some specially constructed scalars crashed Debug and ReleaseSafe builds. The published WebAssembly files are not safe builds and returned correct results in tests.
+- **Frame reservation in safe builds**: the 1,025-frame list no longer gets filled with a debug pattern for each new `Evm`. Results are unchanged.
 - **Edge worker on Amsterdam**: `eth_estimateGas` and `eth_createAccessList` use the Amsterdam base charge, calldata floor and access list prices. They previously returned Osaka intrinsic gas.
 - **Empty accounts before Spurious Dragon**: when a nested call fails, an account that it created with a zero balance is now deleted from the host. It previously stayed as an existing empty account.
 - **EVMC host state**: storage, account access, transient storage, block hashes, child calls and selfdestructs go through the host's ABI 12 callbacks. `CREATE` and `CREATE2` children run the init code that the host supplies. The VM reports version 0.3.0.
