@@ -98,16 +98,43 @@ function toHexQuantity(value: bigint): Hex {
 }
 
 /** Forks whose transactions pay at least the EIP-7623 calldata floor. */
-const CALLDATA_FLOOR_FORKS: ReadonlySet<string> = new Set(["prague", "osaka", "amsterdam"]);
+const CALLDATA_FLOOR_FORKS: ReadonlySet<string> = new Set(["prague", "osaka"]);
+const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
 
 /** Transaction gas for `executionGas`: intrinsic cost plus execution, at least the calldata floor. */
 function transactionGas(callObj: RpcCallObject, hardfork: string, executionGas: bigint): bigint {
+  const data = hexToBytes(callObj.data ?? callObj.input ?? "0x");
   let tokens = 0n;
-  for (const byte of hexToBytes(callObj.data ?? callObj.input ?? "0x")) tokens += byte === 0 ? 1n : 4n;
+  for (const byte of data) tokens += byte === 0 ? 1n : 4n;
+  if (hardfork.toLowerCase() === "amsterdam") return amsterdamTransactionGas(callObj, data.length, tokens, executionGas);
   let gas = 21_000n + 4n * tokens + executionGas;
   for (const entry of callObj.accessList ?? []) gas += 2_400n + 1_900n * BigInt(entry.storageKeys?.length ?? 0);
   const floor = 21_000n + 10n * tokens;
   return CALLDATA_FLOOR_FORKS.has(hardfork.toLowerCase()) && floor > gas ? floor : gas;
+}
+
+/**
+ * Amsterdam reprices what a call pays before execution: the base charge (EIP-2780), the
+ * calldata floor (EIP-7976) and access lists (EIP-7981, EIP-8038). Gas for new state
+ * (EIP-8037) is part of `executionGas`.
+ */
+function amsterdamTransactionGas(callObj: RpcCallObject, dataLength: number, tokens: bigint, executionGas: bigint): bigint {
+  let base = 12_000n;
+  // A call to oneself pays neither for a second account nor for moving value.
+  if (callObj.to?.toLowerCase() !== (callObj.from ?? ZERO_ADDRESS).toLowerCase()) {
+    base += 3_000n;
+    if (parseHexQuantity(callObj.value, 0n) !== 0n) base += 6_000n;
+  }
+  let listGas = 0n;
+  let listDataGas = 0n;
+  for (const entry of callObj.accessList ?? []) {
+    const keys = BigInt(entry.storageKeys?.length ?? 0);
+    listGas += 2_900n + 2_000n * keys;
+    listDataGas += 64n * (20n + 32n * keys);
+  }
+  const gas = base + 4n * tokens + listGas + listDataGas + executionGas;
+  const floor = base + 64n * BigInt(dataLength) + listDataGas;
+  return floor > gas ? floor : gas;
 }
 
 /**

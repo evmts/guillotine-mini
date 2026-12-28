@@ -77,6 +77,31 @@ historical BLOCKHASH and SELFDESTRUCT balances. The experimental revision
 remains a separate policy difference. Guillotine rejects it and Mini
 selects its newest fork. Use an explicit, verified fork.
 
+### Results on 2026-12-28
+
+At [e12f6d63](https://github.com/evmts/guillotine-mini/commit/e12f6d635a4c27cc6e5adad2079c9825e3a0d4e5)
+Mini agrees with [Guillotine 4a93feef](https://github.com/evmts/guillotine/commit/4a93feef)
+on 41 of 42 cases, in 3,600 executions. Only the experimental revision
+still differs. The fixes are in [52d5f2e](https://github.com/evmts/guillotine-mini/commit/52d5f2e).
+
+Agreement between two related engines does not show that either is right, so
+the same cases also ran on [evmone 0.18.0](https://github.com/ethereum/evmone/releases/tag/v0.18.0).
+
+| Disagreement at 0672cdf1 | evmone 0.18.0 | Outcome |
+| --- | --- | --- |
+| `create-message` | Runs the init code in `code`, and leaves the 200 gas deposit to the client | Mini fixed |
+| `nested-value-call` | Same as Guillotine | Mini fixed |
+| `warm-slot-from-host` | Same as Guillotine | Mini fixed |
+| `transient-from-host` | Same as Guillotine | Mini fixed |
+| `blockhash` | Same as Guillotine | Mini fixed |
+| `selfdestruct` | Same as Guillotine | Mini fixed |
+| `experimental-revision` | Runs its newest fork, like Mini | Policy difference, kept |
+
+evmone matches the expected outcome in 38 of 42 cases. The other four are
+the experimental revision and three CREATE cases that charge the code deposit.
+To repeat the run, set `va` in `main` to `evmc_create_evmone`, `evmone` and
+`0.18.0`. evmone needs `GLIBCXX_3.4.32`, which Debian 12 does not have.
+
 ## Reproduce the fork checks
 
 The [Ethereum execution-specs tests v21.0.3](https://github.com/ethereum/execution-specs/releases/tag/tests%40v21.0.3)
@@ -90,8 +115,7 @@ zig build eest-runner -Doptimize=ReleaseFast -- \
   --dir="$EEST_FIXTURES_DIR" --fork=Osaka,Amsterdam --jobs=2 --show-failures=5 --json
 ```
 
-Amsterdam failures make the combined command exit nonzero. Use
-`--fork=Osaka` to isolate the supported fork. For Guillotine, run the
+Any failure makes the command exit nonzero. For Guillotine, run the
 following with the same fixtures.
 
 ```sh
@@ -102,14 +126,19 @@ following with the same fixtures.
 | Path | Fork | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
 | Guillotine native c524b139 | Osaka | 14,664 | 0 | 0 |
-| Mini native, before and after | Osaka | 14,664 | 0 | 0 |
-| Mini native, before and after | Amsterdam | 4,374 | 12,533 | 0 |
+| Mini native 0672cdf1 | Osaka | 14,664 | 0 | 0 |
+| Mini native 0672cdf1 | Amsterdam | 4,374 | 12,533 | 0 |
+| Mini native e12f6d63 | Osaka | 14,664 | 0 | 0 |
+| Mini native e12f6d63 | Amsterdam | 16,907 | 0 | 0 |
 
-Mini reported no parse errors. Amsterdam failures included rejected gas
-limits, balance mismatches and log hash mismatches. Guillotine's native
-runner excludes Amsterdam. The Osaka-only filter did not select any
-Amsterdam cases. Count Amsterdam as unsupported, even when the report
-shows zero skips for the Osaka run.
+Mini reported no parse errors. Most Amsterdam failures at 0672cdf1 came
+from the runner, which applied Osaka transaction gas. The engine also missed
+the state gas for a root value transfer to a new account
+([9632da6](https://github.com/evmts/guillotine-mini/commit/9632da61888a0bd065cb1da0e719aa7aecb33d48)).
+
+Guillotine's native runner excludes Amsterdam. The Osaka-only filter did not
+select any Amsterdam cases. Count Amsterdam as unsupported in Guillotine, even
+when the report shows zero skips for the Osaka run.
 
 ## Verify the WASM execution path
 
