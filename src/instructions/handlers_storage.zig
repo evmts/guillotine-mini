@@ -46,6 +46,19 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                 try evm.storage.ensureSlotLoaded(frame.address, key);
             }
         }
+
+        /// The slot's value at transaction start. An EVMC host performs the write here,
+        /// because its answer sets the price.
+        inline fn originalValue(frame: *FrameType, evm: anytype, key: u256, current: u256, value: u256) u256 {
+            if (EvmcFrame.get(evm)) |external| return external.setStorage(frame.address, key, current, value);
+            return evm.storage.get_original(frame.address, key);
+        }
+
+        inline fn store(frame: *FrameType, evm: anytype, key: u256, current: u256, value: u256) FrameType.EvmError!void {
+            if (EvmcFrame.get(evm) == null) try evm.storage.set(frame.address, key, value);
+            try evm.observeStorage(frame, key, current, value, false);
+        }
+
         /// SLOAD opcode (0x54) - Load word from storage
         pub noinline fn sload(frame: *FrameType) FrameType.EvmError!void {
             const evm = frame.getEvm();
@@ -72,8 +85,8 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             current_value: u256,
         ) FrameType.EvmError!void {
             const schedule = hardfork_hooks.GasSchedule.forFork(evm.hardfork);
-            const original_value = evm.storage.get_original(frame.address, key);
             const access_cost = try evm.accessStorageSlot(frame.address, key);
+            const original_value = originalValue(frame, evm, key, current_value, value);
             const is_cold = access_cost == schedule.cold_storage_access;
 
             const base_access = if (is_cold) schedule.cold_storage_access else schedule.warm_access;
@@ -104,8 +117,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                 }
             }
 
-            try evm.storage.set(frame.address, key, value);
-            try evm.observeStorage(frame, key, current_value, value, false);
+            try store(frame, evm, key, current_value, value);
             frame.pc += 1;
         }
 
@@ -137,8 +149,8 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             }
 
             const is_berlin = evm.hardfork.isAtLeast(.BERLIN);
-            const original_value = if (is_istanbul) evm.storage.get_original(frame.address, key) else 0;
             const access_cost = try evm.accessStorageSlot(frame.address, key);
+            const original_value = originalValue(frame, evm, key, current_value, value);
             const gas_cost = if (is_istanbul)
                 GasConstants.sstoreGasCostWithHardfork(
                     current_value,
@@ -179,8 +191,7 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
                 evm.add_refund(15000);
             }
 
-            try evm.storage.set(frame.address, key, value);
-            try evm.observeStorage(frame, key, current_value, value, false);
+            try store(frame, evm, key, current_value, value);
             frame.pc += 1;
         }
 

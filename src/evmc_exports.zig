@@ -230,18 +230,7 @@ fn buildParams(msg: *const Msg, input: []const u8) ?CallParams {
     };
 }
 
-fn forwardLogs(h: *const HostIf, ctx: ?*HostCtx, logs: []const primitives.logs.Log) void {
-    for (logs) |lg| {
-        const a = Addr.fromAddress(lg.address);
-        var topics: [4]B32 = undefined;
-        const n = @min(lg.topics.len, 4);
-        for (lg.topics[0..n], 0..) |t, i| topics[i] = B32.fromU256(t);
-        const dp: ?[*]const u8 = if (lg.data.len > 0) lg.data.ptr else null;
-        h.emit_log(ctx, &a, dp, lg.data.len, &topics, n);
-    }
-}
-
-fn toEvmcResult(res: CallResult) Res {
+fn toEvmcResult(res: CallResult, gas_refund: i64) Res {
     var out_p: ?[*]const u8 = null;
     var rel: ?evmc.EvmcReleaseResultFn = null;
     if (res.output.len > 0) {
@@ -252,7 +241,7 @@ fn toEvmcResult(res: CallResult) Res {
     return .{
         .status_code = mapStatus(res),
         .gas_left = std.math.cast(i64, res.gas_left) orelse std.math.maxInt(i64),
-        .gas_refund = std.math.cast(i64, res.refund_counter) orelse std.math.maxInt(i64),
+        .gas_refund = gas_refund,
         .output_data = out_p,
         .output_size = res.output.len,
         .release = rel,
@@ -321,7 +310,7 @@ fn executeCb(
         .is_static = (msg.flags & evmc.EVMC_STATIC) != 0,
     });
     // Guillotine's EVMC contract includes code validation and deposit gas.
-    // Never charge for reverted init code or forward logs from a failed deposit.
+    // Never charge for reverted init code. The host discards the logs of a failed deposit.
     if (creating and res.success) {
         switch (evm_inst.evaluateCodeDeposit(res.output, res.gas_left, 0, 0, 0)) {
             .err => |e| return errRes(if (e == error.InvalidBytecode) .contract_validation_failure else .out_of_gas),
@@ -331,8 +320,9 @@ fn executeCb(
             },
         }
     }
-    if (host_p) |h| if (res.success and res.logs.len > 0) forwardLogs(h, ctx, res.logs);
-    return toEvmcResult(res);
+    // One message can take back a refund that an earlier message earned, so the
+    // signed counter goes to the host. `res.refund_counter` stops at zero.
+    return toEvmcResult(res, if (res.success) evm_inst.gas_refund else 0);
 }
 
 test "evmc vtable lifecycle, execution, osaka CLZ, revert, and host callbacks" {
@@ -518,6 +508,122 @@ fn checkHostChildren(vm: *EvmcVm, br: *evmc.EvmcHostBridge, parent: Msg) !void {
     defer if (limit.release) |rel| rel(&limit);
     try t.expectEqual(SC.success, limit.status_code);
     try t.expect(capture.msg == null);
+}
+
+/// One slot shared by every address, which is all these tests need.
+const OneSlotHost = struct {
+    slot: u256 = 0,
+    const vtable: HostInterface.VTable = .{
+        .getBalance = balance,
+        .setBalance = setBalance,
+        .getCode = code,
+        .setCode = setCode,
+        .getStorage = load,
+        .setStorage = store,
+        .getNonce = nonce,
+        .setNonce = setNonce,
+    };
+    fn balance(_: *anyopaque, _: Address) u256 {
+        return 0;
+    }
+    fn setBalance(_: *anyopaque, _: Address, _: u256) void {}
+    fn code(_: *anyopaque, _: Address) []const u8 {
+        return &.{};
+    }
+    fn setCode(_: *anyopaque, _: Address, _: []const u8) void {}
+    fn load(p: *anyopaque, _: Address, _: u256) u256 {
+        return @as(*OneSlotHost, @ptrCast(@alignCast(p))).slot;
+    }
+    fn store(p: *anyopaque, _: Address, _: u256, value: u256) void {
+        @as(*OneSlotHost, @ptrCast(@alignCast(p))).slot = value;
+    }
+    fn nonce(_: *anyopaque, _: Address) u64 {
+        return 0;
+    }
+    fn setNonce(_: *anyopaque, _: Address, _: u64) void {}
+};
+
+test "EVMC logs reach the host in execution order around a child call" {
+    const t = std.testing;
+    const vm = evmc_create_guillotine_mini() orelse return error.OutOfMemory;
+    defer vm.destroy(vm);
+    var state = OneSlotHost{};
+    var br = evmc.EvmcHostBridge.init(t.allocator, .{ .ptr = &state, .vtable = &OneSlotHost.vtable }, .{});
+    defer br.deinit();
+    const Child = struct {
+        vm: *EvmcVm,
+        bridge: *evmc.EvmcHostBridge,
+        fn run(ctx: ?*anyopaque, msg: *const Msg) Res {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            const log = [_]u8{ 0x5f, 0x5f, 0xa0 };
+            return self.vm.execute(self.vm, evmc.EvmcHostBridge.hostInterface(), self.bridge.hostContext(), .osaka, msg, &log, log.len);
+        }
+    };
+    var child = Child{ .vm = vm, .bridge = &br };
+    br.call_handler = Child.run;
+    br.call_handler_ctx = &child;
+
+    var msg = std.mem.zeroes(Msg);
+    msg.gas = 100_000;
+    msg.recipient = Addr.fromAddress(Address.fromU256(0x200));
+    msg.code_address = msg.recipient;
+    // LOG1(topic 7), CALL(0xffff, 0x300, 0, 0, 0, 0, 0), POP, LOG0 of one byte
+    const code = [_]u8{ 0x60, 0x07, 0x5f, 0x5f, 0xa1, 0x5f, 0x5f, 0x5f, 0x5f, 0x5f, 0x61, 0x03, 0x00, 0x61, 0xff, 0xff, 0xf1, 0x50, 0x60, 0x01, 0x5f, 0xa0 };
+    const res = vm.execute(vm, evmc.EvmcHostBridge.hostInterface(), br.hostContext(), .osaka, &msg, &code, code.len);
+    defer if (res.release) |rel| rel(&res);
+    try t.expectEqual(SC.success, res.status_code);
+    try t.expectEqual(@as(usize, 3), br.logs.items.len);
+    for ([_]u256{ 0x200, 0x300, 0x200 }, [_]usize{ 1, 0, 0 }, [_]usize{ 0, 0, 1 }, br.logs.items) |address, topics, size, entry| {
+        try t.expectEqual(Address.fromU256(address), entry.address);
+        try t.expectEqual(topics, entry.topics.len);
+        try t.expectEqual(size, entry.data.len);
+    }
+    try t.expectEqual(@as(u8, 7), br.logs.items[0].topics[0][31]);
+}
+
+test "EVMC SSTORE gas and refunds follow the slot across messages of one transaction" {
+    const t = std.testing;
+    const vm = evmc_create_guillotine_mini() orelse return error.OutOfMemory;
+    defer vm.destroy(vm);
+    var msg = std.mem.zeroes(Msg);
+    msg.gas = 100_000;
+    msg.recipient = Addr.fromAddress(Address.fromU256(0x200));
+    msg.code_address = msg.recipient;
+    const Write = struct { value: u8, gas: i64, refund: i64 };
+    // EIP-2929, EIP-2200 and EIP-3529: the first access adds 2,100.
+    const transactions = [_]struct { original: u256, writes: []const Write }{
+        .{ .original = 0, .writes = &.{
+            .{ .value = 1, .gas = 22_100, .refund = 0 },
+            .{ .value = 2, .gas = 100, .refund = 0 },
+            .{ .value = 2, .gas = 100, .refund = 0 },
+            .{ .value = 0, .gas = 100, .refund = 19_900 },
+        } },
+        .{ .original = 10, .writes = &.{
+            .{ .value = 11, .gas = 5_000, .refund = 0 },
+            .{ .value = 12, .gas = 100, .refund = 0 },
+            .{ .value = 0, .gas = 100, .refund = 4_800 },
+            .{ .value = 1, .gas = 100, .refund = -4_800 },
+            .{ .value = 0, .gas = 100, .refund = 4_800 },
+            .{ .value = 2, .gas = 100, .refund = -4_800 },
+            .{ .value = 10, .gas = 100, .refund = 2_800 },
+            .{ .value = 0, .gas = 2_900, .refund = 4_800 },
+            .{ .value = 10, .gas = 100, .refund = -2_000 },
+        } },
+    };
+    for (transactions) |tx| {
+        var state = OneSlotHost{ .slot = tx.original };
+        var br = evmc.EvmcHostBridge.init(t.allocator, .{ .ptr = &state, .vtable = &OneSlotHost.vtable }, .{});
+        defer br.deinit();
+        for (tx.writes) |write| {
+            const code = [_]u8{ 0x60, write.value, 0x5f, 0x55 }; // 3 + 2 + SSTORE
+            const res = vm.execute(vm, evmc.EvmcHostBridge.hostInterface(), br.hostContext(), .osaka, &msg, &code, code.len);
+            defer if (res.release) |rel| rel(&res);
+            try t.expectEqual(SC.success, res.status_code);
+            try t.expectEqual(write.gas + 5, msg.gas - res.gas_left);
+            try t.expectEqual(write.refund, res.gas_refund);
+            try t.expectEqual(@as(u256, write.value), state.slot);
+        }
+    }
 }
 
 test "EVMC host owns value transfer and supplies the frame address and static flag" {

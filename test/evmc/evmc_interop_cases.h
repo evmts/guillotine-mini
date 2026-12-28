@@ -83,6 +83,18 @@ static const Case CASES[] = {
     {.name = "nested-delegatecall", .rev = EVMC_OSAKA, .gas = GAS, .nested = true,
      .code = "5f5f5f5f" PUSH_INNER "620186a0f4" RET, .inner_code = "600760015500",
      .want = {0, 24733, 0, WORD_1, "sc0[01]=07;"}},
+    /* LOG0 2+2+375 three times, CALL 10+3+3+2600, POP 2 */
+    {.name = "logs-around-child", .rev = EVMC_OSAKA, .gas = GAS, .nested = true,
+     .code = "5f5fa05f5f5f5f5f" PUSH_INNER "620186a0f1505f5fa000", .inner_code = "5f5fa000",
+     .want = {0, 3755, 0, "", "lc0();lc1();lc0();"}},
+    /* 0->1 3+2+22100, DELEGATECALL 8+3+3+2600, 1->2 in the child 3+2+100, POP 2 */
+    {.name = "slot-written-by-child", .rev = EVMC_OSAKA, .gas = GAS, .nested = true,
+     .code = "60015f555f5f5f5f" PUSH_INNER "620186a0f45000", .inner_code = "60025f5500",
+     .want = {0, 24826, 0, "", "sc0[0]=02;"}},
+    /* 10->0 2+2+5000 refunds 4800, DELEGATECALL 2614, 0->10 in the child 105 takes back 2000, POP 2 */
+    {.name = "child-takes-back-refund", .rev = EVMC_OSAKA, .gas = GAS, .nested = true, .setup = slot0_is_10,
+     .code = "5f5f555f5f5f5f" PUSH_INNER "620186a0f45000", .inner_code = "600a5f5500",
+     .want = {0, 7725, 2800, "", "sc0[0]=0a;"}},
     /* 5 + 13; the host has moved the value before it runs the message */
     {.name = "value-already-moved", .rev = EVMC_OSAKA, .gas = GAS, .value = 100, .setup = outer_has_100, .code = "47" RET,
      .want = {0, 18, 0, "0000000000000000000000000000000000000000000000000000000000000064", ""}},

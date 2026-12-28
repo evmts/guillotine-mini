@@ -9,10 +9,15 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 ### Added
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
+### Changed
+- **Breaking: Zig 0.17.1 is the minimum version** for Zig consumers. 0.2.1 needed 0.15.1.
+- **TypeScript declarations** are compiled. `types` points at `dist/*.d.ts` instead of the `ts/*.ts` sources.
+
 ### Fixed
 - **Empty accounts before Spurious Dragon**: when a nested call fails, an account that it created with a zero balance is now deleted from the host. It previously stayed as an existing empty account.
 - **EVMC host state**: storage, account access, transient storage, block hashes, child calls and selfdestructs go through the host's ABI 12 callbacks. `CREATE` and `CREATE2` children run the init code that the host supplies. The VM reports version 0.3.0.
-- **Amsterdam fixtures**: transaction gas is split into regular and state gas, state charges settle on both fixture paths, and failed delegation preparation rolls back.
+- **EVMC logs, storage gas and refunds**: each log reaches the host when it is emitted, so logs keep their order around child calls. `SSTORE` gas and refunds follow the write status that the host returns, so they stay correct when several messages of a transaction write the same slot. `gas_refund` can be negative.
+- **Amsterdam gas**: a value transfer to an empty account charges state gas for the new account, so `gasUsed` changes on this fork. Transaction gas is split into regular and state gas, state charges settle on both fixture paths, and failed delegation preparation rolls back.
 - **Workers**: a failed JSON-RPC call or Genesis error is reported to the caller instead of being lost.
 - Forked storage now retains committed writes and clears across calls. Reverted writes leave seeded values intact.
 - Wait for asynchronous execution before using synchronous methods on the same handle. The SDK rejects overlapping synchronous access.

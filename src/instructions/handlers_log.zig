@@ -1,5 +1,6 @@
 /// Log opcode handlers for the EVM (LOG0-LOG4)
 const std = @import("std");
+const EvmcFrame = @import("../evmc_frame.zig");
 const HandlerConfig = @import("frame_interface.zig").HandlerConfig;
 const primitives = @import("voltaire");
 const GasConstants = primitives.GasConstants;
@@ -61,7 +62,9 @@ pub fn HandlersWithConfig(FrameType: type, comptime config: HandlerConfig) type 
             const data_slice: []u8 = if (range) |r| try frame.readMemoryAlloc(alloc, r) else &[_]u8{};
             const topics_slice: []u256 = if (topic_count > 0) try alloc.dupe(u256, topics_tmp[0..topic_count]) else &[_]u256{};
 
-            try evm.logs.append(alloc, call_result.Log{
+            if (EvmcFrame.get(evm)) |external| {
+                external.emitLog(frame.address, topics_slice, data_slice);
+            } else try evm.logs.append(alloc, call_result.Log{
                 .address = frame.address,
                 .topics = topics_slice,
                 .data = data_slice,

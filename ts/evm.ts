@@ -308,8 +308,26 @@ export class GuillotineEvm {
       if (hdr) this.applyBlockContext({ blockNumber: hdr.number, timestamp: hdr.timestamp, gasLimit: hdr.gasLimit, baseFee: hdr.baseFeePerGas, coinbase: hdr.coinbase, prevRandao: hdr.prevRandao });
     }
     this.configureCall(params);
-    const outcome = await driveAsyncExecution(this.bridge, h, provider, { blockTag: rawTag });
-    return this.readResult(outcome.stateChangesJson);
+    try {
+      const outcome = await driveAsyncExecution(this.bridge, h, provider, { blockTag: rawTag });
+      return this.readResult(outcome.stateChangesJson);
+    } catch (error) {
+      try { this.cancelSuspended(h); } catch { /* report the original failure */ }
+      throw error;
+    }
+  }
+  /**
+   * Cancel a transaction left suspended on a data request. The C API rolls one back only when
+   * the next call starts, and until then it rejects the block and transaction setters that
+   * the next call needs. So start a call that cannot run: a transfer the caller cannot pay for
+   * fails before it touches any state.
+   */
+  private cancelSuspended(h: number): void {
+    const context = new Uint8Array(72).fill(0xff, 40); // zero caller, zero target, value 2^256-1
+    this.bridge.withBytes(context, (p) => {
+      const api = this.bridge.exports;
+      if (api.evm_set_execution_context(h, 0n, p, p + 20, p + 40, 0, 0) !== 0) api.evm_execute(h);
+    });
   }
   trace(params: CallOptions, opts: TraceOptions = {}): Promise<Eip3155TraceResult> {
     const api = this.bridge.exports;
