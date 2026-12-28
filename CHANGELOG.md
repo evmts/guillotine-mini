@@ -14,6 +14,7 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **TypeScript declarations** are compiled. `types` points at `dist/*.d.ts` instead of the `ts/*.ts` sources.
 
 ### Fixed
+- **BN254 multiplication (`0x07`)**: some specially constructed scalars crashed Debug and ReleaseSafe builds. The published WebAssembly files are not safe builds and returned correct results in tests.
 - **Empty accounts before Spurious Dragon**: when a nested call fails, an account that it created with a zero balance is now deleted from the host. It previously stayed as an existing empty account.
 - **EVMC host state**: storage, account access, transient storage, block hashes, child calls and selfdestructs go through the host's ABI 12 callbacks. `CREATE` and `CREATE2` children run the init code that the host supplies. The VM reports version 0.3.0.
 - **EVMC logs, storage gas and refunds**: each log reaches the host when it is emitted, so logs keep their order around child calls. `SSTORE` gas and refunds follow the write status that the host returns, so they stay correct when several messages of a transaction write the same slot. `gas_refund` can be negative. The host must discard the storage writes and logs of a message that fails. Mini no longer undoes or withholds them itself.
