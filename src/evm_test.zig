@@ -4683,6 +4683,50 @@ test "Amsterdam EIP-8037: reservoir draw, spill, stipend sentry, LIFO revert, ha
     try testing.expectEqual(@as(u64, 0), vm.getStateGasUsed());
 }
 
+test "Amsterdam EIP-8037: root transfer charges NEW_ACCOUNT once and restores state gas on failure" {
+    const testing = std.testing;
+    const sender = primitives.Address.fromU256(0x1100);
+    const recipient = primitives.Address.fromU256(0x2200);
+    var vm: Evm = undefined;
+    try vm.init(testing.allocator, null, .AMSTERDAM, null, sender, 0, null);
+    defer vm.deinit();
+    try vm.balances.put(sender, 10);
+
+    const zero = vm.call(.{ .call = .{ .caller = sender, .to = recipient, .value = 0, .input = &.{}, .gas = 5 } });
+    try testing.expect(zero.success);
+    try testing.expectEqual(@as(u64, 5), zero.gas_left);
+
+    vm.setStateGasReservoir(100_000);
+    const short = vm.call(.{ .call = .{ .caller = sender, .to = recipient, .value = 1, .input = &.{}, .gas = 83_599 } });
+    try testing.expect(!short.success);
+    try testing.expectEqual(@as(u64, 0), short.gas_left);
+    try testing.expectEqual(@as(u64, 100_000), vm.getStateGasReservoir());
+    try testing.expectEqual(@as(u64, 0), vm.getStateGasUsed());
+    try testing.expectEqual(@as(u256, 10), vm.get_balance(sender));
+    try testing.expectEqual(@as(u256, 0), vm.get_balance(recipient));
+    try testing.expectEqual(@as(usize, 0), short.logs.len);
+
+    vm.setStateGasReservoir(100_000);
+    const fresh = vm.call(.{ .call = .{ .caller = sender, .to = recipient, .value = 1, .input = &.{}, .gas = 83_601 } });
+    try testing.expect(fresh.success);
+    try testing.expectEqual(@as(u64, 1), fresh.gas_left);
+    try testing.expectEqual(@as(u64, 0), vm.getStateGasReservoir());
+    try testing.expectEqual(@as(u64, 183_600), vm.getStateGasUsed());
+    const repeat = vm.call(.{ .call = .{ .caller = sender, .to = recipient, .value = 1, .input = &.{}, .gas = 5 } });
+    try testing.expect(repeat.success);
+    try testing.expectEqual(@as(u64, 5), repeat.gas_left);
+    try testing.expectEqual(@as(u64, 0), vm.getStateGasUsed());
+    try testing.expectEqual(@as(u256, 2), vm.get_balance(recipient));
+
+    // SHA-256 cannot run in one gas. A failed precompile retains neither the transfer nor its state charge.
+    vm.setStateGasReservoir(200_000);
+    const failed = vm.call(.{ .call = .{ .caller = sender, .to = primitives.Address.fromU256(2), .value = 1, .input = &.{}, .gas = 1 } });
+    try testing.expect(!failed.success);
+    try testing.expectEqual(@as(u64, 200_000), vm.getStateGasReservoir());
+    try testing.expectEqual(@as(u64, 0), vm.getStateGasUsed());
+    try testing.expectEqual(@as(u256, 8), vm.get_balance(sender));
+}
+
 test "Amsterdam EIP-7708: ETH transfer logs on EOA, CALL, CREATE, SELFDESTRUCT, revert drop, and Osaka gate" {
     const testing = std.testing;
     const alice = primitives.Address.fromU256(0x1070);
@@ -4696,6 +4740,7 @@ test "Amsterdam EIP-7708: ETH transfer logs on EOA, CALL, CREATE, SELFDESTRUCT, 
     try vm.balances.put(alice, 1_000);
 
     // 1. Plain EOA transfer (empty bytecode!) emits 1 Transfer LOG3 from 0xff..fe
+    vm.setStateGasReservoir(183_600);
     const eoa_res = vm.call(.{ .call = .{ .caller = alice, .to = bob, .value = 250, .input = &.{}, .gas = 50_000 } });
     try testing.expect(eoa_res.success);
     try testing.expectEqual(@as(usize, 1), eoa_res.logs.len);

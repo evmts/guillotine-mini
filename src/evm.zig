@@ -1888,7 +1888,9 @@ pub fn Evm(comptime config: EvmConfig) type {
             const bytecode = resolved.code;
             const address = params.get_to().?;
             const value = callValue(params);
-            const gas = params.getGas();
+            const initial_reservoir = self.state_gas_reservoir;
+            var budget = hardfork_hooks.StateGasReservoir{ .gas_left = params.getGas(), .reservoir = initial_reservoir };
+            var new_account_cost: u64 = 0;
             const caller = params.getCaller();
             const calldata = params.getInput();
             const transfers_value = params == .call;
@@ -1901,12 +1903,19 @@ pub fn Evm(comptime config: EvmConfig) type {
             if (value > 0 and requires_balance) {
                 if (self.get_balance(caller) < value) return self.failed(0, error.InsufficientBalance);
                 if (transfers_value) {
+                    // EIP-8037: only the first transfer that brings a recipient to life
+                    // buys state. Hosted messages leave the transfer to their host.
+                    if (hardfork_hooks.supportsStateGas(self.hardfork) and self.accountIsEmpty(address)) {
+                        new_account_cost = hardfork_hooks.GasSchedule.forFork(self.hardfork).new_account.state;
+                        budget.chargeState(new_account_cost) catch |err| return self.failAndRevertWithError(&cp, err);
+                    }
                     self.transferValue(caller, address, value) catch |err| return self.failAndRevertWithError(&cp, err);
                 }
             }
 
             // Note: intrinsic gas is deducted by the caller before this function runs.
 
+            const gas = budget.gas_left;
             if (bytecode.len == 0) {
                 var gas_left = gas;
                 var output: []const u8 = &[_]u8{};
@@ -1926,30 +1935,21 @@ pub fn Evm(comptime config: EvmConfig) type {
                     self.touchCallTarget(address) catch |err| return self.failAndRevertWithError(&cp, err);
                 }
                 if (self.oom_latch.tripped) return self.failAndRevertWithError(&cp, error.OutOfMemory);
-                if (self.logs.items.len > 0) {
-                    var result = CallResult.success_with_logs(
-                        result_alloc,
-                        gas_left,
-                        output,
-                        self.logs.items,
-                    ) catch |err| return self.failAndRevertWithError(&cp, err);
-                    result.refund_counter = self.get_effective_refund();
-                    if (self.revert_after_call) self.revertBestEffort(&cp) else self.commitTransaction();
-                    return result;
-                }
+                var result = if (self.logs.items.len > 0)
+                    CallResult.success_with_logs(result_alloc, gas_left, output, self.logs.items) catch |err| return self.failAndRevertWithError(&cp, err)
+                else
+                    CallResult{ .success = true, .gas_left = gas_left, .output = output };
+                result.refund_counter = self.get_effective_refund();
+                // Commit the meter only after precompile execution and log allocation succeed.
+                self.state_gas_reservoir = budget.reservoir;
+                self.state_gas_used = new_account_cost;
                 if (self.revert_after_call) self.revertBestEffort(&cp) else self.commitTransaction();
-                return CallResult{
-                    .success = true,
-                    .gas_left = gas_left,
-                    .output = output,
-                    .refund_counter = self.get_effective_refund(),
-                };
+                return result;
             }
 
             // Gas above i64::MAX cannot be spent; cap instead of trapping on the cast.
             const frame_gas = std.math.cast(i64, gas) orelse std.math.maxInt(i64);
             if (!self.canPushFrame()) return self.failAndRevertWithError(&cp, error.OutOfMemory);
-            const initial_reservoir = self.state_gas_reservoir;
             var top_frame = FrameType.initLazy(
                 self.tx_arena.allocator(),
                 bytecode,
@@ -1962,7 +1962,9 @@ pub fn Evm(comptime config: EvmConfig) type {
                 self.hardfork,
                 is_static,
             ) catch |err| return self.failAndRevertWithError(&cp, err);
-            top_frame.state_gas_reservoir = initial_reservoir;
+            top_frame.state_gas_reservoir = budget.reservoir;
+            top_frame.state_gas_spilled = params.getGas() - gas;
+            top_frame.state_gas_used = @intCast(new_account_cost);
             self.frames.appendAssumeCapacity(top_frame);
             self.attachFrame(observed, resolved.address);
 
