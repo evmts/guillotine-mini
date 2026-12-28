@@ -470,6 +470,65 @@ fn applyAuthorization(host: *TestHost, tx_chain_id: u256, auth: AuthorizationTup
     return if (existed) .applied_to_existing_account else .applied_to_new_account;
 }
 
+/// EELS set_delegation charges a write once per authority and state once
+/// per new designation. A clear leaves both charges paid for this transaction.
+const AuthorizationMeter = struct {
+    before: HostSnapshot,
+    paid: std.AutoHashMap(Address, bool),
+
+    fn init(allocator: std.mem.Allocator, host: *TestHost) !AuthorizationMeter {
+        return .{
+            .before = try HostSnapshot.capture(allocator, host),
+            .paid = std.AutoHashMap(Address, bool).init(allocator),
+        };
+    }
+
+    fn deinit(self: *AuthorizationMeter) void {
+        self.before.deinit();
+        self.paid.deinit();
+    }
+
+    /// Called only for accepted tuples. A false return aborts preparation
+    /// and the caller restores the entire list, including this tuple.
+    fn charge(self: *AuthorizationMeter, budget: *StateGasReservoir, authority: Address, new_account: bool, sets_code: bool, write_in_base: bool) !bool {
+        const schedule = evm_mod.hardfork_hooks.GasSchedule.forFork(Hardfork.AMSTERDAM);
+        if (new_account) budget.chargeState(schedule.new_account.state) catch return false;
+        const entry = try self.paid.getOrPut(authority);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = isDelegationDesignator(self.before.code.get(authority) orelse &.{});
+            if (!write_in_base) {
+                if (budget.gas_left < schedule.account_write) return false;
+                budget.gas_left -= schedule.account_write;
+            }
+        }
+        if (sets_code and !entry.value_ptr.*) {
+            budget.chargeState(schedule.per_auth_base.state) catch return false;
+            entry.value_ptr.* = true;
+        }
+        return true;
+    }
+};
+
+/// Amsterdam charges the top-level delegate access before dispatch, including
+/// when the designation was installed by an earlier transaction. The EVM
+/// warms the resolved address when it enters the call.
+fn chargeDelegateAccess(hf: Hardfork, host: *TestHost, sender: Address, recipient: Address, coinbase: Address, access_list: []const primitives.AccessList.AccessListEntry, budget: *StateGasReservoir) bool {
+    if (hf.isBefore(.AMSTERDAM)) return true;
+    const delegate = evm_mod.evm.parseDelegation(host.code.get(recipient) orelse &.{}) orelse return true;
+    const schedule = evm_mod.hardfork_hooks.GasSchedule.forFork(hf);
+    var warm = delegate.equals(sender) or delegate.equals(recipient) or delegate.equals(coinbase) or evm_mod.evm.isPrecompileAddress(delegate, hf);
+    for (access_list) |entry| {
+        if (delegate.equals(entry.address)) {
+            warm = true;
+            break;
+        }
+    }
+    const cost = if (warm) schedule.warm_access else schedule.cold_account_access;
+    if (budget.gas_left < cost) return false;
+    budget.gas_left -= cost;
+    return true;
+}
+
 /// secp256k1 group order.
 const SECP256K1N: u256 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
@@ -1908,24 +1967,31 @@ fn processRlpTransaction(
 
     evm_instance.gas_price = effective_gas_price;
     evm_instance.origin = tx.sender;
-    evm_instance.setAccessList(tx.access_list);
+    var dispatch = budget;
+    const ready = if (tx.to) |recipient|
+        chargeDelegateAccess(hf, test_host, tx.sender, recipient, evm_instance.block_context.block_coinbase, tx.access_list, &dispatch)
+    else
+        true;
+    const execution_gas_used = if (ready) blk: {
+        evm_instance.setAccessList(tx.access_list);
 
-    evm_instance.setStateGasReservoir(budget.reservoir);
-    const result = if (tx.to) |to| evm_instance.call(.{ .call = .{
-        .caller = tx.sender,
-        .to = to,
-        .value = tx.value,
-        .input = tx.data,
-        .gas = budget.gas_left,
-    } }) else evm_instance.call(.{ .create = .{
-        .caller = tx.sender,
-        .value = tx.value,
-        .init_code = tx.data,
-        .gas = budget.gas_left,
-    } });
+        evm_instance.setStateGasReservoir(dispatch.reservoir);
+        const result = if (tx.to) |to| evm_instance.call(.{ .call = .{
+            .caller = tx.sender,
+            .to = to,
+            .value = tx.value,
+            .input = tx.data,
+            .gas = dispatch.gas_left,
+        } }) else evm_instance.call(.{ .create = .{
+            .caller = tx.sender,
+            .value = tx.value,
+            .init_code = tx.data,
+            .gas = dispatch.gas_left,
+        } });
 
-    const execution_gas_used = budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
-    const refund_counter: u64 = if (evm_instance.gas_refund > 0) @intCast(evm_instance.gas_refund) else 0;
+        break :blk budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
+    } else budget.gas_left;
+    const refund_counter: u64 = if (ready and evm_instance.gas_refund > 0) @intCast(evm_instance.gas_refund) else 0;
     const settlement = settleTxGas(hf, tx.gas_limit, intrinsic_gas + execution_gas_used, refund_counter, calldata_floor);
 
     const balance_after = test_host.balances.get(tx.sender) orelse 0;
@@ -2842,6 +2908,16 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
 
             // Process authorization list for EIP-7702 (Prague+), following
             // EELS `set_delegation`. Authorities are warm for the transaction.
+            // Take the checkpoint after gas purchase and the sender nonce.
+            // A preparation failure undoes all authorizations. A later REVERT
+            // in dispatched code preserves them and their gas charges.
+            var dispatch = budget;
+            var ready = true;
+            var meter: ?AuthorizationMeter = if (evm_instance.hardfork.isAtLeast(.AMSTERDAM) and auth_count > 0)
+                try AuthorizationMeter.init(allocator, &test_host)
+            else
+                null;
+            defer if (meter) |*m| m.deinit();
             var auth_refund_count: u64 = 0;
             var warm_authorities: std.ArrayList(Address) = .empty;
             defer warm_authorities.deinit(allocator);
@@ -2887,7 +2963,13 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                             .nonce = auth_nonce,
                             .authority = authority,
                         });
-                        if (outcome == .applied_to_existing_account) auth_refund_count += 1;
+                        if (outcome == .skipped) continue;
+                        if (meter) |*m| {
+                            const account = authority.?;
+                            const prepaid = account.equals(sender) or (value != 0 and account.equals(target_addr));
+                            ready = try m.charge(&dispatch, account, outcome == .applied_to_new_account, !auth_addr.isZero(), prepaid);
+                            if (!ready) break;
+                        } else if (outcome == .applied_to_existing_account) auth_refund_count += 1;
                     }
                 }
             }
@@ -2912,57 +2994,51 @@ fn runVariant(allocator: std.mem.Allocator, test_case: std.json.Value, tracer: ?
                 access_list_param = entries;
             }
 
-            // Execute transaction
-            // Use separate if/else instead of if-else expression to avoid type mismatch issues
-            var result_success: bool = undefined;
-            var result_gas_left: u64 = undefined;
+            if (ready and to != null) {
+                ready = chargeDelegateAccess(evm_instance.hardfork, &test_host, sender, target_addr, coinbase, access_list_param orelse &.{}, &dispatch);
+                // Check affordability before committing the list. The EVM
+                // actually charges the transfer inside its call checkpoint.
+                if (meter != null and value != 0 and evm_instance.accountIsEmpty(target_addr)) {
+                    var check = dispatch;
+                    check.chargeState(evm_mod.hardfork_hooks.GasSchedule.forFork(evm_instance.hardfork).new_account.state) catch {
+                        ready = false;
+                    };
+                }
+            }
 
-            evm_instance.setStateGasReservoir(budget.reservoir);
-            if (to == null) {
-                // The public root CREATE path runs the transaction epilogue
-                // (EIP-6780 self-destruct and EIP-161 touched-account cleanup).
+            const execution_gas_used = if (!ready) blk: {
+                if (meter) |*m| try m.before.restore(&test_host);
+                // Preparation forfeits execution gas but restores state gas.
+                break :blk budget.gas_left;
+            } else blk: {
+                evm_instance.setStateGasReservoir(dispatch.reservoir);
                 evm_instance.setAccessList(access_list_param);
-                const create_result = evm_instance.call(.{ .create = .{
+                if (blob_hashes_storage) |hashes| evm_instance.setBlobVersionedHashes(hashes);
+                const result = if (to == null) evm_instance.call(.{ .create = .{
                     .caller = sender,
                     .value = value,
                     .init_code = tx_data,
-                    .gas = budget.gas_left,
-                } });
-                result_success = create_result.success;
-                result_gas_left = create_result.gas_left;
-                try tx_logs.appendSlice(allocator, create_result.logs);
-            } else {
-                // Code is resolved from the host after authorizations apply,
-                // so no fallback bytecode is passed.
-                evm_instance.setAccessList(access_list_param);
-                if (blob_hashes_storage) |hashes| {
-                    evm_instance.setBlobVersionedHashes(hashes);
-                }
-                const call_result = evm_instance.call(.{ .call = .{
+                    .gas = dispatch.gas_left,
+                } }) else evm_instance.call(.{ .call = .{
                     .caller = sender,
                     .to = target_addr,
                     .value = value,
                     .input = tx_data,
-                    .gas = budget.gas_left,
+                    .gas = dispatch.gas_left,
                 } });
-                result_success = call_result.success;
-                result_gas_left = call_result.gas_left;
-                try tx_logs.appendSlice(allocator, call_result.logs);
-            }
-
-            const result = .{ .success = result_success, .gas_left = result_gas_left };
-
-            const execution_gas_used = budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
+                try tx_logs.appendSlice(allocator, result.logs);
+                break :blk budget.spent(result.gas_left, evm_instance.getStateGasReservoir());
+            };
             const gas_used_before_refunds = intrinsic_gas + execution_gas_used;
 
-            // Add authorization list refunds (EIP-7702, Prague+):
+            // Only Prague through Osaka refund existing authorities:
             // PER_EMPTY_ACCOUNT_COST - PER_AUTH_BASE_COST per existing authority.
             if (auth_refund_count > 0 and evm_instance.hardfork.isAtLeast(.PRAGUE)) {
                 evm_instance.add_refund(auth_refund_count * primitives.Authorization.PER_AUTH_BASE_COST);
             }
 
             // The refund counter may be signed; only a positive balance refunds gas.
-            const refund_counter: u64 = if (evm_instance.gas_refund > 0) @intCast(evm_instance.gas_refund) else 0;
+            const refund_counter: u64 = if (ready and evm_instance.gas_refund > 0) @intCast(evm_instance.gas_refund) else 0;
             const settlement = settleTxGas(evm_instance.hardfork, gas_limit, gas_used_before_refunds, refund_counter, calldata_floor_gas_cost);
 
             // Refund unused gas to the sender (every fork, Frontier included).
@@ -3520,6 +3596,59 @@ fn testAddress(byte: u8) Address {
     var a = primitives.ZERO_ADDRESS;
     a.bytes[19] = byte;
     return a;
+}
+
+test "Amsterdam charges new account, write and designation once, even across a clear" {
+    var host = try TestHost.init(testing.allocator);
+    defer host.deinit();
+    var meter = try AuthorizationMeter.init(testing.allocator, &host);
+    defer meter.deinit();
+    const a = testAddress(0xaa);
+    var budget = StateGasReservoir{ .gas_left = 9_000, .reservoir = 183_600 + 35_190 };
+    try testing.expect(try meter.charge(&budget, a, true, false, false));
+    try testing.expectEqual(@as(u64, 35_190), budget.reservoir);
+    try testing.expectEqual(@as(u64, 0), budget.gas_left);
+    try testing.expect(try meter.charge(&budget, a, false, true, false));
+    try testing.expect(try meter.charge(&budget, a, false, false, false));
+    try testing.expect(try meter.charge(&budget, a, false, true, false));
+    try testing.expectEqual(@as(u64, 0), budget.reservoir);
+}
+
+test "Amsterdam exempts prepaid writes and existing designations, and restores a failed list" {
+    var host = try TestHost.init(testing.allocator);
+    defer host.deinit();
+    const authority = testAddress(0xaa);
+    const target = testAddress(0xbb);
+    _ = try applyAuthorization(&host, 1, .{ .chain_id = 1, .address = target, .nonce = 0, .authority = authority });
+    var meter = try AuthorizationMeter.init(testing.allocator, &host);
+    defer meter.deinit();
+    var budget = StateGasReservoir{ .gas_left = 0, .reservoir = 500_000 };
+    _ = try applyAuthorization(&host, 1, .{ .chain_id = 1, .address = primitives.ZERO_ADDRESS, .nonce = 1, .authority = authority });
+    try testing.expect(try meter.charge(&budget, authority, false, false, true));
+    try testing.expect(try meter.charge(&budget, authority, false, true, true));
+    try testing.expectEqual(@as(u64, 500_000), budget.reservoir);
+    // A state surplus cannot buy an account write.
+    try testing.expect(!try meter.charge(&budget, target, true, true, false));
+    try meter.before.restore(&host);
+    try testing.expectEqual(@as(u64, 1), host.getNonce(authority));
+    try testing.expect(evm_mod.evm.parseDelegation(host.code.get(authority).?).?.equals(target));
+}
+
+test "Amsterdam charges a cold delegate at dispatch and recognizes warm authorities" {
+    var host = try TestHost.init(testing.allocator);
+    defer host.deinit();
+    const authority = testAddress(0xaa);
+    const target = testAddress(0xbb);
+    const sender = testAddress(0xcc);
+    _ = try applyAuthorization(&host, 1, .{ .chain_id = 1, .address = target, .nonce = 0, .authority = authority });
+    var budget = StateGasReservoir{ .gas_left = 3_100, .reservoir = 20_000 };
+    try testing.expect(chargeDelegateAccess(.OSAKA, &host, sender, authority, sender, &.{}, &budget));
+    try testing.expect(chargeDelegateAccess(.AMSTERDAM, &host, sender, authority, sender, &.{}, &budget));
+    try testing.expectEqual(@as(u64, 100), budget.gas_left);
+    try testing.expect(!chargeDelegateAccess(.AMSTERDAM, &host, sender, authority, sender, &.{}, &budget));
+    const entries = [_]primitives.AccessList.AccessListEntry{.{ .address = target, .storage_keys = &.{} }};
+    try testing.expect(chargeDelegateAccess(.AMSTERDAM, &host, sender, authority, sender, &entries, &budget));
+    try testing.expectEqual(@as(u64, 0), budget.gas_left);
 }
 
 test "applyAuthorization to the zero address clears an existing delegation" {
