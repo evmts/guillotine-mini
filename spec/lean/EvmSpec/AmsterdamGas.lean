@@ -16,7 +16,7 @@ Formalizes the Glamsterdam execution-layer EIPs scheduled in EIP-7773:
   on self-destruct-to-self vs legacy EIP-6780 burn).
 - **EIP-8024**: Backward-compatible `DUPN` (`0xe6`), `SWAPN` (`0xe7`), and
   `EXCHANGE` (`0xe8`) immediate encoding/decoding bijections, stack-depth
-  safety bounds, and non-collision with `JUMPDEST` (`0x5b`) and `PUSH1..32`
+  safety bounds, EXCHANGE stack semantics, and non-collision with `JUMPDEST` (`0x5b`) and `PUSH1..32`
   (`0x60..0x7f`).
 
 Every theorem is checked by the Lean 4 kernel using only standard foundations.
@@ -1039,6 +1039,37 @@ theorem decodePair_stack_depth_safe {x n m : Nat} (h : decodePair x = some (n, m
   have ⟨h1, _, hSum⟩ := decodePair_bounds h
   unfold stackLimit
   omega
+
+/-- A successful EXCHANGE on a stack indexed from the top (slot zero).
+The decoded pair and the available height justify both reads. -/
+def exchangeStack {x n m height : Nat} (h : decodePair x = some (n, m))
+    (depth : m < height) (stack : Fin height → Word) (i : Fin height) : Word :=
+  if i.val = n then stack ⟨m, depth⟩
+  else if i.val = m then stack ⟨n, Nat.lt_trans (decodePair_bounds h).2.1 depth⟩
+  else stack i
+
+/-- All other slots, including the top, retain their original words. -/
+theorem exchangeStack_other {x n m height : Nat} (h : decodePair x = some (n, m))
+    (depth : m < height) (stack : Fin height → Word) (i : Fin height)
+    (hn : i.val ≠ n) (hm : i.val ≠ m) :
+    exchangeStack h depth stack i = stack i := by
+  simp [exchangeStack, hn, hm]
+
+/-- Repeating the same decoded exchange restores the complete stack. -/
+theorem exchangeStack_involutive {x n m height : Nat} (h : decodePair x = some (n, m))
+    (depth : m < height) (stack : Fin height → Word) :
+    exchangeStack h depth (exchangeStack h depth stack) = stack := by
+  funext i
+  have hmn : m ≠ n := Nat.ne_of_gt (decodePair_bounds h).2.1
+  by_cases hn : i.val = n
+  · have hi : i = ⟨n, Nat.lt_trans (decodePair_bounds h).2.1 depth⟩ := Fin.ext hn
+    rw [hi]
+    simp [exchangeStack, hmn]
+  by_cases hm : i.val = m
+  · have hi : i = ⟨m, depth⟩ := Fin.ext hm
+    rw [hi]
+    simp [exchangeStack, hmn]
+  rw [exchangeStack_other h depth _ i hn hm, exchangeStack_other h depth _ i hn hm]
 
 /-- `encodePair` always produces a valid byte `< 256` avoiding `0x5b..0x7f`. -/
 theorem encodePair_valid {n m x : Nat} (h : encodePair n m = some x) :
