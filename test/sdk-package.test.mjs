@@ -60,6 +60,8 @@ if (${JSON.stringify(hasWasm)}) {
     assert.equal(res.success, true);
     assert.equal(BigInt(res.outputHex), 42n);
     assert.equal(res.gasUsed, 16n);
+    assert.equal(res.gasRemaining, 99_984n);
+    assert.equal(res.gasUsed + res.gasRemaining, 100_000n);
   } finally {
     evm.dispose();
   }

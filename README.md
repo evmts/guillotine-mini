@@ -37,6 +37,10 @@
 bun add @tevm/guillotine-mini     # or: npm install @tevm/guillotine-mini
 ```
 
+Run this example with Node 24+ or Bun. It uses `using` to dispose of
+the EVM when the block ends. On Node 22, assign the EVM to a `const`
+and call `evm.dispose()` in a `finally` block.
+
 ```ts
 import { readFileSync } from "node:fs";
 import { createEvm } from "@tevm/guillotine-mini";
@@ -51,6 +55,11 @@ console.log(result.success); // => true
 console.log(BigInt(result.outputHex)); // => 42n
 console.log(result.gasUsed, result.gasRemaining); // => 16n 99984n
 ```
+
+The [example tests](test/skill.test.mjs) run the snippet above and
+compare each line of output. The [package test](test/sdk-package.test.mjs)
+installs the tarball in a separate project and checks the output and gas
+against the packaged WASM.
 
 `createEvm` also accepts a `WebAssembly.Module`, a `Response` or a URL, so a browser or a Cloudflare Worker passes `await fetch("/wasm/guillotine_mini.wasm")`. `await evm.flamegraphSvg({ bytecode })` returns an SVG gas flamegraph and `await evm.trace({ bytecode })` returns the EIP-3155 steps.
 

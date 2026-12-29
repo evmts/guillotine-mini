@@ -1,0 +1,12 @@
+{
+  "README.md": [
+    "test/skill.test.mjs",
+    "test/sdk-package.test.mjs"
+  ],
+  "skills/guillotine-mini/SKILL.md": [
+    "test/skill.test.mjs"
+  ],
+  "docs/public/SKILL.md": [
+    "test/skill.test.mjs"
+  ]
+}
