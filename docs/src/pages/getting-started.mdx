@@ -44,7 +44,7 @@ If `zig build unit test-trace test-evmc` exits `0`, your compiler, linker, and V
 Fetch the tagged release directly with `zig fetch --save`:
 
 ```sh
-zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.2.0.tar.gz
+zig fetch --save https://github.com/evmts/guillotine-mini/archive/refs/tags/v0.3.0.tar.gz
 ```
 
 In `build.zig`, import `guillotine_mini` (and `voltaire` from the transitive dependency when constructing `Address` or `ZERO_ADDRESS` directly). Voltaire's `primitives` module carries its Rust crypto archive and system libraries, so no extra `linkLibrary` calls are needed:

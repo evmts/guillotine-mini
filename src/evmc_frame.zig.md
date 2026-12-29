@@ -8,10 +8,12 @@ runners own their local access lists and message trees.
 The [ABI 12 client](https://github.com/ethereum/evmc/blob/v12.1.0/include/evmc/evmc.h)
 owns the transaction. It supplies account and slot warmth, transient state
 and valid historical hashes. The VM checks fork gates, static mode, block
-range, available balance and gas before making effectful callbacks. The
-client snapshots its state before each message and reverts it on failure.
-This includes restoring transient writes and any effects of children whose
-parent later reverts. Clear transient storage at the transaction boundary.
+range, available balance and gas before making effectful callbacks. SSTORE and
+the account and slot access callbacks are exceptions: the host's answer sets
+the price, so the VM can run out of gas after the call. The client snapshots
+its state before each message and reverts it on failure. This includes storage
+and transient writes, warmth, logs and any effects of children whose parent
+later reverts. Clear transient storage at the transaction boundary.
 
 For a child message the VM sends the resolved code address separately from
 the account whose storage is in use. The client handles the value transfer

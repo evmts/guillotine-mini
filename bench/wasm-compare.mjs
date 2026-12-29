@@ -200,6 +200,7 @@ const fmtMs = (ns) => `${(ns / 1_000_000).toFixed(3)} ms`;
 const fmtKb = (b) => `${(b / 1024).toFixed(1)} KiB`;
 
 const wasmDir = resolveWasmDir();
+const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const fullBytes = await readFile(resolve(wasmDir, "guillotine_mini.wasm"));
 const corePath = resolve(wasmDir, "guillotine_mini_core.wasm");
 const coreBytes = existsSync(corePath) ? await readFile(corePath) : null;
@@ -355,7 +356,7 @@ const report = {
   },
 };
 
-console.log("\n=== Guillotine Mini v0.2.0 WASM Benchmark ===");
+console.log(`\n=== Guillotine Mini v${version} WASM Benchmark ===`);
 console.log(`Runtime: ${report.runtime}`);
 console.log("\nBundle Sizes:");
 if (coreBytes) {

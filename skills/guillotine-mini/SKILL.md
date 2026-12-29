@@ -1,6 +1,6 @@
 ---
 name: guillotine-mini
-description: Run EVM bytecode in-process with @tevm/guillotine-mini, a WebAssembly EVM with a TypeScript SDK. Use it to execute bytecode offline, read output, gas, logs and storage, trace opcodes, decode reverts, or load precompiles separately. Covers npm 0.2.1+, Node and Bun SDK usage, the raw WASM C ABI, and local checkouts.
+description: Run EVM bytecode in-process with @tevm/guillotine-mini, a WebAssembly EVM with a TypeScript SDK. Use it to execute bytecode offline, read output, gas, logs and storage, trace opcodes, decode reverts, or load precompiles separately. Covers npm 0.3.0+, Node and Bun SDK usage, the raw WASM C ABI, and local checkouts.
 ---
 
 # Guillotine Mini
@@ -17,7 +17,7 @@ Every code block below is a file in [`examples/skill/`](https://github.com/evmts
 bun add @tevm/guillotine-mini     # or: npm install @tevm/guillotine-mini
 ```
 
-The package ships compiled ES modules (`dist/*.js`), TypeScript declarations (`dist/*.d.ts`), and prebuilt WASM (`0.2.1+`):
+The package ships compiled ES modules (`dist/*.js`), TypeScript declarations (`dist/*.d.ts`), and prebuilt WASM (`0.3.0+`):
 
 | Runtime | `import "@tevm/guillotine-mini"` | What to do |
 | --- | --- | --- |

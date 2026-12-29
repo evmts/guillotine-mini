@@ -692,7 +692,7 @@ static int check(const char *label, const Outcome *want, const Outcome *got) {
 
 int main(int argc, char **argv) {
     Vm va = {"evmc_create_guillotine", "guillotine", "0.1.1", NULL};
-    Vm vb = {"evmc_create_guillotine_mini", "guillotine-mini", "0.2.1", NULL};
+    Vm vb = {"evmc_create_guillotine_mini", "guillotine-mini", "0.3.0", NULL};
     long rounds = 20;
     if (argc < 3 || argc % 2 == 0) die(2, "usage: %s LIB_A LIB_B [--rounds N] [--a-version V] [--b-version V]", argv[0]);
     for (int i = 3; i < argc; i += 2) {

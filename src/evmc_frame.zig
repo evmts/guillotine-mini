@@ -36,6 +36,29 @@ pub fn setTransient(self: Self, address: Address, slot: u256, value: u256) void 
     self.host.set_transient_storage(self.ctx, &a, &Word.fromU256(slot), &Word.fromU256(value));
 }
 
+/// The host orders logs across messages, so send each one when it is emitted.
+pub fn emitLog(self: Self, address: Address, topics: []const u256, data: []const u8) void {
+    var words: [4]Word = undefined;
+    for (topics, words[0..topics.len]) |topic, *word| word.* = Word.fromU256(topic);
+    const a = Addr.fromAddress(address);
+    self.host.emit_log(self.ctx, &a, if (data.len == 0) null else data.ptr, data.len, &words, topics.len);
+}
+
+/// Write a slot and return its value at transaction start, for gas and refunds.
+/// Only the host sees earlier messages. It reports how the write relates to that
+/// value, not the value itself, so this returns one that is priced the same.
+/// The host reverts the write if the frame then runs out of gas.
+pub fn setStorage(self: Self, address: Address, slot: u256, current: u256, value: u256) u256 {
+    const a = Addr.fromAddress(address);
+    return switch (self.host.set_storage(self.ctx, &a, &Word.fromU256(slot), &Word.fromU256(value))) {
+        .assigned, .added, .added_deleted => 0,
+        .deleted, .modified => current,
+        .deleted_restored, .modified_restored => value,
+        // Nonzero, and different from both. One of the two is zero here.
+        .deleted_added, .modified_deleted => if (current | value == 1) 2 else 1,
+    };
+}
+
 pub fn blockHash(self: Self, number: u256) u256 {
     const height = std.math.cast(i64, number) orelse return 0;
     return self.host.get_block_hash(self.ctx, height).toU256();

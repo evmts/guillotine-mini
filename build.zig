@@ -120,6 +120,13 @@ pub fn build(b: *std.Build) void {
     const unit_test_step = b.step("unit", "Run unit tests only (fast)");
     unit_test_step.dependOn(&run_mod_tests.step);
 
+    const precompile_tests = b.addTest(.{ .name = "precompile-tests", .root_module = precompiles_mod });
+    linkRustSupport(precompile_tests);
+    const run_precompile_tests = b.addRunArtifact(precompile_tests);
+    b.step("test-precompiles", "Run precompile dispatcher tests").dependOn(&run_precompile_tests.step);
+    test_step.dependOn(&run_precompile_tests.step);
+    unit_test_step.dependOn(&run_precompile_tests.step);
+
     const utils_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("test/utils.zig"),

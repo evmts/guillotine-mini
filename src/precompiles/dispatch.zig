@@ -50,7 +50,7 @@ pub const ripemd160 = builtins.ripemd160;
 pub const identity = builtins.identity;
 pub const modexp = builtins.modexp;
 pub const bn254_add = builtins.bn254_add;
-pub const bn254_mul = builtins.bn254_mul;
+pub const bn254_mul = @import("bn254_mul.zig");
 pub const bn254_pairing = builtins.bn254_pairing;
 pub const blake2f = builtins.blake2f;
 pub const p256verify = builtins.p256verify;
@@ -247,6 +247,11 @@ pub fn execute(
         0x100 => p256verify.execute(allocator, input, gas_limit),
         else => error.InvalidInput,
     };
+}
+
+test {
+    _ = bls;
+    _ = bn254_mul;
 }
 
 test "dispatch: gas check and identity precompile" {

@@ -328,6 +328,12 @@ test('executes SHA256, BN254 pairing, and BLS12-381 precompiles inside WASM', as
     const multiply = f.execute(precompileCall(7, 64), { input: multiplyInput })
     assert.equal(multiply.success, true)
     assert.equal(multiply.output.toString('hex'), multiplyInput.toString('hex'))
+    // A scalar whose second GLV half is negative. The point comes from affine double-and-add in Python.
+    const negativeHalf = f.execute(precompileCall(7, 64), {
+      input: Buffer.concat([multiplyInput.subarray(0, 64), Buffer.from('2e5753bb557ae00088950bc1dafbb768eb4cb0ec4b7d51092be9183b2b26016f', 'hex')]),
+    })
+    assert.equal(negativeHalf.output.toString('hex'), '199c292f04095bd8bb772e37804b11962224fe3511627f9f86e9a47cdda6bb73' +
+      '0f0deec7577b484f4394e4922a27b390fd63b731ea9bea55e826345e99fb95ce' + '00'.repeat(31) + '01')
     const bls = f.execute(precompileCall(11, 128), { input: new Uint8Array(256) })
     assert.equal(bls.success, true)
     assert.equal(bls.output.toString('hex'), '00'.repeat(159) + '01')

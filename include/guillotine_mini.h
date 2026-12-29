@@ -28,7 +28,7 @@ extern "C" {
 
 /** Semantic version of the Guillotine Mini C header. */
 #define GUILLOTINE_MINI_VERSION_MAJOR 0
-#define GUILLOTINE_MINI_VERSION_MINOR 2
+#define GUILLOTINE_MINI_VERSION_MINOR 3
 #define GUILLOTINE_MINI_VERSION_PATCH 0
 
 /** Inline fast-path capacity of `evm_async_request_t.json_data`. */
