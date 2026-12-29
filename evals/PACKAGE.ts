@@ -23,6 +23,7 @@ const selfCheck = S.Shell.Test({
     S.file("//AGENTS.md"),
     S.file("//PACKAGE.ts"),
     S.file("//build.zig"),
+    S.file("//build.zig.zon"),
     S.file("//src/bench_microarch.zig"),
     S.file("//src/pmu.zig"),
   ],
