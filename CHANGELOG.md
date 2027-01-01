@@ -8,6 +8,7 @@ All notable changes to `evmts/guillotine-mini` are documented in this file.
 - **Agent skill (`skills/guillotine-mini/SKILL.md`)**: how to run bytecode with the TypeScript SDK, with seven runnable examples in `examples/skill/`. `node --test test/skill.test.mjs` runs each example against the built WASM and compares its output. The skill is in the npm package and at `mini.tevm.sh/SKILL.md`.
 
 ### Fixed
+- **Blockchain fixtures with invalid blocks**: `zig build specs-blockchain` runs the transactions of blocks that must be rejected and compares each header with the execution result: gas used, logs bloom, and the transactions, state, receipts and withdrawals roots. It previously skipped 84 cases.
 - **Frame reservation in safe builds**: the 1,025-frame list no longer gets filled with a debug pattern for each new `Evm`. Results are unchanged.
 - **Edge worker on Amsterdam**: `eth_estimateGas` and `eth_createAccessList` use the Amsterdam base charge, calldata floor and access list prices. They previously returned Osaka intrinsic gas.
 - **Call depth in Debug builds**: nested calls and creations reach the 1,024 depth limit on an 8 MiB stack. They previously overflowed a 16 MiB stack in Debug. Each level now keeps only the values it needs while the child runs.

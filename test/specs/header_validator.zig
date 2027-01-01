@@ -64,6 +64,8 @@ const BASE_FEE_MAX_CHANGE_DENOMINATOR: u64 = 8;
 const ELASTICITY_MULTIPLIER: u64 = 2;
 const GAS_LIMIT_ADJUSTMENT_FACTOR: u64 = 1024;
 const GAS_LIMIT_MINIMUM: u64 = 5000;
+/// EIP-1985: gas limits fit in a signed 64-bit integer.
+const GAS_LIMIT_MAXIMUM: u64 = std.math.maxInt(i64);
 
 /// EIP-4844 `GAS_PER_BLOB` (2^17).
 const GAS_PER_BLOB: u64 = Blob.BLOB_GAS_PER_BLOB;
@@ -177,7 +179,7 @@ fn gas_limit_delta_ok(gas_limit: u64, parent_gas_limit: u64) bool {
 
 fn check_gas_limit(gas_limit: u64, parent_gas_limit: u64) bool {
     if (!gas_limit_delta_ok(gas_limit, parent_gas_limit)) return false;
-    if (gas_limit < GAS_LIMIT_MINIMUM) return false;
+    if (gas_limit < GAS_LIMIT_MINIMUM or gas_limit > GAS_LIMIT_MAXIMUM) return false;
     return true;
 }
 
@@ -987,7 +989,7 @@ test "validate_gas_limit_delta - extreme values do not overflow" {
     try std.testing.expectError(ValidationError.InvalidGasLimit, validate_gas_limit_delta(&header, &parent));
 }
 
-test "check_gas_limit - rejects endpoints and enforces minimum" {
+test "check_gas_limit - rejects endpoints and enforces minimum and maximum" {
     try std.testing.expect(!check_gas_limit(1_000_976, 1_000_000));
     try std.testing.expect(!check_gas_limit(999_024, 1_000_000));
     try std.testing.expect(check_gas_limit(1_000_975, 1_000_000));
@@ -995,6 +997,9 @@ test "check_gas_limit - rejects endpoints and enforces minimum" {
     // 5000 / 1024 = 4, so 4999 is within the delta but below GAS_LIMIT_MINIMUM.
     try std.testing.expect(!check_gas_limit(4_999, 5_000));
     try std.testing.expect(check_gas_limit(5_000, 5_000));
+    // One above 2^63 - 1 is within the delta of a parent at the maximum.
+    try std.testing.expect(!check_gas_limit(GAS_LIMIT_MAXIMUM + 1, GAS_LIMIT_MAXIMUM));
+    try std.testing.expect(check_gas_limit(GAS_LIMIT_MAXIMUM, GAS_LIMIT_MAXIMUM));
 }
 
 test "validate_gas_limit_delta - rejects above max delta" {
