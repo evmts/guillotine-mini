@@ -1,0 +1,19 @@
+{
+  "name": "port-4007-lookahead-fork",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Side-by-side experiment: latency-optimal forked EVM calls for @tevm/guillotine-mini",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "demo": "node demo.mjs",
+    "bench": "node bench.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@tevm/guillotine-mini": "0.2.1"
+  },
+  "devDependencies": {
+    "solc": "0.8.30"
+  }
+}
