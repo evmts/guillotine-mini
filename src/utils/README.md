@@ -92,11 +92,11 @@ import {
 const masked = and256(0xFFn, 0x0Fn); // 0x0F
 
 // Shift left (SHL)
-const shifted = shl256(2n, 1n); // 4n (1 << 2)
+const shifted = shl256(2n, 1n); // 4n (2 << 1)
 
 // Arithmetic right shift (SAR)
 const negOne = toUnsigned(-1n);
-const sar = sar256(1n, negOne); // Still -1 (sign extends)
+const sar = sar256(negOne, 1n); // Still -1 (sign extends)
 ```
 
 **Test Coverage:** Comprehensive test suite with edge cases
